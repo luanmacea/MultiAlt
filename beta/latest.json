@@ -1,11 +1,11 @@
 {
-  "version": "3.0.0",
-  "notes": "<!-- release-kind: major -->\n**🚀 Major update**\n\n> [!NOTE]\n> This is a stable release intended for general use.\n\nChannel: Stable\nRelease commit: 6e0cbdf\nApp version: 3.0.0\n\n**Full Changelog**: https://github.com/luanmacea/MultiAlt/commits/v3.0.0",
-  "pub_date": "2026-11-27T23:30:20.237Z",
+  "version": "2.5.1-beta",
+  "notes": "<!-- release-kind: fix -->\n**🩹 Hotfix**\n\n> [!WARNING]\nThis is a beta release. Missing features, bugs, and crashes are possible. Run at your own risk.\n\nChannel: Beta\nRelease commit: 12863fd\nApp version: 2.5.1\n\n## What's Changed\n* Always open the current Roblox, terms check, reconnect after teleports and translated Console [type:fix] by @luanmacea in https://github.com/luanmacea/MultiAlt/pull/43\n\n\n**Full Changelog**: https://github.com/luanmacea/MultiAlt/compare/v2.5.0-beta...v2.5.1-beta",
+  "pub_date": "2026-10-31T23:45:58.661Z",
   "platforms": {
     "windows-x86_64-msi": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSVkVJb2JudGdkclQwSzV4bU5TVzc3QVM1VkpRRzNLdmtSby9sMW85OEZsMlc1MDE3UjFMbGtmM2U0cXZRSlJ2SmZlYVF4ckt4dlRZdFFibHR5bTFIRVpvalpkcGRiZXc4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1ODIyMjE2CWZpbGU6TXVsdGlBbHRfMy4wLjBfeDY0X2VuLVVTLm1zaQpSRmYwOW9LYmE5d3pLWlh6M0R2MWREdHBJa2l1Y0V4TmYrbmczK2xDZEtaQk5Ucy90YTlFSzhoZHZSdkN0Q2E2UFZOVGV2dDZ3RU9sUStzNjBMT3REUT09Cg==",
-      "url": "https://github.com/luanmacea/MultiAlt/releases/download/v3.0.0/MultiAlt-Setup.msi"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSVkVJb2JudGdkcmRSUHBjcHh0NmpSTFhBcWJOTVcxUjRSYkg1TktkLzRQcnJYZml1UHdiNFo0cm5zVGVRckVBVjIxdHBSQldHQWU1eFhsZFE3RENQdGdIMU1EdkExcWd3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzkzNDkwMzU1CWZpbGU6TXVsdGlBbHRfMi41LjFfeDY0X2VuLVVTLm1zaQpVLzV5NDVFVmdNYVFBRUg2N2kxd1JUTjh5KzNwakJUeTgySDkwMGpsbWExTjUvallvSjVDR0JoemZ4MFVvY3ovMUdzNkhlTTFEZlJJeEQvNTd5NCtDdz09Cg==",
+      "url": "https://github.com/luanmacea/MultiAlt/releases/download/v2.5.1-beta/MultiAlt-Setup.msi"
     }
   }
 }
