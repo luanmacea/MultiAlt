@@ -1,11 +1,11 @@
 {
-  "version": "2.1.0",
-  "notes": "<!-- release-kind: mixed -->\n**📦 General update**\n\n> [!NOTE]\nThis is a stable release intended for general use.\n\nChannel: Stable\nRelease commit: 41a2403\nApp version: 2.1.0\n\n## What's Changed\n* MultiAlt 2.1: follow users, groups, recent games per account [channel:stable] by @luanmacea in https://github.com/luanmacea/MultiAlt/pull/29\n\n\n**Full Changelog**: https://github.com/luanmacea/MultiAlt/compare/v2.0.0...v2.1.0",
-  "pub_date": "2026-10-14T22:20:13.998Z",
+  "version": "3.0.0",
+  "notes": "<!-- release-kind: major -->\n**🚀 Major update**\n\n> [!NOTE]\n> This is a stable release intended for general use.\n\nChannel: Stable\nRelease commit: 6e0cbdf\nApp version: 3.0.0\n\n**Full Changelog**: https://github.com/luanmacea/MultiAlt/commits/v3.0.0",
+  "pub_date": "2026-11-27T23:30:20.237Z",
   "platforms": {
     "windows-x86_64-msi": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSVkVJb2JudGdkcldsaEdGcTFOMDMwQjE0Tjh4UWRzSnVmL1VMOTJSbXdSWGhPMjVIclgvNUNMbk9TVi92ZW5MWDZ5a2htTnVlV01FU3pPZEUwNDNROHc2UU9ZQXdnRmdZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzkyMDE2NDA5CWZpbGU6TXVsdGlBbHRfMi4xLjBfeDY0X2VuLVVTLm1zaQo4QnNZamdQb01Mc3VqcXpHRlJRSVhzUTNNWEQ1aEtjdlZpcUR3cE1sMmlkSDJzMm12dCsxWnYrWjFYT0UraEF2QktMakdRM1BzVDJmR29zSE1sWm1BUT09Cg==",
-      "url": "https://github.com/luanmacea/MultiAlt/releases/download/v2.1.0/MultiAlt-Setup.msi"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSVkVJb2JudGdkclQwSzV4bU5TVzc3QVM1VkpRRzNLdmtSby9sMW85OEZsMlc1MDE3UjFMbGtmM2U0cXZRSlJ2SmZlYVF4ckt4dlRZdFFibHR5bTFIRVpvalpkcGRiZXc4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1ODIyMjE2CWZpbGU6TXVsdGlBbHRfMy4wLjBfeDY0X2VuLVVTLm1zaQpSRmYwOW9LYmE5d3pLWlh6M0R2MWREdHBJa2l1Y0V4TmYrbmczK2xDZEtaQk5Ucy90YTlFSzhoZHZSdkN0Q2E2UFZOVGV2dDZ3RU9sUStzNjBMT3REUT09Cg==",
+      "url": "https://github.com/luanmacea/MultiAlt/releases/download/v3.0.0/MultiAlt-Setup.msi"
     }
   }
 }
