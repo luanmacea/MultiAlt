@@ -1,7 +1,7 @@
 [English](README.md) | **Português**
 
 # MultiAlt — Roblox Account Manager
-![MultiAlt: escolha um jogo e entre com todas as contas selecionadas](Images/screens/choose-game.png)
+![MultiAlt: todas as contas do Roblox numa lista, com as verificações da conta ao lado](Images/screens/accounts.png)
 
 <p align="center">
   <a href="https://multialt.net/get/readme/"><img src="Images/download-button-pt.svg" alt="Baixar para Windows (instalador .msi)" width="380"></a>
