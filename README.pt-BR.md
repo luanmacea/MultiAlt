@@ -4,9 +4,9 @@
 ![MultiAlt: escolha um jogo e entre com todas as contas selecionadas](Images/screens/choose-game.png)
 
 <p align="center">
-  <a href="https://multialt.net/get/readme/"><img src="Images/download-button-pt.svg" alt="Baixar para Windows (instalador .msi)" width="420"></a>
-  <br>
-  <a href="https://github.com/luanmacea/MultiAlt/releases/latest/download/MultiAlt-Full-Setup.msi"><img src="Images/download-full-button-pt.svg" alt="Baixar versão completa (Nexus e web server)" width="330"></a>
+  <a href="https://multialt.net/get/readme/"><img src="Images/download-button-pt.svg" alt="Baixar para Windows (instalador .msi)" width="380"></a>
+  &nbsp;
+  <a href="https://github.com/luanmacea/MultiAlt/releases/latest/download/MultiAlt-Full-Setup.msi"><img src="Images/download-full-button-pt.svg" alt="Baixar versão completa (Nexus e web server)" width="380"></a>
   <br>
   <sub>Windows 10/11 · <a href="https://multialt.com.br/pt/">🌐 site</a> · <a href="https://www.youtube.com/@MultiAltApp">▶ YouTube</a> · <a href="https://discord.gg/NPvyWgKbfH">💬 Discord</a></sub>
 </p>
@@ -30,8 +30,6 @@ Nunca gere um "rbx-player link" a pedido de terceiros — quem tiver esse link p
 **[⬇ Baixar o instalador (.msi)](https://github.com/luanmacea/MultiAlt/releases/latest/download/MultiAlt-Setup.msi)** — é só isso que a maioria precisa. Sai 0/75 no VirusTotal, instala só para o seu usuário (**sem pedir administrador**) e se atualiza sozinho.
 
 Baixe só deste repositório. Os arquivos `zz-…sig` da [página da release](https://github.com/luanmacea/MultiAlt/releases/latest) são da atualização automática: não precisa baixá-los.
-
-> Procurando o `.exe` portátil? Ele não está sendo publicado por enquanto (um antivírus o marcou 1/75); o `.msi` também não pede administrador.
 
 > Instalou pelo antigo `-setup.exe`? Ele não é mais publicado, então não se atualiza mais. Desinstale em Configurações do Windows → Aplicativos e instale o `.msi` uma vez — suas contas e configurações continuam.
 
