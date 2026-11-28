@@ -477,7 +477,7 @@ jobs:
               .filter((r) => r.draft && r.tag_name === tag)
               .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
             if (!release) throw new Error(`No draft release for ${tag}`);
-            await github.rest.repos.updateRelease({ owner, repo, release_id: release.id, body: finalBody });
+            await github.rest.repos.updateRelease({ owner, repo, release_id: release.id, tag_name: tag, body: finalBody });
             core.info(`Release notes for ${tag} updated (${finalBody.length} chars)`);
 
       # Só chega aqui se TUDO acima deu certo (sem `if:`, vale o padrão success()):
