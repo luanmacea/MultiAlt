@@ -1,0 +1,227 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useTr } from "../../i18n/text";
+import { invoke } from "@tauri-apps/api/core";
+import { Check, ClipboardCopy, FolderOpen, LifeBuoy, MessageCircle } from "lucide-react";
+import { useStore } from "../../store";
+import { loadGameIdentity } from "../../hooks/useGameIdentity";
+import { Button } from "../ui/Button";
+import { useModalClose, type ModalCloseState } from "../../hooks/useModalClose";
+import { Dialog } from "../ui/Dialog";
+import {
+  reportProblemFullText,
+  reportProblemShortText,
+  type ProblemReportData,
+  type ReportProblemOptions,
+} from "../../utils/reportProblem";
+
+/** O nome do jogo não pode segurar o relatório (sem internet, por exemplo). */
+const GAME_NAME_WAIT_MS = 2_500;
+
+type Phase =
+  | { kind: "working" }
+  | { kind: "ready"; short: string; path: string | null; copied: boolean; saveError: string | null }
+  | { kind: "error"; message: string };
+
+function fileNameOf(path: string | null): string | null {
+  if (!path) return null;
+  const parts = path.split(/[\\/]/);
+  return parts[parts.length - 1] || null;
+}
+
+async function gameNames(data: ProblemReportData): Promise<Map<number, string | null>> {
+  const names = new Map<number, string | null>();
+  const ids = [...new Set(data.drops.map((d) => d.placeId).filter((id): id is number => id !== null))];
+  const lookups = Promise.all(
+    ids.map((id) =>
+      loadGameIdentity(id)
+        .then((identity) => names.set(id, identity.name ?? null))
+        .catch(() => names.set(id, null))
+    )
+  );
+  await Promise.race([lookups, new Promise((resolve) => window.setTimeout(resolve, GAME_NAME_WAIT_MS))]);
+  return names;
+}
+
+/**
+ * "Report a problem" (pedido do dono, 15/11/2026): um clique monta o relatório
+ * das quedas das últimas 24 h, grava o completo em `<pasta de dados>/logs` e
+ * copia a versão curta para colar no Discord. **As duas builds** (suporte não
+ * é função paga): na grátis o relatório diz que a reconexão automática é PRO.
+ * Nada sai do PC sozinho — a pessoa cola e envia.
+ */
+export function ReportProblemDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const store = useStore();
+  const { closing, visible, handleClose }: ModalCloseState = useModalClose(open, onClose);
+  const t = useTr();
+  const [phase, setPhase] = useState<Phase>({ kind: "working" });
+  const runId = useRef(0);
+  const accounts = store.accounts;
+
+  const build = useCallback(async () => {
+    const id = ++runId.current;
+    setPhase({ kind: "working" });
+    try {
+      const data = await invoke<ProblemReportData>("get_problem_report");
+      const names = await gameNames(data);
+      const options: ReportProblemOptions = {
+        gameName: (placeId) => names.get(placeId) ?? null,
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+        anonymizeContext: {
+          accountNames: accounts.flatMap((a) => [a.Username, a.Alias]).filter((n): n is string => !!n),
+          userIds: accounts.map((a) => a.UserID),
+        },
+      };
+      let path: string | null = null;
+      let saveError: string | null = null;
+      try {
+        path = await invoke<string>("save_problem_report", { text: reportProblemFullText(data, options) });
+      } catch (e) {
+        saveError = String(e);
+      }
+      const short = reportProblemShortText(data, { ...options, fileName: fileNameOf(path) });
+      let copied = false;
+      try {
+        await navigator.clipboard.writeText(short);
+        copied = true;
+      } catch {
+        copied = false;
+      }
+      if (runId.current === id) setPhase({ kind: "ready", short, path, copied, saveError });
+    } catch (e) {
+      if (runId.current === id) setPhase({ kind: "error", message: String(e) });
+    }
+  }, [accounts]);
+
+  useEffect(() => {
+    // Monta de novo só ao abrir: a lista de contas mudando não refaz o relatório.
+    if (open) void build();
+  }, [open]);
+
+  if (!visible) return null;
+
+  const copyAgain = async () => {
+    if (phase.kind !== "ready") return;
+    try {
+      await navigator.clipboard.writeText(phase.short);
+      setPhase({ ...phase, copied: true });
+    } catch {
+      setPhase({ ...phase, copied: false });
+    }
+  };
+
+  const fileName = phase.kind === "ready" ? fileNameOf(phase.path) : null;
+
+  return (
+    <Dialog
+      title={t("Report a problem")}
+      icon={<LifeBuoy size={17} strokeWidth={1.9} />}
+      size="lg"
+      maxHeight={640}
+      closing={closing}
+      onClose={handleClose}
+      testId="report-problem-dialog"
+      trapFocus
+      footerStart={
+        phase.kind === "ready" ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            data-testid="report-problem-open-folder"
+            onClick={() => void invoke("open_problem_report_folder", { path: phase.path }).catch(() => {})}
+          >
+            <FolderOpen size={14} strokeWidth={1.8} aria-hidden="true" />
+            {t("Open folder")}
+          </Button>
+        ) : undefined
+      }
+      footer={
+        <>
+          {phase.kind === "ready" && (
+            <Button size="sm" variant="ghost" data-testid="report-problem-copy" onClick={() => void copyAgain()}>
+              {phase.copied ? (
+                <Check size={14} strokeWidth={2} aria-hidden="true" />
+              ) : (
+                <ClipboardCopy size={14} strokeWidth={1.75} aria-hidden="true" />
+              )}
+              {phase.copied ? t("Copied") : t("Copy again")}
+            </Button>
+          )}
+          <Button size="sm" variant="tinted" onClick={() => void invoke("open_discord_invite").catch(() => {})}>
+            <MessageCircle size={14} strokeWidth={1.8} aria-hidden="true" />
+            {t("Open Discord")}
+          </Button>
+          <Button size="sm" onClick={handleClose}>
+            {t("Close")}
+          </Button>
+        </>
+      }
+    >
+      <div className="px-4 py-3 space-y-3" data-testid="report-problem-body">
+        {phase.kind === "working" && (
+          <p className="text-[12.5px] theme-muted" role="status">
+            {t("Building the report...")}
+          </p>
+        )}
+        {phase.kind === "error" && (
+          <p className="text-[12.5px] text-red-400" role="alert">
+            {t("Could not build the report: {{error}}", { error: phase.message })}
+          </p>
+        )}
+        {phase.kind === "ready" && (
+          <>
+            <p className="text-[13px] text-[var(--panel-fg)]" role="status" data-testid="report-problem-status">
+              {phase.copied
+                ? t("Copied. Paste it in the MultiAlt Discord and attach the file below, so the developer sees what happened without asking.")
+                : t("Could not copy automatically. Select the text below, copy it and paste it in the MultiAlt Discord.")}
+            </p>
+            {fileName ? (
+              <p className="text-[12px] theme-muted" data-testid="report-problem-file">
+                {t("Full report (with the Roblox log lines): {{file}}", { file: fileName })}
+              </p>
+            ) : (
+              <p className="text-[12px] text-amber-400">
+                {t("The full report could not be saved: {{error}}", { error: phase.saveError ?? "" })}
+              </p>
+            )}
+            <textarea
+              readOnly
+              aria-label={t("Report preview")}
+              value={phase.short}
+              data-testid="report-problem-preview"
+              className="theme-input w-full h-56 rounded-lg p-2.5 font-mono text-[11.5px] leading-relaxed resize-y"
+            />
+            <p className="text-[11.5px] leading-relaxed theme-muted">
+              {t(
+                "Accounts appear as Account 1, 2... Names, user IDs, cookies, passwords, IP addresses and your Windows user name are removed. Nothing is sent by MultiAlt: you paste it yourself."
+              )}
+            </p>
+          </>
+        )}
+      </div>
+    </Dialog>
+  );
+}
+
+/**
+ * O botão que abre o relatório. Mesmo nas duas builds, sem selo nem trava:
+ * suporte não é PRO.
+ */
+export function ReportProblemButton({ size = "sm" }: { size?: "sm" | "md" }) {
+  const [open, setOpen] = useState(false);
+  const t = useTr();
+  return (
+    <>
+      <Button
+        size={size}
+        variant="ghost"
+        data-testid="report-problem-button"
+        title={t("Account dropped and did not come back? Builds a report of the recent drops to send to the developer")}
+        onClick={() => setOpen(true)}
+      >
+        <LifeBuoy size={14} strokeWidth={1.8} aria-hidden="true" />
+        {t("Report a problem")}
+      </Button>
+      <ReportProblemDialog open={open} onClose={() => setOpen(false)} />
+    </>
+  );
+}

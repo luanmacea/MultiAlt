@@ -1,0 +1,65 @@
+{
+  "DEFAULT_FONT_SANS": {
+    "source": "system",
+    "family": "Figtree Variable",
+    "fallbacks": [
+      "Figtree",
+      "system-ui",
+      "-apple-system",
+      "Segoe UI",
+      "sans-serif"
+    ]
+  },
+  "DEFAULT_FONT_MONO": {
+    "source": "google",
+    "family": "JetBrains Mono",
+    "fallbacks": [
+      "Cascadia Code",
+      "Consolas",
+      "monospace"
+    ],
+    "google": {
+      "weights": [
+        400,
+        500
+      ]
+    }
+  },
+  "LEGACY_FONT_SANS": {
+    "source": "google",
+    "family": "Outfit",
+    "fallbacks": [
+      "system-ui",
+      "-apple-system",
+      "Segoe UI",
+      "sans-serif"
+    ],
+    "google": {
+      "weights": [
+        300,
+        400,
+        500,
+        600,
+        700
+      ]
+    }
+  },
+  "SYSTEM_FONT_SANS": {
+    "source": "system",
+    "family": "system-ui",
+    "fallbacks": [
+      "-apple-system",
+      "Segoe UI",
+      "sans-serif"
+    ]
+  },
+  "SYSTEM_FONT_MONO": {
+    "source": "system",
+    "family": "ui-monospace",
+    "fallbacks": [
+      "Cascadia Code",
+      "Consolas",
+      "monospace"
+    ]
+  }
+}

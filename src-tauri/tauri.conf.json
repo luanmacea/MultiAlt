@@ -1,0 +1,42 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "MultiAlt",
+  "version": "3.0.0",
+  "identifier": "com.luanmacea.roblox-account-manager",
+  "build": {
+    "devUrl": "http://localhost:1420", "beforeDevCommand": "bun run dev",
+    "frontendDist": "../dist", "beforeBuildCommand": "bun run build"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "MultiAlt",
+        "width": 1100, "height": 700, "minWidth": 750, "minHeight": 450,
+        "decorations": false, "dragDropEnabled": false
+      }
+    ],
+    "security": { "csp": null }
+  },
+  "bundle": {
+    "active": true, "targets": ["msi"], "createUpdaterArtifacts": true,
+    "publisher": "Luan Silveira",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.png", "icons/icon.ico"],
+    "windows": {
+      "allowDowngrades": false,
+      "webviewInstallMode": {
+        "type": "embedBootstrapper"
+      },
+      "wix": {
+        "template": "wix-peruser.wxs",
+        "upgradeCode": "ea97e4e5-4634-554b-8c91-822b0b369761"
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "windows": { "installMode": "quiet" },
+      "endpoints": [],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEFEMUREODlFMUI4QTEwNTUKUldSVkVJb2JudGdkcmVKS2Y0U2k3bi9TNUU5b2lremJRWXhrNG91UmRqWFR6cEp3eUZHTis2ZlQK"
+    }
+  }
+}

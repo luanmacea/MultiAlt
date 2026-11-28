@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "point-picker",
+  "description": "The Mark point picker: a transparent window over every monitor that takes the next click (docs/features/afk-mode.md). It only calls the app's own afk_point_picker_done, so it needs no core permission",
+  "windows": ["point-picker"],
+  "permissions": []
+}

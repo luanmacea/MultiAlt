@@ -1,0 +1,327 @@
+{
+  "SANS_GOOGLE_PRESETS": [
+    {
+      "kind": "sans",
+      "id": "outfit",
+      "label": "Outfit",
+      "family": "Outfit",
+      "weights": [
+        300,
+        400,
+        500,
+        600,
+        700
+      ],
+      "fallbacks": [
+        "system-ui",
+        "-apple-system",
+        "Segoe UI",
+        "sans-serif"
+      ]
+    },
+    {
+      "kind": "sans",
+      "id": "inter",
+      "label": "Inter",
+      "family": "Inter",
+      "weights": [
+        300,
+        400,
+        500,
+        600,
+        700
+      ],
+      "fallbacks": [
+        "system-ui",
+        "-apple-system",
+        "Segoe UI",
+        "sans-serif"
+      ]
+    },
+    {
+      "kind": "sans",
+      "id": "roboto",
+      "label": "Roboto",
+      "family": "Roboto",
+      "weights": [
+        300,
+        400,
+        500,
+        700
+      ],
+      "fallbacks": [
+        "system-ui",
+        "-apple-system",
+        "Segoe UI",
+        "sans-serif"
+      ]
+    },
+    {
+      "kind": "sans",
+      "id": "poppins",
+      "label": "Poppins",
+      "family": "Poppins",
+      "weights": [
+        300,
+        400,
+        500,
+        600,
+        700
+      ],
+      "fallbacks": [
+        "system-ui",
+        "-apple-system",
+        "Segoe UI",
+        "sans-serif"
+      ]
+    },
+    {
+      "kind": "sans",
+      "id": "nunito",
+      "label": "Nunito",
+      "family": "Nunito",
+      "weights": [
+        300,
+        400,
+        500,
+        600,
+        700
+      ],
+      "fallbacks": [
+        "system-ui",
+        "-apple-system",
+        "Segoe UI",
+        "sans-serif"
+      ]
+    },
+    {
+      "kind": "sans",
+      "id": "space-grotesk",
+      "label": "Space Grotesk",
+      "family": "Space Grotesk",
+      "weights": [
+        300,
+        400,
+        500,
+        600,
+        700
+      ],
+      "fallbacks": [
+        "system-ui",
+        "-apple-system",
+        "Segoe UI",
+        "sans-serif"
+      ]
+    },
+    {
+      "kind": "sans",
+      "id": "plus-jakarta-sans",
+      "label": "Plus Jakarta Sans",
+      "family": "Plus Jakarta Sans",
+      "weights": [
+        300,
+        400,
+        500,
+        600,
+        700
+      ],
+      "fallbacks": [
+        "system-ui",
+        "-apple-system",
+        "Segoe UI",
+        "sans-serif"
+      ]
+    },
+    {
+      "kind": "sans",
+      "id": "ibm-plex-sans",
+      "label": "IBM Plex Sans",
+      "family": "IBM Plex Sans",
+      "weights": [
+        300,
+        400,
+        500,
+        600,
+        700
+      ],
+      "fallbacks": [
+        "system-ui",
+        "-apple-system",
+        "Segoe UI",
+        "sans-serif"
+      ]
+    },
+    {
+      "kind": "sans",
+      "id": "noto-sans",
+      "label": "Noto Sans",
+      "family": "Noto Sans",
+      "weights": [
+        300,
+        400,
+        500,
+        600,
+        700
+      ],
+      "fallbacks": [
+        "system-ui",
+        "-apple-system",
+        "Segoe UI",
+        "sans-serif"
+      ]
+    },
+    {
+      "kind": "sans",
+      "id": "rubik",
+      "label": "Rubik",
+      "family": "Rubik",
+      "weights": [
+        300,
+        400,
+        500,
+        600,
+        700
+      ],
+      "fallbacks": [
+        "system-ui",
+        "-apple-system",
+        "Segoe UI",
+        "sans-serif"
+      ]
+    },
+    {
+      "kind": "sans",
+      "id": "dm-sans",
+      "label": "DM Sans",
+      "family": "DM Sans",
+      "weights": [
+        300,
+        400,
+        500,
+        600,
+        700
+      ],
+      "fallbacks": [
+        "system-ui",
+        "-apple-system",
+        "Segoe UI",
+        "sans-serif"
+      ]
+    },
+    {
+      "kind": "sans",
+      "id": "manrope",
+      "label": "Manrope",
+      "family": "Manrope",
+      "weights": [
+        300,
+        400,
+        500,
+        600,
+        700
+      ],
+      "fallbacks": [
+        "system-ui",
+        "-apple-system",
+        "Segoe UI",
+        "sans-serif"
+      ]
+    }
+  ],
+  "MONO_GOOGLE_PRESETS": [
+    {
+      "kind": "mono",
+      "id": "jetbrains-mono",
+      "label": "JetBrains Mono",
+      "family": "JetBrains Mono",
+      "weights": [
+        400,
+        500
+      ],
+      "fallbacks": [
+        "Cascadia Code",
+        "Consolas",
+        "monospace"
+      ]
+    },
+    {
+      "kind": "mono",
+      "id": "fira-code",
+      "label": "Fira Code",
+      "family": "Fira Code",
+      "weights": [
+        400,
+        500,
+        600
+      ],
+      "fallbacks": [
+        "Cascadia Code",
+        "Consolas",
+        "monospace"
+      ]
+    },
+    {
+      "kind": "mono",
+      "id": "ibm-plex-mono",
+      "label": "IBM Plex Mono",
+      "family": "IBM Plex Mono",
+      "weights": [
+        400,
+        500,
+        600
+      ],
+      "fallbacks": [
+        "Cascadia Code",
+        "Consolas",
+        "monospace"
+      ]
+    },
+    {
+      "kind": "mono",
+      "id": "source-code-pro",
+      "label": "Source Code Pro",
+      "family": "Source Code Pro",
+      "weights": [
+        400,
+        500,
+        600
+      ],
+      "fallbacks": [
+        "Cascadia Code",
+        "Consolas",
+        "monospace"
+      ]
+    },
+    {
+      "kind": "mono",
+      "id": "roboto-mono",
+      "label": "Roboto Mono",
+      "family": "Roboto Mono",
+      "weights": [
+        400,
+        500,
+        600
+      ],
+      "fallbacks": [
+        "Cascadia Code",
+        "Consolas",
+        "monospace"
+      ]
+    },
+    {
+      "kind": "mono",
+      "id": "space-mono",
+      "label": "Space Mono",
+      "family": "Space Mono",
+      "weights": [
+        400,
+        700
+      ],
+      "fallbacks": [
+        "Cascadia Code",
+        "Consolas",
+        "monospace"
+      ]
+    }
+  ]
+}

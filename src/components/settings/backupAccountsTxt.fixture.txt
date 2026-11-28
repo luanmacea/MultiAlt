@@ -1,0 +1,21 @@
+# MultiAlt: accounts saved in your backups (exported 2026-11-21 10:30 UTC)
+# Anyone who has this file can log in to these accounts. Keep it private and delete it after importing.
+# Each line is name:password:cookie. To bring the accounts back, paste the lines into Import Accounts; lines that start with # are skipped.
+
+# Backup 1: Before update - 2026-11-20 08:00 UTC - backup-20261120-080000-before-update.zip
+Alpha:p:a:ss:_|WARNING:-DO-NOT-SHARE-THIS.--Sharing-this-will-allow-someone-to-log-in-as-you-and-to-steal-your-ROBUX-and-items.|AAAA1111
+Beta::_|WARNING:-DO-NOT-SHARE-THIS.--Sharing-this-will-allow-someone-to-log-in-as-you-and-to-steal-your-ROBUX-and-items.|BBBB2222
+Gamma:gamma-pass
+# Delta: no password or cookie saved
+
+# Backup 2: 2026-10-28 00:00 UTC - backup-20261028-000000.zip
+Alpha:old-alpha:_|WARNING:-DO-NOT-SHARE-THIS.--Sharing-this-will-allow-someone-to-log-in-as-you-and-to-steal-your-ROBUX-and-items.|OLD00000
+
+# Backup 3: locked - 2026-10-01 00:00 UTC - backup-20261001-000000-locked.zip
+# Could not be opened: it is locked with a password or key from another time or another PC.
+
+# Backup 4: 2026-09-01 00:00 UTC - backup-20260901-000000.zip
+# Could not be read: the file is damaged.
+
+# Backup 5: 2026-08-01 00:00 UTC - backup-20260801-000000.zip
+# No accounts in this backup.

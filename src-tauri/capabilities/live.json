@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "live",
+  "description": "The MultiAlt Live window: shows the accounts in a grid for streaming (docs/features/live.md)",
+  "windows": ["live"],
+  "permissions": ["core:default"]
+}

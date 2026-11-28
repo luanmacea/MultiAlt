@@ -1,0 +1,46 @@
+[
+  {
+    "id": "pink-1700000000001",
+    "name": "Pink",
+    "theme": {
+      "accounts_background": "#1B102A",
+      "accounts_foreground": "#E4E4E7",
+      "buttons_background": "#2A1642",
+      "buttons_foreground": "#FBCFE8",
+      "buttons_border": "#3E2360",
+      "toggle_on_background": "#F472B6",
+      "toggle_off_background": "#3F3F46",
+      "toggle_knob_background": "#FFFFFF",
+      "forms_background": "#120A1E",
+      "forms_foreground": "#E4E4E7",
+      "textboxes_background": "#18181B",
+      "textboxes_foreground": "#D4D4D8",
+      "textboxes_border": "#27272A",
+      "label_background": "#09090B",
+      "label_foreground": "#E9A8D1",
+      "label_transparent": true,
+      "dark_top_bar": true,
+      "show_headers": true,
+      "light_images": false,
+      "button_style": "Popup",
+      "accent_color": "#F472B6",
+      "font_sans": {
+        "source": "google",
+        "family": "Rubik",
+        "fallbacks": [
+          "system-ui",
+          "sans-serif"
+        ],
+        "google": {
+          "weights": [
+            300,
+            400,
+            500,
+            600,
+            700
+          ]
+        }
+      }
+    }
+  }
+]

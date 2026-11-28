@@ -1,0 +1,1197 @@
+{
+  "era-0x-preview": [
+    {
+      "tag": "block",
+      "children": [
+        "Warning",
+        {
+          "tag": "p",
+          "children": [
+            "This is a beta release. Missing features, bugs and crashes are possible. Run at your own risk."
+          ]
+        }
+      ]
+    },
+    {
+      "tag": "p",
+      "children": [
+        "Channel: Beta"
+      ]
+    },
+    {
+      "tag": "p",
+      "children": [
+        "Release commit: ",
+        {
+          "tag": "code",
+          "children": [
+            "d9530e6"
+          ]
+        }
+      ]
+    },
+    {
+      "tag": "p",
+      "children": [
+        "Release commit message: Merge pull request ",
+        {
+          "tag": "a",
+          "attrs": {
+            "href": "https://github.com/luanmacea/MultiAlt/pull/21",
+            "target": "_blank",
+            "rel": "noreferrer"
+          },
+          "children": [
+            "#21"
+          ]
+        },
+        " from luanmacea/fix/windows-client-settings-runtime-overrides"
+      ]
+    },
+    {
+      "tag": "p",
+      "children": [
+        "App version: 4.2.6"
+      ]
+    },
+    {
+      "tag": "block",
+      "children": [
+        "What's Changed"
+      ]
+    },
+    {
+      "tag": "ul",
+      "children": [
+        {
+          "tag": "li",
+          "children": [
+            "fix(client-settings): add Windows runtime overrides via GlobalBasicSettings_13.xml by ",
+            {
+              "tag": "a",
+              "attrs": {
+                "href": "https://github.com/luanmacea",
+                "target": "_blank",
+                "rel": "noreferrer"
+              },
+              "children": [
+                "@luanmacea"
+              ]
+            },
+            " in ",
+            {
+              "tag": "a",
+              "attrs": {
+                "href": "https://github.com/luanmacea/MultiAlt/pull/21",
+                "target": "_blank",
+                "rel": "noreferrer"
+              },
+              "children": [
+                "#21"
+              ]
+            }
+          ]
+        },
+        {
+          "tag": "li",
+          "children": [
+            "fix(update-dialog): render release notes with GitHub-style bullets, callouts, and links"
+          ]
+        },
+        {
+          "tag": "li",
+          "children": [
+            "chore(ui): improve update modal note spacing for long changelogs"
+          ]
+        }
+      ]
+    },
+    {
+      "tag": "p",
+      "children": [
+        "Full Changelog: ",
+        {
+          "tag": "a",
+          "attrs": {
+            "href": "https://github.com/luanmacea/MultiAlt/compare/v4.2.5-beta...v4.2.6-beta",
+            "target": "_blank",
+            "rel": "noreferrer"
+          },
+          "children": [
+            "https://github.com/luanmacea/MultiAlt/compare/v4.2.5-beta...v4.2.6-beta"
+          ]
+        }
+      ]
+    },
+    {
+      "tag": "block",
+      "children": [
+        "Contributors"
+      ]
+    },
+    {
+      "tag": "block",
+      "children": [
+        {
+          "tag": "a",
+          "attrs": {
+            "href": "https://github.com/luanmacea",
+            "target": "_blank",
+            "rel": "noreferrer",
+            "title": "@luanmacea"
+          },
+          "children": [
+            {
+              "tag": "img",
+              "attrs": {
+                "src": "https://github.com/luanmacea.png?size=64",
+                "alt": "@luanmacea"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "tag": "p",
+      "children": [
+        {
+          "tag": "a",
+          "attrs": {
+            "href": "https://github.com/luanmacea",
+            "target": "_blank",
+            "rel": "noreferrer"
+          },
+          "children": [
+            "@luanmacea"
+          ]
+        }
+      ]
+    }
+  ],
+  "era-today-raw": [
+    {
+      "tag": "p",
+      "children": [
+        "<!-- release-kind: fix --> ",
+        {
+          "tag": "strong",
+          "children": [
+            "🩹 Hotfix"
+          ]
+        }
+      ]
+    },
+    {
+      "tag": "block",
+      "children": [
+        "Download"
+      ]
+    },
+    {
+      "tag": "block",
+      "children": [
+        {
+          "tag": "a",
+          "attrs": {
+            "href": "https://github.com/luanmacea/MultiAlt/releases/download/v0.2.1-beta/MultiAlt-Setup.msi",
+            "target": "_blank",
+            "rel": "noreferrer"
+          },
+          "children": [
+            "⬇ Download MultiAlt-Setup.msi"
+          ]
+        }
+      ]
+    },
+    {
+      "tag": "p",
+      "children": [
+        "Open the file and follow the installer. That's it."
+      ]
+    },
+    {
+      "tag": "block",
+      "children": [
+        "What's Changed"
+      ]
+    },
+    {
+      "tag": "ul",
+      "children": [
+        {
+          "tag": "li",
+          "children": [
+            "Fixed: the account list no longer jumps when a game opens."
+          ]
+        },
+        {
+          "tag": "li",
+          "children": [
+            "Fixed: VIP servers stay saved after a restore."
+          ]
+        }
+      ]
+    },
+    {
+      "tag": "ul",
+      "children": [
+        {
+          "tag": "li",
+          "children": [
+            "Sidebar navigation by ",
+            {
+              "tag": "a",
+              "attrs": {
+                "href": "https://github.com/luanmacea",
+                "target": "_blank",
+                "rel": "noreferrer"
+              },
+              "children": [
+                "@luanmacea"
+              ]
+            },
+            " in ",
+            {
+              "tag": "a",
+              "attrs": {
+                "href": "https://github.com/luanmacea/MultiAlt/pull/16",
+                "target": "_blank",
+                "rel": "noreferrer"
+              },
+              "children": [
+                "#16"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "tag": "block",
+      "children": [
+        "All Commit Messages"
+      ]
+    },
+    {
+      "tag": "p",
+      "children": [
+        "Range: v0.2.0...v0.2.1"
+      ]
+    },
+    {
+      "tag": "ul",
+      "children": [
+        {
+          "tag": "li",
+          "children": [
+            "Bug fixes (",
+            {
+              "tag": "a",
+              "attrs": {
+                "href": "https://github.com/luanmacea/MultiAlt/commit/abc1234def5678",
+                "target": "_blank",
+                "rel": "noreferrer"
+              },
+              "children": [
+                "abc1234"
+              ]
+            },
+            ")"
+          ]
+        }
+      ]
+    }
+  ],
+  "headings": [
+    {
+      "tag": "block",
+      "children": [
+        "Title one"
+      ]
+    },
+    {
+      "tag": "block",
+      "children": [
+        "Section two"
+      ]
+    },
+    {
+      "tag": "block",
+      "children": [
+        "Third"
+      ]
+    },
+    {
+      "tag": "block",
+      "children": [
+        "Sixth"
+      ]
+    },
+    {
+      "tag": "p",
+      "children": [
+        "####### seven hashes #nospace"
+      ]
+    }
+  ],
+  "paragraphs": [
+    {
+      "tag": "p",
+      "children": [
+        "First line of a paragraph continues here."
+      ]
+    },
+    {
+      "tag": "p",
+      "children": [
+        "Second paragraph"
+      ]
+    },
+    {
+      "tag": "ul",
+      "children": [
+        {
+          "tag": "li",
+          "children": [
+            "a list starts and breaks it"
+          ]
+        }
+      ]
+    },
+    {
+      "tag": "p",
+      "children": [
+        "Third paragraph"
+      ]
+    },
+    {
+      "tag": "block",
+      "children": [
+        "a heading breaks it"
+      ]
+    },
+    {
+      "tag": "p",
+      "children": [
+        "Fourth paragraph"
+      ]
+    },
+    {
+      "tag": "p",
+      "children": [
+        "Label: a metadata line breaks it"
+      ]
+    },
+    {
+      "tag": "p",
+      "children": [
+        "Fifth paragraph"
+      ]
+    }
+  ],
+  "inline-styles": [
+    {
+      "tag": "p",
+      "children": [
+        "Code ",
+        {
+          "tag": "code",
+          "children": [
+            "npm run build"
+          ]
+        },
+        " and ",
+        {
+          "tag": "strong",
+          "children": [
+            "bold"
+          ]
+        },
+        " and ",
+        {
+          "tag": "strong",
+          "children": [
+            "bold too"
+          ]
+        },
+        " and ",
+        {
+          "tag": "em",
+          "children": [
+            "italic"
+          ]
+        },
+        " and ",
+        {
+          "tag": "em",
+          "children": [
+            "italic too"
+          ]
+        },
+        ". Escaped \\",
+        {
+          "tag": "em",
+          "children": [
+            "stars\\"
+          ]
+        },
+        " and \\",
+        {
+          "tag": "em",
+          "children": [
+            "underscores\\"
+          ]
+        },
+        " and # hash and [brackets]. Inside code ",
+        {
+          "tag": "code",
+          "children": [
+            "**not bold**"
+          ]
+        },
+        " stays literal."
+      ]
+    }
+  ],
+  "inline-links": [
+    {
+      "tag": "p",
+      "children": [
+        "See ",
+        {
+          "tag": "a",
+          "attrs": {
+            "href": "https://example.test/docs",
+            "target": "_blank",
+            "rel": "noreferrer"
+          },
+          "children": [
+            "the docs"
+          ]
+        },
+        " or ",
+        {
+          "tag": "a",
+          "attrs": {
+            "href": "https://example.test/auto",
+            "target": "_blank",
+            "rel": "noreferrer"
+          },
+          "children": [
+            "https://example.test/auto"
+          ]
+        },
+        "."
+      ]
+    },
+    {
+      "tag": "p",
+      "children": [
+        "Bare ",
+        {
+          "tag": "a",
+          "attrs": {
+            "href": "https://example.test/plain",
+            "target": "_blank",
+            "rel": "noreferrer"
+          },
+          "children": [
+            "https://example.test/plain"
+          ]
+        },
+        ", then ",
+        {
+          "tag": "a",
+          "attrs": {
+            "href": "https://example.test/end",
+            "target": "_blank",
+            "rel": "noreferrer"
+          },
+          "children": [
+            "https://example.test/end"
+          ]
+        },
+        "."
+      ]
+    },
+    {
+      "tag": "p",
+      "children": [
+        "Wrapped (",
+        {
+          "tag": "a",
+          "attrs": {
+            "href": "https://example.test/wrapped",
+            "target": "_blank",
+            "rel": "noreferrer"
+          },
+          "children": [
+            "https://example.test/wrapped"
+          ]
+        },
+        ") and ",
+        {
+          "tag": "a",
+          "attrs": {
+            "href": "https://example.test/a_(b)",
+            "target": "_blank",
+            "rel": "noreferrer"
+          },
+          "children": [
+            "https://example.test/a_(b)"
+          ]
+        },
+        " and ",
+        {
+          "tag": "a",
+          "attrs": {
+            "href": "https://example.test/q?x=1",
+            "target": "_blank",
+            "rel": "noreferrer"
+          },
+          "children": [
+            "https://example.test/q?x=1"
+          ]
+        },
+        "!"
+      ]
+    },
+    {
+      "tag": "p",
+      "children": [
+        "Not linked: [rel](/relative) [ftp](ftp://example.test) javascript:alert(1)"
+      ]
+    }
+  ],
+  "inline-mentions": [
+    {
+      "tag": "p",
+      "children": [
+        "Thanks ",
+        {
+          "tag": "a",
+          "attrs": {
+            "href": "https://github.com/luanmacea",
+            "target": "_blank",
+            "rel": "noreferrer"
+          },
+          "children": [
+            "@luanmacea"
+          ]
+        },
+        " and ",
+        {
+          "tag": "a",
+          "attrs": {
+            "href": "https://github.com/some-user-123",
+            "target": "_blank",
+            "rel": "noreferrer"
+          },
+          "children": [
+            "@some-user-123"
+          ]
+        },
+        " for ",
+        {
+          "tag": "a",
+          "attrs": {
+            "href": "https://github.com/luanmacea/MultiAlt/pull/21",
+            "target": "_blank",
+            "rel": "noreferrer"
+          },
+          "children": [
+            "#21"
+          ]
+        },
+        " and ",
+        {
+          "tag": "a",
+          "attrs": {
+            "href": "https://github.com/luanmacea/MultiAlt/pull/7",
+            "target": "_blank",
+            "rel": "noreferrer"
+          },
+          "children": [
+            "#7"
+          ]
+        },
+        "."
+      ]
+    },
+    {
+      "tag": "p",
+      "children": [
+        "Mail me at someone",
+        {
+          "tag": "a",
+          "attrs": {
+            "href": "https://github.com/example",
+            "target": "_blank",
+            "rel": "noreferrer"
+          },
+          "children": [
+            "@example"
+          ]
+        },
+        ".com, see C",
+        {
+          "tag": "a",
+          "attrs": {
+            "href": "https://github.com/luanmacea/MultiAlt/pull/1",
+            "target": "_blank",
+            "rel": "noreferrer"
+          },
+          "children": [
+            "#1"
+          ]
+        },
+        "."
+      ]
+    }
+  ],
+  "inline-snake-case": [
+    {
+      "tag": "p",
+      "children": [
+        "Setting update_setting_value and RUN_ON_START changed."
+      ]
+    }
+  ],
+  "unordered-lists": [
+    {
+      "tag": "ul",
+      "children": [
+        {
+          "tag": "li",
+          "children": [
+            "dash"
+          ]
+        },
+        {
+          "tag": "li",
+          "children": [
+            "star"
+          ]
+        },
+        {
+          "tag": "li",
+          "children": [
+            "plus"
+          ]
+        },
+        {
+          "tag": "li",
+          "children": [
+            "escaped star"
+          ]
+        },
+        {
+          "tag": "li",
+          "children": [
+            "open task"
+          ]
+        },
+        {
+          "tag": "li",
+          "children": [
+            "done task"
+          ]
+        },
+        {
+          "tag": "li",
+          "children": [
+            "done task upper"
+          ]
+        },
+        {
+          "tag": "li",
+          "attrs": {
+            "indent": "1"
+          },
+          "children": [
+            "two spaces"
+          ]
+        },
+        {
+          "tag": "li",
+          "attrs": {
+            "indent": "2"
+          },
+          "children": [
+            "four spaces"
+          ]
+        },
+        {
+          "tag": "li",
+          "attrs": {
+            "indent": "1"
+          },
+          "children": [
+            "one tab"
+          ]
+        },
+        {
+          "tag": "li",
+          "attrs": {
+            "indent": "4"
+          },
+          "children": [
+            "ten spaces (capped)"
+          ]
+        }
+      ]
+    },
+    {
+      "tag": "p",
+      "children": [
+        "-no space is text"
+      ]
+    }
+  ],
+  "ordered-lists": [
+    {
+      "tag": "ol",
+      "children": [
+        {
+          "tag": "li",
+          "children": [
+            "first"
+          ]
+        },
+        {
+          "tag": "li",
+          "children": [
+            "second"
+          ]
+        },
+        {
+          "tag": "li",
+          "attrs": {
+            "indent": "1"
+          },
+          "children": [
+            "nested third"
+          ]
+        },
+        {
+          "tag": "li",
+          "children": [
+            "tenth"
+          ]
+        }
+      ]
+    },
+    {
+      "tag": "p",
+      "children": [
+        "1.no space"
+      ]
+    }
+  ],
+  "list-then-paragraph": [
+    {
+      "tag": "ul",
+      "children": [
+        {
+          "tag": "li",
+          "children": [
+            "one"
+          ]
+        },
+        {
+          "tag": "li",
+          "children": [
+            "two"
+          ]
+        }
+      ]
+    },
+    {
+      "tag": "p",
+      "children": [
+        "after the list"
+      ]
+    },
+    {
+      "tag": "ul",
+      "children": [
+        {
+          "tag": "li",
+          "children": [
+            "again"
+          ]
+        }
+      ]
+    }
+  ],
+  "quote-plain": [
+    {
+      "tag": "blockquote",
+      "children": [
+        {
+          "tag": "p",
+          "children": [
+            "first line same paragraph"
+          ]
+        },
+        {
+          "tag": "p",
+          "children": [
+            "second paragraph"
+          ]
+        }
+      ]
+    },
+    {
+      "tag": "blockquote",
+      "children": [
+        {
+          "tag": "p",
+          "children": [
+            "another quote"
+          ]
+        }
+      ]
+    }
+  ],
+  "callout-warning-and-note": [
+    {
+      "tag": "block",
+      "children": [
+        "Warning",
+        {
+          "tag": "p",
+          "children": [
+            "Back up first."
+          ]
+        },
+        {
+          "tag": "p",
+          "children": [
+            "Second paragraph of the warning."
+          ]
+        }
+      ]
+    },
+    {
+      "tag": "block",
+      "children": [
+        "Note",
+        {
+          "tag": "p",
+          "children": [
+            "Lowercase type works."
+          ]
+        }
+      ]
+    }
+  ],
+  "callout-unknown-type": [
+    {
+      "tag": "blockquote",
+      "children": [
+        {
+          "tag": "p",
+          "children": [
+            "Tips are shown as a plain quote."
+          ]
+        }
+      ]
+    }
+  ],
+  "callout-content-on-next-lines": [
+    {
+      "tag": "block",
+      "children": [
+        "Warning",
+        {
+          "tag": "p",
+          "children": [
+            "This text is outside the quote but belongs to the warning."
+          ]
+        }
+      ]
+    },
+    {
+      "tag": "p",
+      "children": [
+        "Separate paragraph."
+      ]
+    }
+  ],
+  "callout-empty-before-list": [
+    {
+      "tag": "block",
+      "children": [
+        "Note"
+      ]
+    },
+    {
+      "tag": "ul",
+      "children": [
+        {
+          "tag": "li",
+          "children": [
+            "a list is not taken into the note"
+          ]
+        }
+      ]
+    }
+  ],
+  "quote-empty": [
+    {
+      "tag": "p",
+      "children": [
+        "after empty quote"
+      ]
+    }
+  ],
+  "code-fences": [
+    {
+      "tag": "block",
+      "children": [
+        "ts",
+        {
+          "tag": "pre",
+          "children": [
+            {
+              "tag": "code",
+              "children": [
+                "const a = 1;\n  indented();"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "tag": "block",
+      "children": [
+        {
+          "tag": "pre",
+          "children": [
+            {
+              "tag": "code",
+              "children": [
+                "plain tilde block"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "tag": "block",
+      "children": [
+        "bash",
+        {
+          "tag": "pre",
+          "children": [
+            {
+              "tag": "code",
+              "children": [
+                "echo four\n```\nstill inside"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "tag": "p",
+      "children": [
+        "after the empty fence"
+      ]
+    }
+  ],
+  "code-fence-unclosed": [
+    {
+      "tag": "block",
+      "children": [
+        "json",
+        {
+          "tag": "pre",
+          "children": [
+            {
+              "tag": "code",
+              "children": [
+                "{ \"a\": 1 }\n\nnever closed"
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "rules": [
+    {
+      "tag": "p",
+      "children": [
+        "above"
+      ]
+    },
+    {
+      "tag": "rule"
+    },
+    {
+      "tag": "rule"
+    },
+    {
+      "tag": "rule"
+    },
+    {
+      "tag": "ul",
+      "children": [
+        {
+          "tag": "li",
+          "children": [
+            "- -"
+          ]
+        }
+      ]
+    },
+    {
+      "tag": "p",
+      "children": [
+        "below"
+      ]
+    }
+  ],
+  "metadata-lines": [
+    {
+      "tag": "p",
+      "children": [
+        "Channel: Beta"
+      ]
+    },
+    {
+      "tag": "p",
+      "children": [
+        "Release commit: ",
+        {
+          "tag": "code",
+          "children": [
+            "d9530e6"
+          ]
+        }
+      ]
+    },
+    {
+      "tag": "p",
+      "children": [
+        "Release commit: not-a-sha"
+      ]
+    },
+    {
+      "tag": "p",
+      "children": [
+        "release COMMIT: ",
+        {
+          "tag": "code",
+          "children": [
+            "ABCDEF1234"
+          ]
+        }
+      ]
+    },
+    {
+      "tag": "p",
+      "children": [
+        "App version: 4.2.6"
+      ]
+    },
+    {
+      "tag": "p",
+      "children": [
+        "Note: a sentence that looks like metadata"
+      ]
+    },
+    {
+      "tag": "p",
+      "children": [
+        "A label that is far too long to be a metadata label at all: value 1abel: starts with a digit Label:no space after colon"
+      ]
+    }
+  ],
+  "avatars-and-html": [
+    {
+      "tag": "block",
+      "children": [
+        {
+          "tag": "a",
+          "attrs": {
+            "href": "https://github.com/u1",
+            "target": "_blank",
+            "rel": "noreferrer",
+            "title": "@u1"
+          },
+          "children": [
+            {
+              "tag": "img",
+              "attrs": {
+                "src": "https://github.com/u1.png",
+                "alt": "@u1"
+              }
+            }
+          ]
+        },
+        {
+          "tag": "a",
+          "attrs": {
+            "href": "https://github.com/u2",
+            "target": "_blank",
+            "rel": "noreferrer",
+            "title": "@u2"
+          },
+          "children": [
+            {
+              "tag": "img",
+              "attrs": {
+                "src": "https://github.com/u2.png",
+                "alt": "@u2"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "tag": "p",
+      "children": [
+        "text after"
+      ]
+    }
+  ],
+  "crlf": [
+    {
+      "tag": "block",
+      "children": [
+        "Title"
+      ]
+    },
+    {
+      "tag": "ul",
+      "children": [
+        {
+          "tag": "li",
+          "children": [
+            "item one"
+          ]
+        },
+        {
+          "tag": "li",
+          "children": [
+            "item two"
+          ]
+        }
+      ]
+    },
+    {
+      "tag": "p",
+      "children": [
+        "Paragraph"
+      ]
+    }
+  ]
+}

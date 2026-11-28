@@ -1,0 +1,53 @@
+{
+  "format": "ram-theme-preset-v1",
+  "name": "Ocean Blue!",
+  "theme": {
+    "accounts_background": "#102030",
+    "accounts_foreground": "#F2F3F5",
+    "buttons_background": "#25262C",
+    "buttons_foreground": "#E6E8EC",
+    "buttons_border": "#2E3036",
+    "toggle_on_background": "#5865F2",
+    "toggle_off_background": "#3A3C44",
+    "toggle_knob_background": "#FFFFFF",
+    "forms_background": "#111214",
+    "forms_foreground": "#F2F3F5",
+    "textboxes_background": "#0E0F11",
+    "textboxes_foreground": "#E6E8EC",
+    "textboxes_border": "#2A2C32",
+    "label_background": "#111214",
+    "label_foreground": "#9BA0AB",
+    "label_transparent": true,
+    "dark_top_bar": true,
+    "show_headers": true,
+    "light_images": false,
+    "button_style": "Flat",
+    "accent_color": "#F472B6",
+    "font_sans": {
+      "source": "system",
+      "family": "Figtree Variable",
+      "fallbacks": [
+        "Figtree",
+        "system-ui",
+        "-apple-system",
+        "Segoe UI",
+        "sans-serif"
+      ]
+    },
+    "font_mono": {
+      "source": "google",
+      "family": "JetBrains Mono",
+      "fallbacks": [
+        "Cascadia Code",
+        "Consolas",
+        "monospace"
+      ],
+      "google": {
+        "weights": [
+          400,
+          500
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,492 @@
+{
+  "AFK mode": [
+    "Settings",
+    "Select all",
+    "{{count}} selected",
+    "Disconnect",
+    "Close client",
+    "Focus client",
+    "Restart loop",
+    "Restart client",
+    "due",
+    "idle",
+    "OK",
+    "Import",
+    "Close",
+    "Clear",
+    "Importing...",
+    "None",
+    "Place ID",
+    "Rename",
+    "Timing",
+    "User ID",
+    "min",
+    "Favorites",
+    "Running",
+    "Stopped",
+    "AFK Mode",
+    "Sending...",
+    "Place {{id}}",
+    "Name"
+  ],
+  "App": [
+    "Loading...",
+    "Close Roblox"
+  ],
+  "Casca do app (layout)": [
+    "Next",
+    "Finish",
+    "Select language",
+    "Language",
+    "Filter accounts...",
+    "Hide panel",
+    "Show panel",
+    "account",
+    "selected",
+    "online",
+    "in game",
+    "launched",
+    "next",
+    "Legend:",
+    "invalid",
+    "studio",
+    "Minimize",
+    "Maximize",
+    "Restore",
+    "Password",
+    "Restricted Access",
+    "Apply Encryption",
+    "Applying encryption...",
+    "Unlocking...",
+    "Continue",
+    "Nexus",
+    "v{{version}} available",
+    "View Update",
+    "First-Time Walkthrough",
+    "Walkthrough Replay",
+    "Walkthrough step {{current}} of {{total}}",
+    "Skip Walkthrough",
+    "Close walkthrough",
+    "Applying language...",
+    "Open Settings",
+    "accounts",
+    "Batch Actions",
+    "Help",
+    "Refreshing...",
+    "Theme",
+    "Windows",
+    "Following..."
+  ],
+  "ChooseGameScreen": [
+    "Back",
+    "Auto Rejoin",
+    "Cancel",
+    "Server List",
+    "Utilities",
+    "Favorite name:",
+    "Follow",
+    "Join",
+    "Server",
+    "Friends",
+    "Games",
+    "Recent",
+    "Servers",
+    "Link",
+    "Private server"
+  ],
+  "Diálogo Account Utils": [
+    "Unlock",
+    "Account Utilities",
+    "Avatar applied",
+    "Blocked {{name}}",
+    "Blocked Users",
+    "Danger Zone",
+    "Email changed",
+    "Follow Privacy",
+    "Invalid PIN",
+    "Outfit applied",
+    "Password changed",
+    "PIN unlocked",
+    "Private Servers",
+    "Unblocked {{name}}",
+    "Username",
+    "Current Password",
+    "New Password",
+    "Universe ID",
+    "Outfits",
+    "Universe",
+    "Everyone",
+    "Friends, Followed",
+    "No one"
+  ],
+  "Diálogo AccountAgeVoiceSection": [
+    "Not verified",
+    "Verified"
+  ],
+  "Diálogo AccountFields": [
+    "Add field",
+    "Key",
+    "Remove field",
+    "Value"
+  ],
+  "Diálogo AccountProfileHero": [
+    "Copied {{label}}",
+    "Profile"
+  ],
+  "Diálogo AccountSessionsSection": [
+    "Unknown"
+  ],
+  "Diálogo AddAccount": [
+    "Quick Add",
+    "Browser Login",
+    "User:Pass Login",
+    "Import Cookie",
+    "Add Account",
+    "Quick Login",
+    "Account Generator"
+  ],
+  "Diálogo BulkCredentials": [
+    "password"
+  ],
+  "Diálogo Generator": [
+    "sec",
+    "IDLE",
+    "RUNNING",
+    "Idle",
+    "Provider",
+    "Generation",
+    "Stop after",
+    "accts",
+    "Starting",
+    "Generating",
+    "Adding account",
+    "Cooldown",
+    "Completed",
+    "Error",
+    "Generated",
+    "Next in",
+    "Recently added",
+    "Start Generator",
+    "Stop Generator"
+  ],
+  "Diálogo Import": [
+    "Added {{name}}",
+    "Choose AccountData.json",
+    "Failed: {{error}}",
+    "Import Accounts",
+    "username:password",
+    "Signing in...",
+    "Import cancelled",
+    "Importing {{current}}/{{total}}..."
+  ],
+  "Diálogo MissingAssets": [
+    "Error: {{error}}",
+    "Asset {{id}}",
+    "Buy",
+    "Purchase failed",
+    "Purchased {{name}}"
+  ],
+  "Diálogo QuickLogin": [
+    "Updated {{name}}"
+  ],
+  "Diálogo Update": [
+    "Update Available",
+    "Release Notes",
+    "Download Update",
+    "Downloading update..."
+  ],
+  "Diálogo Versions": [
+    "Default",
+    "Refresh"
+  ],
+  "Lista e painel de contas": [
+    "Add",
+    "Accounts",
+    "Click",
+    "Checking...",
+    "Alias updated",
+    "Description updated",
+    "just now",
+    "Alias",
+    "Browser",
+    "Custom",
+    "Description",
+    "FPS",
+    "In Studio",
+    "Invalid",
+    "Invalid session",
+    "Join Group",
+    "Joining...",
+    "Offline",
+    "Online",
+    "Save",
+    "Set",
+    "Tools",
+    "Valid",
+    "Global",
+    "Status"
+  ],
+  "Menus de contexto": [
+    "Group name:",
+    "Alias:",
+    "Description:",
+    "app link",
+    "App Link",
+    "auth ticket",
+    "cookie",
+    "Cookie",
+    "Copy",
+    "Copy Group",
+    "group",
+    "New Group...",
+    "profile link",
+    "Profile Link",
+    "rbx-player link",
+    "rbx-player Link",
+    "Remove {{name}}?",
+    "Remove Account",
+    "Set Alias",
+    "Set Description",
+    "Show Details",
+    "Sort Alphabetically",
+    "user ID",
+    "user:pass",
+    "User:Pass",
+    "username",
+    "View/Edit Fields",
+    "User:Pass:Cookie",
+    "user:pass:cookie"
+  ],
+  "Página Changelog": [],
+  "Página Live": [
+    "Background"
+  ],
+  "Página Nexus": [
+    "Stop",
+    "Start",
+    "Account Control",
+    "Auto Execute",
+    "Auto Relaunch",
+    "Command",
+    "Commands",
+    "Documentation",
+    "Execute",
+    "Getting Started",
+    "Job ID",
+    "Launch",
+    "Lua script...",
+    "No output",
+    "Output",
+    "Remove",
+    "Script",
+    "Send",
+    "Type",
+    "Per Instance"
+  ],
+  "Página Settings": [
+    "saving..."
+  ],
+  "Página Theme": [
+    "Built-in",
+    "Button Style",
+    "Delete Preset",
+    "Export File",
+    "Import File",
+    "My Preset",
+    "Preset name:",
+    "Save Preset",
+    "Theme saved",
+    "theme-preset",
+    "Border",
+    "Foreground",
+    "Light Avatars",
+    "Show Headers",
+    "Transparent BG"
+  ],
+  "Página WindowManagement": [],
+  "Server List": [
+    "Launching game...",
+    "{{count}}d ago",
+    "{{count}}h ago",
+    "{{count}}m ago",
+    "Clear all",
+    "ID: {{id}}",
+    "Search games...",
+    "playing",
+    "Join Game",
+    "Rename favorite:",
+    "Renamed",
+    "Favorite",
+    "Find",
+    "Find player...",
+    "Job",
+    "Join Server",
+    "Load Region",
+    "Page {{page}}",
+    "Ping",
+    "players",
+    "Players",
+    "Region",
+    "Teleport",
+    "VIP",
+    "{{count}} server",
+    "{{count}} servers"
+  ],
+  "Settings › Accounts": [
+    "Show Presence",
+    "Preparing browser...",
+    "Bundled Browser",
+    "Downloading...",
+    "Retry Download",
+    "Reinstall",
+    "Download",
+    "Presence Refresh"
+  ],
+  "Settings › App": [
+    "Region Format",
+    "Open Walkthrough"
+  ],
+  "Settings › Content": [
+    "Loading settings..."
+  ],
+  "Settings › Developer": [],
+  "Settings › Generator": [
+    "Endpoint",
+    "API Key",
+    "Account Type",
+    "Stop After",
+    "{{count}} generated"
+  ],
+  "Settings › KeepInGame": [
+    "advanced"
+  ],
+  "Settings › Launch": [],
+  "Settings › Optimization": [
+    "MB",
+    "Normal"
+  ],
+  "Settings › Optimization (abas)": [
+    "Watcher",
+    "Optimization"
+  ],
+  "Settings › Optimization (perfis)": [
+    "Custom ClientSettings",
+    "Client Volume",
+    "Graphics Level",
+    "Max FPS",
+    "Memory Priority",
+    "Priority Class",
+    "Unlock FPS",
+    "Windows only",
+    "Apply delay",
+    "Background Mode",
+    "Below Normal",
+    "EcoQoS",
+    "Optimization Profiles",
+    "Very Low"
+  ],
+  "Settings › Privacy": [
+    "Fluid Warp",
+    "Fluid Bubbles",
+    "Preview Letters"
+  ],
+  "Settings › Updates": [
+    "Check Now"
+  ],
+  "Settings › Watcher": [
+    "Expected Title",
+    "Memory Threshold",
+    "ms",
+    "Process Behavior",
+    "Read Interval",
+    "Roblox",
+    "Scan Interval",
+    "Scanner"
+  ],
+  "Settings › WebServer": [
+    "Not running",
+    "Allow GetAccounts",
+    "Allow GetCookie",
+    "Allow LaunchAccount",
+    "alphanumeric only",
+    "Port"
+  ],
+  "components/discord": [
+    "Connection"
+  ],
+  "components/easy-setup": [
+    "Multi Roblox",
+    "CPU limit",
+    "Low"
+  ],
+  "components/friends": [
+    "In Game"
+  ],
+  "components/python": [
+    "Developer"
+  ],
+  "components/scripts": [
+    "running",
+    "Permissions"
+  ],
+  "components/session": [
+    "Confirm",
+    "View"
+  ],
+  "components/tour": [
+    "Done"
+  ],
+  "components/ui": [
+    "restart required"
+  ],
+  "components/window-management": [
+    "Window Width",
+    "Window Height"
+  ],
+  "overlay/OverlayWindow": [
+    "+{{count}} more",
+    "Interval",
+    "AFK mode"
+  ],
+  "store.tsx (toasts e mensagens)": [
+    "Accounts saved",
+    "Sorted {{group}}",
+    "Launching {{name}}...",
+    "Browser ready"
+  ],
+  "theme": [
+    "Catppuccin",
+    "Graphite",
+    "Ocean",
+    "Sunset"
+  ],
+  "utils/quickAdd": [],
+  "~ Backend (frase do Rust que a tela traduz)": [
+    "restarting",
+    "Field",
+    "Roblox Account Manager"
+  ],
+  "~ Front, chave dinâmica": [
+    "aged",
+    "queued",
+    "launching",
+    "disconnected",
+    "Settings saved",
+    "Control Panel",
+    "Group ID:",
+    "Toggle audio",
+    "Flat",
+    "Popup",
+    "Standard",
+    "<city>, <countryCode>",
+    "Launcher Delay",
+    "Max Instances",
+    "Relaunch Delay",
+    "Security",
+    "Social",
+    "Generator"
+  ],
+  "~ Sem uso aparente (candidata a apagar)": [
+    "Unblock"
+  ]
+}

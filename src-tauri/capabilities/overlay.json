@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "overlay",
+  "description": "The overlay window (Ctrl+Shift+O): AFK mode and the session at a glance, always on top (docs/features/overlay.md)",
+  "windows": ["overlay"],
+  "permissions": ["core:default", "core:window:allow-start-dragging"]
+}

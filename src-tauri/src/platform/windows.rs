@@ -1,0 +1,92 @@
+// Backend do Windows. Cada arquivo de `windows/` é `include!`-ado aqui, então
+// todos dividem este escopo: os `use` abaixo valem para eles (quem precisa de
+// algo só seu importa no próprio arquivo).
+
+// ── std e crates ─────────────────────────────────────────────────────────────
+use serde::Serialize;
+use std::collections::HashMap;
+use std::{ffi::OsStr, os::windows::ffi::OsStrExt};
+use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    LazyLock, Mutex,
+};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+// ── Win32 ────────────────────────────────────────────────────────────────────
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE, HWND, POINT, RECT,
+    INVALID_HANDLE_VALUE, WAIT_ABANDONED_0, WAIT_OBJECT_0,
+};
+use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_ATTRIBUTE_NORMAL, OPEN_EXISTING};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
+use windows_sys::Win32::System::Registry::{
+    RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CLASSES_ROOT, KEY_READ, REG_SZ,
+};
+use windows_sys::Win32::System::Threading::{
+    CreateMutexW, OpenProcess, ReleaseMutex, TerminateProcess, WaitForSingleObject,
+    CREATE_NO_WINDOW, PROCESS_QUERY_INFORMATION, PROCESS_TERMINATE, PROCESS_VM_READ,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetAncestor, GetForegroundWindow, GetWindowRect, GetWindowTextLengthW,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    SetForegroundWindow, ShowWindow, WindowFromPoint, GA_ROOT, SW_MINIMIZE, SW_RESTORE,
+};
+#[cfg(test)]
+use windows_sys::Win32::UI::WindowsAndMessaging::MoveWindow;
+use windows_sys::Win32::Graphics::Gdi::{
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
+};
+
+/// `MONITORINFO.dwFlags`: o monitor principal.
+const MONITORINFOF_PRIMARY: u32 = 1;
+
+// ── Launch, Multi Roblox e rastreamento (B02) ────────────────────────────────
+include!("windows/core.rs");
+include!("windows/singleton.rs");
+include!("windows/tracker.rs");
+include!("windows/process.rs");
+include!("windows/launch.rs");
+// Avisos do launch (ideia 41): handler do protocolo e processo da bandeja.
+include!("windows/launch_warnings.rs");
+// Instalador do Roblox: achar, segurar, soltar (ideia 61).
+include!("windows/installer_guard.rs");
+// O "quem entrou por último" do Roblox no appStorage.json (ideia 63).
+include!("windows/app_storage.rs");
+include!("windows/external_clients.rs");
+
+// ── Versões, client settings, isolamento ─────────────────────────────────────
+include!("windows/versions.rs");
+include!("windows/client_settings.rs");
+include!("windows/settings_restore.rs");
+include!("windows/isolation.rs");
+
+// ── Janelas, foco, entrada e desempenho ─────────────────────────────────────
+include!("windows/windowing.rs");
+include!("windows/optimization.rs");
+include!("windows/focus_follow.rs");
+include!("windows/input.rs"); // SendInput do AFK: tecla e clique
+include!("windows/hidden_focus.rs");
+include!("windows/live_audio.rs");
+include!("windows/memory_trim.rs");
+
+// ── Leitura do sistema e avisos ──────────────────────────────────────────────
+// Medição de uso das janelas (commands/usage_report.rs): só lê.
+include!("windows/usage_probe.rs");
+// Caixas de erro do cliente e crash dumps (autópsia das quedas): só lê.
+include!("windows/dialogs.rs");
+// Notificação do Windows pelo ícone da bandeja (aviso de queda).
+include!("windows/notify.rs");
+// Checkup das janelas (página Window management): só lê.
+include!("windows/window_checkup.rs");
+include!("windows/clipboard.rs");
+include!("windows/power.rs");
+// Easy setup: CPU e placa de vídeo pelo registro (commands/pc_specs.rs).
+include!("windows/pc_specs.rs");
+// Captura de janela: a foto da pré-visualização (AFK e gravações) e a
+// automação Python (docs/features/python-automation.md).
+#[cfg(feature = "window-snapshot")]
+include!("windows/capture.rs");

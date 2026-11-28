@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default", "windows": ["main"],
+  "description": "What the main MultiAlt window may call: window chrome, zoom, restart, autostart and the updater",
+  "permissions": [
+    "core:default", "updater:default",
+    "core:window:allow-minimize", "core:window:allow-toggle-maximize", "core:window:allow-close",
+    "core:window:allow-start-dragging", "core:window:allow-is-maximized", "core:window:allow-hide", "core:window:allow-show",
+    "core:webview:allow-set-webview-zoom",
+    "process:allow-restart",
+    "autostart:allow-enable", "autostart:allow-disable", "autostart:allow-is-enabled"
+  ]
+}

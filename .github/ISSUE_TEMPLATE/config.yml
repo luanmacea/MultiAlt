@@ -1,0 +1,9 @@
+# Versao paga: o codigo mora no repositorio privado, mas quem usa o app chega
+# pelo publico (luanmacea/MultiAlt) — o botao "Report a bug/Suggest" abre os
+# formularios de la (services.rs, feedback_form_url). Este arquivo vale para o
+# repositorio onde ele estiver; o link de Discussions aponta sempre o publico.
+blank_issues_enabled: true
+contact_links:
+  - name: "💬 Questions and ideas / Perguntas e ideias"
+    url: https://github.com/luanmacea/MultiAlt/discussions
+    about: "Ask how something works, share ideas and talk with other users. / Tire dúvidas, compartilhe ideias e converse com outros usuários."

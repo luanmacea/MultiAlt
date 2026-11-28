@@ -1,0 +1,170 @@
+{
+  "multialt": {
+    "ground": "#111214",
+    "groundInk": "#f2f3f5",
+    "panel": "#16171b",
+    "panelInk": "#f2f3f5",
+    "muted": "#9ba0ab",
+    "accent": "#8f95ff"
+  },
+  "legacy-v4": {
+    "ground": "#09090b",
+    "groundInk": "#e4e4e7",
+    "panel": "#09090b",
+    "panelInk": "#e4e4e7",
+    "muted": "#82828a",
+    "accent": "#38bdf8"
+  },
+  "catppuccin": {
+    "ground": "#1e1e2e",
+    "groundInk": "#cdd6f4",
+    "panel": "#1e1e2e",
+    "panelInk": "#cdd6f4",
+    "muted": "#cdd6f4",
+    "accent": "#cdd6f4"
+  },
+  "studio": {
+    "ground": "#09090b",
+    "groundInk": "#e4e4e7",
+    "panel": "#09090b",
+    "panelInk": "#e4e4e7",
+    "muted": "#82828a",
+    "accent": "#38bdf8"
+  },
+  "terminal": {
+    "ground": "#09090b",
+    "groundInk": "#e4e4e7",
+    "panel": "#09090b",
+    "panelInk": "#e4e4e7",
+    "muted": "#82828a",
+    "accent": "#38bdf8"
+  },
+  "jakarta": {
+    "ground": "#09090b",
+    "groundInk": "#e4e4e7",
+    "panel": "#09090b",
+    "panelInk": "#e4e4e7",
+    "muted": "#82828a",
+    "accent": "#bae6fd"
+  },
+  "plex": {
+    "ground": "#09090b",
+    "groundInk": "#e4e4e7",
+    "panel": "#09090b",
+    "panelInk": "#e4e4e7",
+    "muted": "#82828a",
+    "accent": "#38bdf8"
+  },
+  "soft": {
+    "ground": "#070c16",
+    "groundInk": "#e4e4e7",
+    "panel": "#0b1220",
+    "panelInk": "#e4e4e7",
+    "muted": "#8b9ab6",
+    "accent": "#38bdf8"
+  },
+  "bubble": {
+    "ground": "#120a1e",
+    "groundInk": "#e4e4e7",
+    "panel": "#1b102a",
+    "panelInk": "#e4e4e7",
+    "muted": "#e9a8d1",
+    "accent": "#fbcfe8"
+  },
+  "graphite": {
+    "ground": "#111318",
+    "groundInk": "#e2e5ec",
+    "panel": "#16181d",
+    "panelInk": "#e6e8ee",
+    "muted": "#a5abb9",
+    "accent": "#38bdf8"
+  },
+  "ocean": {
+    "ground": "#0b1a29",
+    "groundInk": "#d6ebfb",
+    "panel": "#102334",
+    "panelInk": "#d9eeff",
+    "muted": "#8fb8d8",
+    "accent": "#e8f5ff"
+  },
+  "sunset": {
+    "ground": "#1d0d1a",
+    "groundInk": "#ffe4f0",
+    "panel": "#2c1324",
+    "panelInk": "#ffe8f2",
+    "muted": "#dfa4c7",
+    "accent": "#ffeaf4"
+  },
+  "light theme": {
+    "ground": "#ffffff",
+    "groundInk": "#09090b",
+    "panel": "#f4f4f5",
+    "panelInk": "#18181b",
+    "muted": "#18181b",
+    "accent": "#38bdf8"
+  },
+  "greyscale buttons, no accent": {
+    "ground": "#111214",
+    "groundInk": "#f2f3f5",
+    "panel": "#16171b",
+    "panelInk": "#f2f3f5",
+    "muted": "#9ba0ab",
+    "accent": "#38bdf8"
+  },
+  "saturated buttons, no accent": {
+    "ground": "#111214",
+    "groundInk": "#f2f3f5",
+    "panel": "#16171b",
+    "panelInk": "#f2f3f5",
+    "muted": "#9ba0ab",
+    "accent": "#bae6fd"
+  },
+  "rgb and 3-digit colors": {
+    "ground": "#111214",
+    "groundInk": "#f2f3f5",
+    "panel": "#141e28",
+    "panelInk": "#f2f3f5",
+    "muted": "#9ba0ab",
+    "accent": "#8f95ff"
+  },
+  "invalid values": {
+    "ground": "#111214",
+    "groundInk": "#f2f3f5",
+    "panel": "#16171b",
+    "panelInk": "#abcdef",
+    "muted": "#9ba0ab",
+    "accent": "#38bdf8"
+  },
+  "fonts: local, system, broken": {
+    "ground": "#111214",
+    "groundInk": "#f2f3f5",
+    "panel": "#16171b",
+    "panelInk": "#f2f3f5",
+    "muted": "#9ba0ab",
+    "accent": "#8f95ff"
+  },
+  "fonts: local without file, google without weights": {
+    "ground": "#111214",
+    "groundInk": "#f2f3f5",
+    "panel": "#16171b",
+    "panelInk": "#f2f3f5",
+    "muted": "#9ba0ab",
+    "accent": "#8f95ff"
+  },
+  "font family with quote and spaces": {
+    "ground": "#111214",
+    "groundInk": "#f2f3f5",
+    "panel": "#16171b",
+    "panelInk": "#f2f3f5",
+    "muted": "#9ba0ab",
+    "accent": "#8f95ff"
+  },
+  "missing everything": {
+    "ground": "#111214",
+    "groundInk": "#f2f3f5",
+    "panel": "#16171b",
+    "panelInk": "#f2f3f5",
+    "muted": "#9ba0ab",
+    "accent": "#38bdf8"
+  }
+}

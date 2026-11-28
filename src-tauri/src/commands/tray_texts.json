@@ -1,0 +1,135 @@
+{
+  "ar": {
+    "Show": "إظهار",
+    "Quit": "إنهاء",
+    "Launch preset": "تشغيل إعداد مسبق",
+    "No presets": "لا إعدادات مسبقة",
+    "Unlock MultiAlt first": "افتح قفل MultiAlt أولًا"
+  },
+  "de": {
+    "Show": "Anzeigen",
+    "Quit": "Beenden",
+    "Launch preset": "Start-Preset",
+    "No presets": "Keine Presets",
+    "Unlock MultiAlt first": "Entsperre zuerst MultiAlt"
+  },
+  "es": {
+    "Show": "Mostrar",
+    "Quit": "Salir",
+    "Launch preset": "Abrir preset",
+    "No presets": "Ningún preset",
+    "Unlock MultiAlt first": "Desbloquea MultiAlt primero"
+  },
+  "fil": {
+    "Show": "Ipakita",
+    "Quit": "Lumabas",
+    "Launch preset": "Launch preset",
+    "No presets": "Walang preset",
+    "Unlock MultiAlt first": "I-unlock muna ang MultiAlt"
+  },
+  "fr": {
+    "Show": "Afficher",
+    "Quit": "Quitter",
+    "Launch preset": "Lancer le préréglage",
+    "No presets": "Aucun préréglage",
+    "Unlock MultiAlt first": "Déverrouillez d'abord MultiAlt"
+  },
+  "hi": {
+    "Show": "दिखाएँ",
+    "Quit": "बाहर निकलें",
+    "Launch preset": "प्रीसेट लॉन्च करें",
+    "No presets": "कोई प्रीसेट नहीं",
+    "Unlock MultiAlt first": "पहले MultiAlt अनलॉक करें"
+  },
+  "id": {
+    "Show": "Tampilkan",
+    "Quit": "Keluar",
+    "Launch preset": "Preset peluncuran",
+    "No presets": "Tidak ada preset",
+    "Unlock MultiAlt first": "Buka kunci MultiAlt dulu"
+  },
+  "it": {
+    "Show": "Mostra",
+    "Quit": "Esci",
+    "Launch preset": "Preset di avvio",
+    "No presets": "Nessun preset",
+    "Unlock MultiAlt first": "Sblocca prima MultiAlt"
+  },
+  "ja": {
+    "Show": "表示",
+    "Quit": "終了",
+    "Launch preset": "起動プリセット",
+    "No presets": "プリセットなし",
+    "Unlock MultiAlt first": "先にMultiAlt のロックを解除してください"
+  },
+  "ko": {
+    "Show": "표시",
+    "Quit": "종료",
+    "Launch preset": "프리셋 실행",
+    "No presets": "프리셋 없음",
+    "Unlock MultiAlt first": "먼저 MultiAlt 잠금을 해제하세요"
+  },
+  "pl": {
+    "Show": "Pokaż",
+    "Quit": "Zakończ",
+    "Launch preset": "Uruchom preset",
+    "No presets": "Brak presetów",
+    "Unlock MultiAlt first": "Najpierw odblokuj MultiAlt"
+  },
+  "pt": {
+    "Show": "Mostrar",
+    "Quit": "Sair",
+    "Launch preset": "Abrir preset",
+    "No presets": "Nenhum preset",
+    "Unlock MultiAlt first": "Destranque o MultiAlt primeiro"
+  },
+  "ru": {
+    "Show": "Показать",
+    "Quit": "Выйти",
+    "Launch preset": "Пресет запуска",
+    "No presets": "Нет пресетов",
+    "Unlock MultiAlt first": "Сначала разблокируйте MultiAlt"
+  },
+  "th": {
+    "Show": "แสดง",
+    "Quit": "ออก",
+    "Launch preset": "พรีเซ็ตการเปิด",
+    "No presets": "ไม่มีพรีเซ็ต",
+    "Unlock MultiAlt first": "ปลดล็อก MultiAlt ก่อน"
+  },
+  "tr": {
+    "Show": "Göster",
+    "Quit": "Çık",
+    "Launch preset": "Başlatma ön ayarı",
+    "No presets": "Ön ayar yok",
+    "Unlock MultiAlt first": "Önce MultiAlt'in kilidini aç"
+  },
+  "uk": {
+    "Show": "Показати",
+    "Quit": "Вийти",
+    "Launch preset": "Запустити пресет",
+    "No presets": "Пресетів немає",
+    "Unlock MultiAlt first": "Спочатку розблокуйте MultiAlt"
+  },
+  "vi": {
+    "Show": "Hiện",
+    "Quit": "Thoát",
+    "Launch preset": "Khởi chạy preset",
+    "No presets": "Không có preset",
+    "Unlock MultiAlt first": "Hãy mở khóa MultiAlt trước"
+  },
+  "zh": {
+    "Show": "显示",
+    "Quit": "退出",
+    "Launch preset": "启动预设",
+    "No presets": "没有预设",
+    "Unlock MultiAlt first": "请先解锁 MultiAlt"
+  },
+  "zh-TW": {
+    "Show": "顯示",
+    "Quit": "結束",
+    "Launch preset": "啟動預設組",
+    "No presets": "沒有預設組",
+    "Unlock MultiAlt first": "請先解鎖 MultiAlt"
+  }
+}

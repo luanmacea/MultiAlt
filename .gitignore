@@ -1,0 +1,75 @@
+# MultiAlt: o que nunca entra no repositório.
+# Agrupado por origem; padrões em ordem alfabética dentro de cada grupo.
+
+# --- Saída de build (Vite, Cargo/Tauri, instaladores) ---
+/coverage
+**/[Bb]in/
+**/[Dd]ebug/
+**/[Oo]bj/
+**/[Rr]elease/
+**/[Rr]eleases/
+**/artifacts/
+**/bld/
+**/build/
+**/dist/
+**/publish/
+src-tauri/gen/
+**/target/
+**/x64/
+**/x86/
+
+# --- Dependências baixadas ---
+**/[pP]ackages/*
+!**/[pP]ackages/build/
+**/node_modules/
+**/paket-files/
+
+# --- Caches, logs e temporários de ferramentas ---
+**/*.[Cc]ache
+!**/?*.[Cc]ache/
+**/*.log
+**/*.py[c]
+**/*.tmp
+**/[Ll]og/
+**/[Ll]ogs/
+**/__pycache__/
+
+# --- Lixo de IDE e de editores ---
+**/*.suo
+**/*.user
+**/*.userprefs
+**/*~
+**/.vs/
+**/~$*
+
+# --- Segredos: nunca commitar ---
+# A chave privada do updater mora em %USERPROFILE%/.tauri, fora do repositório;
+# com ela qualquer um assina uma atualização que o app instala sozinho.
+**/*.key
+**/*.key.pub
+**/*.pfx
+# Arquivos de ambiente, chaves em PEM e bancos locais (auditoria de 19/11/2026, C-07): a chave das licenças é um
+# PEM, e um `.env` ou um SQLite de teste com dados de verdade não podem entrar por descuido. Um modelo sem valores
+# (`.env.example`) pode ser commitado.
+**/.env
+**/.env.*
+!**/.env.example
+**/*.pem
+**/*.sqlite
+**/*.sqlite-*
+**/*.sqlite3
+**/*.db
+# Estado local do wrangler e secrets do `wrangler dev` (workers da Cloudflare)
+**/.dev.vars
+**/.wrangler/
+# Cópia temporária do wrangler.toml sem [limits] (bun run server:deploy --no-limits; apagada no fim)
+server/license/wrangler.deploy-no-limits.toml
+
+# --- Ferramentas locais de agentes e do dono ---
+.claude/worktrees/
+**/.graphifyignore
+**/.superpowers/
+**/CLAUDE.local.md
+**/_legacy/
+**/graphify-out/
+**/ui-audit-out/

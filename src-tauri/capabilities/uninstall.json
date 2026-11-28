@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "uninstall",
+  "description": "The uninstall screen (MultiAlt.exe --uninstall): it only calls its own uninstall_* commands, so it needs no core permission (docs/features/uninstall.md)",
+  "windows": ["uninstall"],
+  "permissions": []
+}

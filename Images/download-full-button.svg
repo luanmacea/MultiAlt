@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="420" height="58" viewBox="0 0 420 58" role="img" aria-label="Download full version">
+  <rect x="2" y="2" width="416" height="54" rx="14" fill="#161b2e"/>
+  <rect x="2.5" y="2.5" width="415" height="53" rx="13.5" fill="none" stroke="#6366f1" stroke-opacity="0.85"/>
+  <g transform="translate(34 16)" fill="none" stroke="#c7d2fe" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M13 0v17M5.5 10.5 13 18l7.5-7.5M1 24h24"/>
+  </g>
+  <text x="76" y="27" font-family="Segoe UI, -apple-system, Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#ffffff">Download full version</text>
+  <text x="77" y="44" font-family="Segoe UI, -apple-system, Helvetica, Arial, sans-serif" font-size="12" fill="#c7d2fe">Adds Nexus and the web server · same installer type</text>
+</svg>
