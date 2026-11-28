@@ -1,11 +1,11 @@
 {
-  "version": "3.0.0",
-  "notes": "<!-- release-kind: major -->\n**🚀 Major update**\n\n## What is new in 3.0\n\n- **Easy Setup**: tell MultiAlt how many accounts you want to run. It checks your PC and recommends the best settings, with the reason for each one.\n- **Redesigned app**: a cleaner look across every screen, and things that took several clicks now take one.\n- **Announcements**: a small banner tells you about events and giveaways. You can turn it off in Settings.\n- **MultiAlt PRO**: an optional paid edition with extra tools. The free edition stays free.\n- **Lots of fixes** for the problems you reported.\n\nJoin our Discord for the launch giveaway: free PRO keys for the first members.",
-  "pub_date": "2026-11-28T01:12:06.1355688Z",
+  "version": "2.5.1-beta",
+  "notes": "<!-- release-kind: fix -->\n**🩹 Hotfix**\n\n> [!WARNING]\nThis is a beta release. Missing features, bugs, and crashes are possible. Run at your own risk.\n\nChannel: Beta\nRelease commit: 12863fd\nApp version: 2.5.1\n\n## What's Changed\n* Always open the current Roblox, terms check, reconnect after teleports and translated Console [type:fix] by @luanmacea in https://github.com/luanmacea/MultiAlt/pull/43\n\n\n**Full Changelog**: https://github.com/luanmacea/MultiAlt/compare/v2.5.0-beta...v2.5.1-beta",
+  "pub_date": "2026-10-31T23:54:03.3409169Z",
   "platforms": {
     "windows-x86_64-msi": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSVkVJb2JudGdkcmJ3dUUrNDE0WEVGb2xPV0sxUUlvb2UxOGFTd25ybDAxKzVzcUlhVGlHN3VTRFZPcHFQT3NjLzVIZHlSeWJvcTdMd1R1V09pQVdhVTM3cjVWWHlYa3drPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1ODI4MzI1CWZpbGU6TXVsdGlBbHRfMy4wLjBfeDY0X2VuLVVTLm1zaQp6QzZlZ2VtOUpmQ0FaVTNzVjZVOURwYUV1YlJKdEUydnA1bjJROXNaeXlWQlJ1V2dXOEMyczlxMGJNL1FhVjdCWXdTbDF5alVObEtCNDhMYzE5RWxBQT09Cg==",
-      "url": "https://github.com/luanmacea/MultiAlt/releases/download/v3.0.0/MultiAlt_3.0.0_Full-Setup.msi"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSVkVJb2JudGdkcmNwSU1pMldLSmhCV0s2UkNkN1FhaXhVNkVwbDJnbEhCL2xrU3pubjNOUjNCVjd0ZXBaWUFXVXdsV1YwVEpnRkdZL2ZLZzFlWUlVUW5oMTZxN0thV2dRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzkzNDkwODQyCWZpbGU6TXVsdGlBbHRfMi41LjFfeDY0X2VuLVVTLm1zaQorc1JiTDA3TXp3d0ZRZm40U3o1RVlsMTl4TTk0SVpBSlVTM2Y1WE1qTmh3YVJZSWp3SGZUQjNlMkx0QTYwSjFNQzUzNE0wcXh5dGszK2FJTGFaSE9DZz09Cg==",
+      "url": "https://github.com/luanmacea/MultiAlt/releases/download/v2.5.1-beta/MultiAlt_2.5.1_Full-Setup.msi"
     }
   }
 }
