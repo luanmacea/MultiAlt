@@ -152,6 +152,29 @@ function killTree(child) {
 }
 
 /** Abre o exe com a pasta de dados isolada e a porta do CDP. */
+/** A chave do registro com a versão do WebView2 Runtime instalada (`pv`). */
+export const WEBVIEW2_CLIENT_KEY = "SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
+
+/**
+ * O que o Windows vê quando nenhuma página aparece (release da 3.0.1, 29/11/2026: 120 s sem página e sem pista): o
+ * processo do app e o título da janela dele (uma caixa de erro aparece aqui), os processos do WebView2 e a versão do
+ * runtime. Só leitura.
+ */
+export function diagnosticsScript(pid) {
+  return [
+    `$p = Get-Process -Id ${Number(pid)} -ErrorAction SilentlyContinue`,
+    `if ($p) { Write-Output ("app process alive; window title: '" + $p.MainWindowTitle + "'") } else { Write-Output "app process gone" }`,
+    `Write-Output ("msedgewebview2 processes: " + @(Get-Process -Name msedgewebview2 -ErrorAction SilentlyContinue).Count)`,
+    `$pv = (Get-ItemProperty -Path "HKLM:\\${WEBVIEW2_CLIENT_KEY}" -Name pv -ErrorAction SilentlyContinue).pv`,
+    `Write-Output ("WebView2 runtime: " + $(if ($pv) { $pv } else { "not installed" }))`,
+  ].join("; ");
+}
+
+function printDiagnostics(pid) {
+  const r = spawnSync("powershell", ["-NoProfile", "-Command", diagnosticsScript(pid)], { encoding: "utf8", windowsHide: true });
+  for (const line of `${r.stdout ?? ""}`.split(/\r?\n/).filter(Boolean)) console.error(`boot-check: ${line}`);
+}
+
 export function spawnApp({ exe, port, dataDir }) {
   return spawn(exe, [], { env: bootEnv(process.env, { dataDir, port }), stdio: "ignore", windowsHide: true });
 }
@@ -178,7 +201,10 @@ export async function bootCheck({ exe, port, timeoutMs, settleMs }, { log = cons
     const deadline = Date.now() + timeoutMs;
     const page = await waitForPage(port, deadline, () => exitInfo !== undefined);
     if (exitInfo) return fail(`the app exited (code ${exitInfo.code}, ${exitInfo.signal ?? "no signal"}) before the WebView2 page came up (another instance already running?)`);
-    if (!page) return fail(`no WebView2 page on port ${port} after ${timeoutMs / 1000}s`);
+    if (!page) {
+      printDiagnostics(child.pid);
+      return fail(`no WebView2 page on port ${port} after ${timeoutMs / 1000}s`);
+    }
     log(`boot-check: CDP page ${page.url}`);
     cdp = await connect(page.webSocketDebuggerUrl, (m) => {
       const d = describeCdpEvent(m);

@@ -189,6 +189,29 @@ jobs:
             ConvertTo-Json $tauriConf -Depth 32 | Set-Content -LiteralPath $file -Encoding utf8
           }
 
+      # O runner do GitHub não traz o WebView2 Runtime garantido (a imagem lista só o Edge): sem ele o exe abre e
+      # nenhuma página aparece (release da 3.0.1, 29/11/2026). O log diz se o runtime já estava lá; se não, o
+      # instalador oficial (evergreen) o instala em silêncio, antes dos boot checks.
+      - name: Ensure the WebView2 runtime
+        run: |
+          $keys = @(
+            "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}",
+            "HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+          )
+          function RuntimeVersion { foreach ($k in $keys) { $pv = (Get-ItemProperty -Path $k -Name pv -ErrorAction SilentlyContinue).pv; if ($pv -and $pv -ne "0.0.0.0") { return $pv } }; return $null }
+          $pv = RuntimeVersion
+          if ($pv) {
+            Write-Host "WebView2 runtime already installed: $pv"
+          } else {
+            Write-Host "WebView2 runtime not found; installing the evergreen bootstrapper"
+            $setup = Join-Path $env:RUNNER_TEMP "MicrosoftEdgeWebview2Setup.exe"
+            Invoke-WebRequest -Uri "https://go.microsoft.com/fwlink/p/?LinkId=2124703" -OutFile $setup
+            Start-Process -FilePath $setup -ArgumentList "/silent", "/install" -Wait
+            $pv = RuntimeVersion
+            if (-not $pv) { throw "WebView2 runtime still missing after the install" }
+            Write-Host "WebView2 runtime installed: $pv"
+          }
+
       - name: Build standard edition and create the draft release
         id: standard_build
         uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
