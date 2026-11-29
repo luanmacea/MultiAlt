@@ -1,4 +1,5 @@
 import { Link2 } from "lucide-react";
+import { useEffect } from "react";
 import { useTr } from "../../i18n/text";
 import { useStore } from "../../store";
 import { FavoriteVipPanel } from "../server-list/FavoriteVipPanel";
@@ -29,6 +30,16 @@ export function SavedVipLinks({
   const { favorites, persist } = useFavorites();
   const favorite = favorites.find((f) => f.placeId === placeId) ?? null;
   const game: FavoriteGame = favorite ?? { placeId, name: name || String(placeId), iconUrl, addedAt: 0 };
+  // Link salvo antes de o nome do jogo chegar: o favorito nasceu com o número no lugar do nome. Quando o nome chega,
+  // ele entra (e o ícone, se faltava). Nome que a pessoa escolheu nunca é trocado (29/11/2026, CI do PR da 3.0.1).
+  const placeholderName = favorite !== null && favorite.name === String(placeId);
+  useEffect(() => {
+    if (!placeholderName || !name) return;
+    persist((list) =>
+      list.map((f) => (f.placeId === placeId && f.name === String(placeId) ? { ...f, name, iconUrl: f.iconUrl ?? iconUrl } : f)),
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- persist muda a cada render; o que importa é o nome chegar.
+  }, [placeholderName, name, placeId, iconUrl]);
   return (
     <section className="srv-section" aria-labelledby="srv-vip-title">
       <div className="srv-section-head">

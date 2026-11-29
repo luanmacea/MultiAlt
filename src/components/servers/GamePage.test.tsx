@@ -424,13 +424,39 @@ describe("GamePage — saved VIP links", () => {
     await userEvent.type(within(section).getByLabelText("Name for this server (optional)"), "Main");
     await userEvent.click(within(section).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(loadFavorites()).toHaveLength(1));
+    // O nome pode chegar depois do link salvo (lento no CI): o favorito o recebe quando ele chega.
+    await waitFor(() => expect(loadFavorites()[0].name).toBe("Jailbreak"));
     const fav = loadFavorites()[0];
     expect(fav.placeId).toBe(606849621);
-    expect(fav.name).toBe("Jailbreak");
     expect(fav.vipServers).toEqual([expect.objectContaining({ name: "Main", link: "https://www.roblox.com/share?code=abc123&type=Server" })]);
     expect(validateLink).toHaveBeenCalledWith("https://www.roblox.com/share?code=abc123&type=Server");
     expect(await within(section).findByText("Main")).toBeInTheDocument();
     expect(within(section).queryByText("Saving a link here also adds this game to your Favorites.")).not.toBeInTheDocument();
+  });
+
+  // CI do PR da 3.0.1 (29/11/2026): salvar o link antes de o nome do jogo chegar gravava o favorito com o número do
+  // jogo no lugar do nome, e ficava assim. Quando o nome chega, o favorito ganha o nome (e o ícone, se faltava).
+  it("a link saved before the game's name arrives gets the name when it comes", async () => {
+    let release: (v: unknown) => void = () => undefined;
+    const pending = new Promise((resolve) => (release = resolve));
+    renderPage({ page: () => pending });
+    const section = await screen.findByRole("region", { name: "Saved VIP links" });
+    await userEvent.click(within(section).getByRole("button", { name: "Add VIP Server" }));
+    await userEvent.type(within(section).getByLabelText("Private server link or VIP code"), "vip:ABC");
+    await userEvent.click(within(section).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(loadFavorites()).toHaveLength(1));
+    expect(loadFavorites()[0].name).toBe("606849621");
+    release(pageData());
+    await waitFor(() => expect(loadFavorites()[0].name).toBe("Jailbreak"));
+    expect(loadFavorites()[0].vipServers).toEqual([expect.objectContaining({ link: "vip:ABC" })]);
+  });
+
+  it("a favorite the person named is never renamed by the page", async () => {
+    saveFavorites([{ placeId: 606849621, name: "My JB", iconUrl: null, addedAt: 1, vipServers: [] }]);
+    renderPage();
+    await screen.findByRole("heading", { name: "Jailbreak" });
+    await screen.findByRole("region", { name: "Saved VIP links" });
+    expect(loadFavorites()[0].name).toBe("My JB");
   });
 
   it("lists the VIP links saved in the game's favorite and joins one with the game", async () => {
