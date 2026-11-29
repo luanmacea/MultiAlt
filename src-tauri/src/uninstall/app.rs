@@ -883,6 +883,34 @@ mod uninstall_app_tests {
         assert!(!line.contains("semver"), "{line}");
     }
 
+    /// Os comandos do `generate_handler!` desta tela, lidos do próprio fonte.
+    fn registered_uninstall_commands() -> Vec<String> {
+        let source = include_str!("app.rs");
+        let production = source.split("#[cfg(test)]").next().unwrap();
+        let start = production.find("tauri::generate_handler![").expect("generate_handler!") + "tauri::generate_handler![".len();
+        let end = start + production[start..].find(']').expect("end of generate_handler!");
+        production[start..end].split(',').map(str::trim).filter(|c| !c.is_empty()).map(str::to_string).collect()
+    }
+
+    /// A tela de desinstalação tem de funcionar sempre: sem key, com a key
+    /// vencida, com o servidor fora do ar. Ela é um app à parte que nunca liga o
+    /// trinco da licença (fica no padrão, trancado), e o `ipc_guard::guarded`
+    /// consulta o portão: na build PRO, todo comando dela era recusado com
+    /// `LICENSE_REQUIRED` e a tela não listava nada (28/11/2026). Nenhum modo
+    /// do portão recusa um comando dela; comando novo aqui entra na lista.
+    #[test]
+    fn the_license_gate_never_refuses_the_uninstall_screen() {
+        use crate::license::gate::{refusal, GateMode};
+        let commands = registered_uninstall_commands();
+        assert_eq!(commands, ["uninstall_overview", "uninstall_run", "uninstall_remove_program", "uninstall_close"]);
+        assert_eq!(commands, crate::license::gate::UNINSTALL_SCREEN_COMMANDS);
+        for command in &commands {
+            for mode in [GateMode::Locked, GateMode::FreeOnly, GateMode::Open] {
+                assert_eq!(refusal(command, mode), None, "{command} refused with the gate {mode:?}");
+            }
+        }
+    }
+
     #[test]
     fn the_uninstall_screen_never_touches_roblox_nor_runs_the_updater() {
         let source = include_str!("app.rs");

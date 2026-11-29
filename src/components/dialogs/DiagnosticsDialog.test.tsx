@@ -107,6 +107,7 @@ describe("DiagnosticsDialog — the task list while it runs", () => {
     const progress = await screen.findByTestId("check-progress");
     expect(within(progress).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
       "Looking for Roblox on this PC",
+      "Checking the Roblox build chosen in Settings",
       "Testing MultiAlt's data folder",
       "Testing the Roblox builds folder",
       "Reaching Roblox over the internet",
@@ -114,6 +115,7 @@ describe("DiagnosticsDialog — the task list while it runs", () => {
       "Looking for Roblox waiting in the tray",
       "Checking whether Roblox's installer is running",
       "Checking how the Roblox site opens games",
+      "Looking for recent Roblox crashes",
       "Checking Multi Roblox",
       "Checking teleport protection",
     ]);

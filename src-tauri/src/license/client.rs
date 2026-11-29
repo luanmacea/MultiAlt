@@ -82,6 +82,11 @@ struct ServerReply {
     /// A recusa assinada pelo servidor (`refusal.rs`), quando ele manda.
     #[serde(default)]
     refusal: Option<String>,
+    /// Avisos que o dono mandou só para esta chave (servidor de 28/11/2026 em
+    /// diante). Crus aqui: quem confere é `get_key_notices`, com as regras dos
+    /// avisos para todos.
+    #[serde(default)]
+    notices: Option<serde_json::Value>,
 }
 
 /// O que a ativação/renovação devolve: o passe e, quando o servidor manda, os
@@ -90,6 +95,7 @@ struct ServerReply {
 pub struct Grant {
     pub pass: String,
     pub data: Option<String>,
+    pub notices: Option<serde_json::Value>,
 }
 
 /// Alfabeto Crockford da key (sem I, L, O, U), o mesmo do servidor.
@@ -200,7 +206,7 @@ fn grant_from(reply: ServerReply) -> Result<Grant, ClientError> {
         .pass
         .filter(|p| !p.trim().is_empty())
         .ok_or_else(|| ClientError::Network("empty reply".into()))?;
-    Ok(Grant { pass, data: reply.data.filter(|d| !d.trim().is_empty()) })
+    Ok(Grant { pass, data: reply.data.filter(|d| !d.trim().is_empty()), notices: reply.notices })
 }
 
 pub async fn activate(base: &str, key: &str, machine: &str, app_version: &str, nonce: &str) -> Result<Grant, ClientError> {
@@ -299,7 +305,7 @@ mod license_client_tests {
             .mount(&server)
             .await;
         let got = activate(&server.uri(), "MA-AAAA-BBBB-CCCC-DDDP", "m1", "2.1.0", "n1").await;
-        assert_eq!(got, Ok(Grant { pass: "p.s".into(), data: Some("d.s".into()) }));
+        assert_eq!(got, Ok(Grant { pass: "p.s".into(), data: Some("d.s".into()), notices: None }));
     }
 
     /// Servidor de antes, sem os dados: o passe vale do mesmo jeito.
@@ -312,7 +318,21 @@ mod license_client_tests {
             .mount(&server)
             .await;
         let got = refresh(&server.uri(), "p", "m", "2.1.0", "n").await;
-        assert_eq!(got, Ok(Grant { pass: "p.s".into(), data: None }));
+        assert_eq!(got, Ok(Grant { pass: "p.s".into(), data: None, notices: None }));
+    }
+
+    /// Os avisos só desta chave vêm crus junto do passe (quem confere é `get_key_notices`).
+    #[tokio::test]
+    async fn a_renewal_carries_the_key_notices() {
+        let server = MockServer::start().await;
+        let notices = serde_json::json!([{ "id": "ann_1", "text": { "en": "Hi" }, "url": null, "endsAt": null }]);
+        Mock::given(method("POST"))
+            .and(path("/v1/refresh"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({ "pass": "p.s", "notices": notices.clone() })))
+            .mount(&server)
+            .await;
+        let got = refresh(&server.uri(), "p", "m", "2.1.0", "n").await.unwrap();
+        assert_eq!(got.notices, Some(notices));
     }
 
     #[tokio::test]

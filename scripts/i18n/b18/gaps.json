@@ -444,6 +444,7 @@
     "Joining the game failed (code {{code}}): treating it as a drop",
     "Joining the game failed: treating it as a drop",
     "The client stopped responding for 5 minutes: treating it as a drop",
+    "Roblox says the account is not in a game and the log shows no drop: treating it as a drop",
     "The client closed while loading the game: treating it as a drop",
     "MultiAlt was reopened: the automatic reconnection picks up where it was",
     "Roblox refused a join recently: waiting {{seconds}}s more before the next account",

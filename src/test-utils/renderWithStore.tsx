@@ -333,6 +333,7 @@ export function createStoreValue(overrides: Partial<StoreValue> = {}): StoreValu
     needsPassword: false,
     unlocking: false,
     unlock: vi.fn(async () => {}),
+    startOverForgottenPassword: vi.fn(async () => {}),
     encryptionSetupOpen: false,
     encryptionSetupMode: "firstRun",
     accountsEncrypted: false,

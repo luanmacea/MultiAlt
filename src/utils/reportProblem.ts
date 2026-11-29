@@ -99,6 +99,8 @@ const DETECTED: Record<string, string> = {
   errorDialog: "Roblox error window",
   processEnded: "the Roblox process ended",
   closedByApp: "MultiAlt closed a stuck client",
+  connectionClosed: "the connection to the server closed and never came back (no reason line in the log)",
+  presence: "Roblox presence said the account was not in a game (the log showed no drop)",
 };
 
 /** "+HH:MM" do fuso naquele instante. */

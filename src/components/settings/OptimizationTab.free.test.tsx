@@ -83,6 +83,18 @@ describe("Settings › Optimization in the free build", () => {
     );
   });
 
+  // Grátis desde 28/11/2026 (pedido do dono): liga e grava, sem selo PRO.
+  it("restoring the Roblox settings is free: the switch works and saves", async () => {
+    render(<Harness />);
+    await screen.findByText("Restore Roblox settings when no game is open");
+    const toggle = screen.getByRole("switch", { name: /Restore Roblox settings when no game is open/ });
+    expect(toggle).not.toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(toggle);
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("update_setting", { section: "General", key: "RestoreRobloxSettingsOnExit", value: "true" })
+    );
+  });
+
   it("shows every PRO option in place, locked, with the badge and the upgrade", async () => {
     render(<Harness />);
     const expected: Array<[string, string]> = [
@@ -90,7 +102,6 @@ describe("Settings › Optimization in the free build", () => {
       ["pro-locked-setting-mute-background", "background_windows"],
       ["pro-locked-setting-memory-limit", "memory_limit"],
       ["pro-locked-setting-close-over-limit", "memory_limit"],
-      ["pro-locked-setting-restore_roblox_settings", "restore_roblox_settings"],
     ];
     for (const [testId, feature] of expected) {
       const row = await screen.findByTestId(testId);
@@ -103,9 +114,9 @@ describe("Settings › Optimization in the free build", () => {
       await userEvent.click(within(row).getByRole("button", { name: "Unlock with PRO" }));
       expect(openUpgradeDialog).toHaveBeenLastCalledWith(feature);
     }
-    expect(screen.getByText("Restore Roblox settings when no game is open")).toBeInTheDocument();
+    expect(screen.queryByTestId("pro-locked-setting-restore_roblox_settings")).not.toBeInTheDocument();
     // Nenhuma opção PRO é gravada (o que estava gravado fica como está).
-    for (const key of ["FollowFocus", "MuteBackgroundClients", "MemoryLimit", "RestoreRobloxSettingsOnExit"]) {
+    for (const key of ["FollowFocus", "MuteBackgroundClients", "MemoryLimit"]) {
       expect(invokeMock).not.toHaveBeenCalledWith("update_setting", expect.objectContaining({ key }));
     }
   });

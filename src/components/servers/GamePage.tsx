@@ -29,6 +29,8 @@ import { SessionCache } from "../../utils/sessionCache";
 import { ServersTab, type ServersTabParts, type ServersTabProps } from "./ServersTab";
 import { FriendServersSection, PublicServerGrid } from "./GameServerCards";
 import { useFriendServers } from "./useFriendServers";
+import { SavedVipLinks } from "./SavedVipLinks";
+import type { FavoriteGame, VipServer } from "../server-list/types";
 import { friendsByJob } from "./friendServers";
 
 /**
@@ -300,10 +302,14 @@ export interface GamePageProps extends ServersTabProps {
   onAddFavorite: (game: { placeId: number; name: string; iconUrl: string | null }) => void;
   /** Vai para a aba que resolve convite e link de servidor privado. */
   onPasteLink: () => void;
+  /** "Join" de um link VIP salvo (o mesmo dos Favoritos). */
+  onJoinVip?: (game: FavoriteGame, vip: VipServer) => void;
+  /** Conferência do link antes de salvar (o mesmo dos Favoritos). */
+  validateLink?: (link: string) => Promise<string | null>;
 }
 
 export function GamePage(props: GamePageProps) {
-  const { onPlay, onRandomServer, onAddFavorite, onPasteLink, ...serverProps } = props;
+  const { onPlay, onRandomServer, onAddFavorite, onPasteLink, onJoinVip, validateLink, ...serverProps } = props;
   const t = useTr();
   const { i18n } = useTranslation();
   const lang = i18n.language || "en";
@@ -592,6 +598,7 @@ export function GamePage(props: GamePageProps) {
                   onRandomServer={() => onRandomServer(playPlace)}
                 />
                 {parts.privateServers}
+                <SavedVipLinks placeId={placeId} name={name} iconUrl={icon} onJoinVip={onJoinVip} validateLink={validateLink} />
                 <section className="srv-section" aria-labelledby="srv-public-title">
                   <div className="srv-section-head">
                     <h4 id="srv-public-title" className="srv-section-title">

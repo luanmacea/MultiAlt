@@ -3,7 +3,6 @@ import { ChevronRight } from "lucide-react";
 import type { UseSettingsReturn } from "../../../hooks/useSettings";
 import { useTr } from "../../../i18n/text";
 import { IS_PRO_BUILD } from "../../../pro/edition";
-import { ProLockedSetting } from "../../../pro/ProLockedSetting";
 import { FAST_FLAG_CONTROLS, readControl, writeControl, type FastFlagControl } from "../../../utils/fastFlagPresets";
 import { Divider } from "../../ui/Divider";
 import { NumberField } from "../../ui/NumberField";
@@ -15,7 +14,6 @@ import { Toggle } from "../../ui/Toggle";
 import { SettingRow, SettingsCallout, SettingsChip, SettingsDangerZone, SettingsNote } from "../settingsLayout";
 import { LockedFastFlagPresetTiles } from "./FastFlagPresetTiles";
 import { FastFlagAllowlistKeys, UnlistedFastFlagsWarning, fastFlagsJsonError } from "./FastFlagsJsonHints";
-type RestoreRobloxSettingsToggle = any; const RestoreRobloxSettingsToggle: any = undefined;
 import { generalKey, optimizationKey, type OptimizationProfileId, type ProfileOption } from "./profileKeys";
 
 /*
@@ -432,15 +430,15 @@ export function OptimizationProfilesControls({
           : t("These process rules exist only on Windows")}
       </SettingsNote>
       {isWindows ? (
-        IS_PRO_BUILD ? (
-          <RestoreRobloxSettingsToggle s={s} />
-        ) : (
-          <ProLockedSetting
-            feature="restore_roblox_settings"
-            label="Restore Roblox settings when no game is open"
-            description="Puts back your own FPS, volume, graphics, window and FastFlags as soon as no Roblox is open, after you close the game or MultiAlt, so the game you open from the website is not left with them."
-          />
-        )
+        // Grátis desde 28/11/2026 (antes PRO). Ideia 21: uma chave só, para todos os perfis. O backend anota o
+        // valor de antes da primeira mudança e devolve quando nenhum Roblox está aberto
+        // (platform/windows/settings_restore.rs; lib.rs, `settings_restore_enabled`).
+        <Toggle
+          checked={s.getBool("General", "RestoreRobloxSettingsOnExit")}
+          onChange={(v) => s.setBool("General", "RestoreRobloxSettingsOnExit", v)}
+          label="Restore Roblox settings when no game is open"
+          description="Puts back your own FPS, volume, graphics, window and FastFlags as soon as no Roblox is open, after you close the game or MultiAlt, so the game you open from the website is not left with them."
+        />
       ) : null}
       {bottingEnabled ? (
         <Toggle

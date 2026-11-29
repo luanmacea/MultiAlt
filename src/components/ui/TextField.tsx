@@ -1,4 +1,6 @@
 import { useTr } from "../../i18n/text";
+import { ProLabel } from "../../pro/ProLabel";
+import type { ProFeatureCode } from "../../pro/catalog";
 import { useFieldLayout } from "./fieldLayout";
 
 /**
@@ -13,12 +15,14 @@ interface TextFieldProps {
   placeholder?: string;
   pattern?: RegExp;
   disabled?: boolean;
+  proFeature?: ProFeatureCode;
 }
 
-export function TextField({ value, onChange, label, description, placeholder, pattern, disabled = false }: TextFieldProps) {
+export function TextField({ value, onChange, label, description, placeholder, pattern, disabled = false, proFeature }: TextFieldProps) {
   const t = useTr();
   const settings = useFieldLayout() === "settings";
   const name = t(label);
+  const shownLabel = proFeature ? <ProLabel code={proFeature}>{name}</ProLabel> : name;
 
   const input = (
     <input
@@ -38,7 +42,7 @@ export function TextField({ value, onChange, label, description, placeholder, pa
   if (settings) {
     return (
       <div className="set-row set-row-stack" data-disabled={disabled ? "" : undefined}>
-        <span className="set-row-label">{name}</span>
+        <span className="set-row-label">{shownLabel}</span>
         {description && <span className="set-row-hint">{t(description)}</span>}
         {input}
       </div>

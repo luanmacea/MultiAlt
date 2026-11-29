@@ -127,13 +127,76 @@ const STUCK_PROCESS_MIN_AGE_SECS: u64 = 150;
 /// Qualquer resposta HTTP (até 404) prova que o Roblox é alcançável.
 const REACHABILITY_PROBES: &[(&str, &str)] = &[("users", "/v1/users/1"), ("auth", "/v2/metadata")];
 
-fn install_check(build_found: bool) -> DiagnosticCheck {
-    if build_found {
+/// A build que o launch abriria. Até 29/11/2026 bastava **alguma** build em
+/// alguma pasta para dar "found": com o Fishstrap apagado e só uma build velha
+/// sobrando, a checagem ficava verde e o jogo não abria (relato do Discord).
+/// Agora o "found" exige a build **atual** (a do clientsettings) completa, na
+/// pasta do app ou na do bootstrapper escolhido.
+fn install_check(build_found: bool, version_known: bool, current_ready: bool) -> DiagnosticCheck {
+    if version_known && current_ready {
+        DiagnosticCheck::new("robloxInstall", CheckStatus::Ok, "current")
+    } else if version_known && build_found {
+        // Não impede: o launch baixa a atual. Mas é ali que um launch "não faz
+        // nada" por um tempo (download), ou falha se o download falhar.
+        DiagnosticCheck::new("robloxInstall", CheckStatus::Warn, "outdated")
+    } else if build_found {
+        // Sem resposta do clientsettings não dá para saber se é a atual.
         DiagnosticCheck::new("robloxInstall", CheckStatus::Ok, "found")
     } else {
         // Não é defeito por si: o launch baixa a build de produção sozinho.
         // Vira problema quando a internet também falha — a frase diz isso.
         DiagnosticCheck::new("robloxInstall", CheckStatus::Warn, "missing")
+    }
+}
+
+/// Settings › Launch › Roblox build escolhe um bootstrapper (o suporte manda
+/// quem usa Fishstrap escolher o Fishstrap). Se ele foi desinstalado ou não tem
+/// a build atual, o launch abre a build do app (regra nº 1), mas a escolha
+/// ficou para trás. Sem bootstrapper escolhido, nada a dizer.
+fn build_source_check(source_has_current: Option<bool>) -> Option<DiagnosticCheck> {
+    Some(match source_has_current? {
+        true => DiagnosticCheck::new("buildSource", CheckStatus::Ok, "inUse"),
+        false => DiagnosticCheck::new("buildSource", CheckStatus::Warn, "notReady"),
+    })
+}
+
+/// Crashes do cliente: o crashpad do Roblox grava um `.dmp` por crash em
+/// `%LOCALAPPDATA%\Roblox\logs\crashes` (o arquivo que o usuário do relato
+/// mandou). Só os das últimas 24 h contam.
+const CRASH_WINDOW_SECS: u64 = 24 * 60 * 60;
+
+fn count_recent_crash_dumps(dir: &std::path::Path, now: std::time::SystemTime, depth: u32) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut count = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else { continue };
+        if meta.is_dir() {
+            if depth > 0 {
+                count += count_recent_crash_dumps(&path, now, depth - 1);
+            }
+            continue;
+        }
+        let is_dump = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("dmp"));
+        let recent = meta
+            .modified()
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age.as_secs() <= CRASH_WINDOW_SECS);
+        if is_dump && recent {
+            count += 1;
+        }
+    }
+    count
+}
+
+fn crash_check(crashes: usize) -> DiagnosticCheck {
+    if crashes == 0 {
+        DiagnosticCheck::new("robloxCrashes", CheckStatus::Ok, "none")
+    } else {
+        DiagnosticCheck::new("robloxCrashes", CheckStatus::Warn, "crashed").with_count(crashes as u32)
     }
 }
 
@@ -242,13 +305,19 @@ fn stuck_processes_check(stuck: usize) -> DiagnosticCheck {
 
 /// O executável do comando do handler (`"C:\…\Bloxstrap.exe" -player "%1"`),
 /// em minúsculas, sem a pasta.
-fn handler_exe_name(command: &str) -> Option<String> {
+fn handler_exe_path(command: &str) -> Option<String> {
     let command = command.trim();
     let path = if let Some(rest) = command.strip_prefix('"') {
         rest.split('"').next()?
     } else {
         command.split_whitespace().next()?
     };
+    let path = path.trim();
+    (!path.is_empty()).then(|| path.to_string())
+}
+
+fn handler_exe_name(command: &str) -> Option<String> {
+    let path = handler_exe_path(command)?;
     let name = path.rsplit(['\\', '/']).next()?.trim().to_ascii_lowercase();
     (!name.is_empty()).then_some(name)
 }
@@ -257,8 +326,22 @@ fn handler_exe_name(command: &str) -> Option<String> {
 /// Fishstrap, Froststrap, Voidstrap...)? O bootstrapper, ao se atualizar,
 /// fecha **todos** os clientes (`KillRobloxInstances` no Bloxstrap). Só avisa:
 /// o handler nunca é reescrito. Sem handler (Roblox nunca instalado), nada.
-fn protocol_handler_check(command: Option<&str>) -> Option<DiagnosticCheck> {
-    let name = handler_exe_name(command?)?;
+fn protocol_handler_check(
+    command: Option<&str>,
+    exists: impl Fn(&std::path::Path) -> bool,
+) -> Option<DiagnosticCheck> {
+    let command = command?;
+    // Bootstrapper desinstalado costuma deixar o handler apontando para um exe
+    // que não existe mais: o Play do site e o último recurso do launch caem no
+    // vazio. Só com caminho absoluto dá para afirmar.
+    if let Some(path) = handler_exe_path(command) {
+        let path = std::path::Path::new(&path);
+        let is_exe = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe"));
+        if is_exe && path.is_absolute() && !exists(path) {
+            return Some(DiagnosticCheck::new("protocolHandler", CheckStatus::Warn, "missingProgram"));
+        }
+    }
+    let name = handler_exe_name(command)?;
     let official = ["robloxplayerbeta.exe", "robloxplayerlauncher.exe", "robloxplayerinstaller.exe"];
     Some(if official.contains(&name.as_str()) {
         DiagnosticCheck::new("protocolHandler", CheckStatus::Ok, "found")
@@ -347,7 +430,19 @@ async fn run_launch_diagnostics(
     let mut checks = Vec::new();
 
     #[cfg(target_os = "windows")]
-    checks.push(install_check(platform::windows::get_roblox_path().is_ok()));
+    {
+        // A mesma escolha de Settings › Launch › Roblox build que o launch lê.
+        apply_roblox_build_source(&settings);
+        let build = platform::windows::launch_build_state().await;
+        checks.push(install_check(
+            build.any_installed,
+            build.version_known,
+            build.official_current || build.source_has_current == Some(true),
+        ));
+        if let Some(check) = build_source_check(build.source_has_current) {
+            checks.push(check);
+        }
+    }
 
     checks.push(folder_check(
         "dataFolder",
@@ -380,10 +475,20 @@ async fn run_launch_diagnostics(
             checks.push(tray_process_check(count));
         }
         checks.push(installer_check(platform::windows::find_roblox_installers().len()));
-        if let Some(check) =
-            protocol_handler_check(platform::windows::roblox_protocol_handler_command().as_deref())
-        {
+        if let Some(check) = protocol_handler_check(
+            platform::windows::roblox_protocol_handler_command().as_deref(),
+            |path| path.exists(),
+        ) {
             checks.push(check);
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let crashes_dir = std::path::PathBuf::from(local).join("Roblox").join("logs").join("crashes");
+            let crashes = tauri::async_runtime::spawn_blocking(move || {
+                count_recent_crash_dumps(&crashes_dir, std::time::SystemTime::now(), 3)
+            })
+            .await
+            .unwrap_or(0);
+            checks.push(crash_check(crashes));
         }
 
         let roblox_pids = platform::windows::get_roblox_pids();
@@ -418,6 +523,7 @@ mod launch_diagnostics_tests {
 
     #[test]
     fn a_bootstrapper_as_the_site_handler_is_a_warning() {
+        let protocol_handler_check = |command: Option<&str>| protocol_handler_check(command, |_| true);
         let official = r#""C:\Users\x\AppData\Local\Roblox\Versions\version-68d22e1888b04c2f\RobloxPlayerBeta.exe" %1"#;
         assert_eq!(protocol_handler_check(Some(official)).unwrap().status, CheckStatus::Ok);
         for strap in [
@@ -443,10 +549,58 @@ mod launch_diagnostics_tests {
 
     #[test]
     fn a_missing_build_is_a_warning_because_the_launch_downloads_it() {
-        assert_eq!(install_check(true).status, CheckStatus::Ok);
-        let missing = install_check(false);
+        assert_eq!(install_check(true, true, true).reason, "current");
+        assert_eq!(install_check(true, false, false).reason, "found");
+        let missing = install_check(false, false, false);
         assert_eq!(missing.status, CheckStatus::Warn);
         assert_eq!(missing.reason, "missing");
+        assert_eq!(install_check(false, true, false).reason, "missing");
+    }
+
+    /// Relato do Discord (29/11/2026): Fishstrap apagado, só uma build velha
+    /// sobrando, e a checagem dizia "Roblox is installed".
+    #[test]
+    fn an_old_build_alone_is_not_reported_as_installed() {
+        let old = install_check(true, true, false);
+        assert_eq!((old.status, old.reason), (CheckStatus::Warn, "outdated"));
+    }
+
+    #[test]
+    fn a_chosen_bootstrapper_without_the_current_build_is_a_warning() {
+        assert_eq!(build_source_check(None), None, "nothing chosen: nothing to say");
+        assert_eq!(build_source_check(Some(true)).unwrap().reason, "inUse");
+        let gone = build_source_check(Some(false)).unwrap();
+        assert_eq!((gone.status, gone.reason), (CheckStatus::Warn, "notReady"));
+    }
+
+    #[test]
+    fn a_site_handler_pointing_to_a_removed_program_is_a_warning() {
+        let gone = r#""C:\Users\x\AppData\Local\Fishstrap\Fishstrap.exe" -player "%1""#;
+        let check = protocol_handler_check(Some(gone), |_| false).unwrap();
+        assert_eq!((check.status, check.reason), (CheckStatus::Warn, "missingProgram"));
+        // Caminho sem aspas e com espaço: não dá para afirmar que sumiu.
+        let unquoted = r#"C:\Program Files\Roblox\RobloxPlayerBeta.exe %1"#;
+        assert_ne!(protocol_handler_check(Some(unquoted), |_| false).unwrap().reason, "missingProgram");
+    }
+
+    #[test]
+    fn only_recent_crash_dumps_are_counted() {
+        let dir = temp_dir("crashes");
+        let reports = dir.join("reports");
+        std::fs::create_dir_all(&reports).unwrap();
+        std::fs::write(reports.join("a.dmp"), b"x").unwrap();
+        std::fs::write(reports.join("b.DMP"), b"x").unwrap();
+        std::fs::write(reports.join("settings.dat"), b"x").unwrap();
+        let now = std::time::SystemTime::now();
+        assert_eq!(count_recent_crash_dumps(&dir, now, 3), 2);
+        assert_eq!(count_recent_crash_dumps(&dir, now, 0), 0, "subfolders past the depth are skipped");
+        let tomorrow = now + std::time::Duration::from_secs(CRASH_WINDOW_SECS + 60);
+        assert_eq!(count_recent_crash_dumps(&dir, tomorrow, 3), 0);
+        assert_eq!(count_recent_crash_dumps(&dir.join("missing"), now, 3), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(crash_check(0).status, CheckStatus::Ok);
+        let crashed = crash_check(2);
+        assert_eq!((crashed.status, crashed.reason, crashed.count), (CheckStatus::Warn, "crashed", Some(2)));
     }
 
     #[test]

@@ -681,9 +681,8 @@ pub fn save_account_export(data: &[u8], file_name: String) -> Result<String, Str
     let path = write_export_file(&dir, data, &file_name)?;
     #[cfg(target_os = "windows")]
     {
-        let _ = std::process::Command::new("explorer")
-            .arg(format!("/select,{}", path.display()))
-            .spawn();
+        // `raw_arg` com aspas (reveal_in_explorer): com `arg` o Explorer abria Documentos quando o caminho tinha espaço.
+        let _ = crate::platform::windows::reveal_in_explorer(&dir, Some(&path));
     }
     Ok(path.display().to_string())
 }

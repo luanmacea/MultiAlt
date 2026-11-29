@@ -1020,6 +1020,12 @@ export interface StoreValue
    */
   unlock: (password: string, rememberHours?: number) => Promise<void>;
   /**
+   * "Forgot password? Start over" (tela de senha): o backend renomeia o cofre
+   * trancado (nunca apaga) e o app volta à tela de proteção do primeiro uso,
+   * sem contas. Erro sobe para a tela, que continua trancada.
+   */
+  startOverForgottenPassword: () => Promise<void>;
+  /**
    * Tela trancada por inatividade (ideia 27). Só a tela: o app segue montado
    * por baixo e nada que esteja rodando para.
    */
@@ -3429,6 +3435,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
   }
 
+  async function startOverForgottenPassword() {
+    await invoke("start_over_forgotten_password");
+    // A escolha da proteção volta a ser a do primeiro uso, também no INI: se o
+    // app fechar antes da escolha, o próximo início abre a mesma tela.
+    applyLocalSetting("General", "EncryptionOnboardingState", "pending");
+    try {
+      await invoke("update_setting", { section: "General", key: "EncryptionOnboardingState", value: "pending" });
+    } catch {
+      // A tela abre do mesmo jeito; só o próximo início não a reabriria.
+    }
+    setError(null);
+    setNeedsPassword(false);
+    await loadAccounts();
+    await refreshEncryptionState();
+    await refreshVaultKeyWarning();
+    setEncryptionSetupMode("firstRun");
+    setEncryptionSetupError(null);
+    setEncryptionSetupOpen(true);
+  }
+
   // ── Boot ─────────────────────────────────────────────────────────────────
   // Uma vez, na montagem. A ordem é contrato (ver docs/gpl-rewrite/specs/B16).
   useEffect(() => {
@@ -4668,6 +4694,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     toasts,
     addToast,
     unlock,
+    startOverForgottenPassword,
     setSettingsOpen,
     setThemeEditorOpen,
     setNexusOpen,

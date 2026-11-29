@@ -340,6 +340,7 @@ const STORE_KEYS: Record<keyof StoreValue, true> = {
   undoRemoveAccounts: true,
   unidentifiedClients: true,
   unlock: true,
+  startOverForgottenPassword: true,
   unlockApp: true,
   unlocking: true,
   unsavedAccounts: true,
@@ -564,6 +565,7 @@ describe("B16 — assinaturas (conferidas pelo tsc)", () => {
     expectTypeOf<StoreValue["saveTheme"]>().toEqualTypeOf<(theme: ThemeData) => Promise<void>>();
     expectTypeOf<StoreValue["addToast"]>().toEqualTypeOf<(msg: string, tone?: ToastTone, options?: ToastOptions) => void>();
     expectTypeOf<StoreValue["unlock"]>().toEqualTypeOf<(password: string, rememberHours?: number) => Promise<void>>();
+    expectTypeOf<StoreValue["startOverForgottenPassword"]>().toEqualTypeOf<() => Promise<void>>();
     expectTypeOf<StoreValue["unlockApp"]>().toEqualTypeOf<(password: string) => Promise<string | null>>();
     expectTypeOf<StoreValue["applyEncryptionMethod"]>().toEqualTypeOf<
       (method: "default" | "password", password?: string) => Promise<void>

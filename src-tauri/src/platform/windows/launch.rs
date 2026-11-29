@@ -871,6 +871,41 @@ fn bootstrapper_use_for(name: &str, dir: &std::path::Path, client_dir: &str) -> 
     }
 }
 
+/// O que a checagem "o launch não faz nada" vê da build que o launch abriria.
+/// Só lê: nada é baixado nem apagado.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchBuildState {
+    /// O clientsettings respondeu com a build de produção atual.
+    pub version_known: bool,
+    /// A build atual está completa na pasta do app (`%LOCALAPPDATA%\Roblox\Versions`).
+    pub official_current: bool,
+    /// Há alguma build instalada (atual ou não) em alguma pasta conhecida.
+    pub any_installed: bool,
+    /// Bootstrapper escolhido em Settings › Launch › Roblox build, e se a pasta
+    /// dele tem a build atual. `None` = nenhum escolhido.
+    pub source_has_current: Option<bool>,
+}
+
+/// Junta o estado da build para a checagem. A pasta do bootstrapper escolhido
+/// sem a build atual (ou apagada: o relato do Fishstrap, 29/11/2026) não
+/// impede o launch — ele abre a build do app —, mas a pessoa precisa saber que
+/// a escolha não vale mais.
+pub async fn launch_build_state() -> LaunchBuildState {
+    let version = build_version_for_channel(PRODUCTION_CHANNEL).await;
+    let official_current = version.as_deref().and_then(installed_player_exe).is_some();
+    let source_has_current = bootstrapper_source().map(|(_, dir)| match version.as_deref() {
+        Some(version) => pick_bootstrapper_build(&dir, version, build_folder_ready).is_some(),
+        // Sem saber a build atual, só dá para dizer se a pasta ainda existe.
+        None => dir.is_dir(),
+    });
+    LaunchBuildState {
+        version_known: version.is_some(),
+        official_current,
+        any_installed: get_roblox_path().is_ok(),
+        source_has_current,
+    }
+}
+
 /// O que a consulta de build de um canal decidiu.
 #[derive(Debug, PartialEq)]
 enum ChannelBuild {

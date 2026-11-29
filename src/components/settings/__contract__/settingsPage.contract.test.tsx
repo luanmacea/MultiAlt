@@ -198,6 +198,15 @@ describe("Settings page", () => {
   });
 
   it("saves a change through update_setting after a short pause and shows it is saving", async () => {
+    // O "saving..." dura até o backend responder. Segurar a resposta torna o
+    // teste determinístico: sob carga (vitest da exportação), a pausa e a
+    // gravação podiam acabar antes de a asserção rodar.
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    setInvokeHandler(async (cmd) => {
+      if (cmd === "update_setting") await held;
+      return handler(cmd);
+    });
     renderPage();
     await userEvent.click(within(nav()).getByRole("button", { name: "App" }));
     const pane = document.querySelector('[data-settings-pane="app"]') as HTMLElement;
@@ -210,6 +219,8 @@ describe("Settings page", () => {
         value: "true",
       })
     );
+    expect(screen.getByRole("status")).toHaveTextContent("saving...");
+    release();
     await waitFor(() => expect(screen.queryByText("saving...")).not.toBeInTheDocument());
   });
 });

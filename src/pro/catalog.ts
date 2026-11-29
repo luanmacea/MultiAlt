@@ -16,7 +16,6 @@ export type ProFeatureCode =
   | "memory_limit"
   | "cpu_control"
   | "background_windows"
-  | "restore_roblox_settings"
   | "best_window_size"
   | "account_overrides"
   | "js_editor"
@@ -56,7 +55,6 @@ export const PRO_FEATURES: readonly ProFeatureInfo[] = [
   { code: "memory_limit", title: "Memory limit", description: "Set a memory ceiling for each client: MultiAlt frees a client's memory above it and can close one that stays over." },
   { code: "cpu_control", title: "CPU control", description: "Give each client a CPU priority, so the account you play wins when the PC runs out of CPU, and hard-limit AFK alts to a fraction of a core." },
   { code: "background_windows", title: "Background windows", description: "Free memory from the Roblox windows you're not using and mute them: only the window you're playing makes sound." },
-  { code: "restore_roblox_settings", title: "Restore Roblox settings", description: "Puts your own FPS, volume, graphics, window and FastFlags back as soon as no Roblox is open, so the game you open from the website is not left with MultiAlt's settings." },
   { code: "best_window_size", title: "Best window size", description: "When the grid arranges the windows, each one gets the largest size that still fits all of them on your monitors." },
   { code: "account_overrides", title: "Per-account settings", description: "Give each account its own FPS, volume, quality and screen mode." },
   { code: "js_editor", title: "JavaScript workspace", description: "Script folders with an Explorer, global functions every script can use, a dashboard, a terminal with filters, and a code editor with Ctrl+Space and API docs on hover." },

@@ -49,7 +49,8 @@ impl Span {
     }
 }
 
-fn os_entropy() -> u64 {
+/// 64 bits do gerador do sistema (também o sorteio de servidor, `server_draw_entropy`).
+pub fn os_entropy() -> u64 {
     let mut bytes = [0u8; 8];
     // A failed OS source falls back to the clock: random timing is a nicety,
     // never a reason to stop a launch or a cycle.

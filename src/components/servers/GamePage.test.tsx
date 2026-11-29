@@ -13,6 +13,7 @@ import type { AccountFriends, OnlineFriend } from "../../types";
 import { defaultSettings, makeAccount, renderWithStore } from "../../test-utils/renderWithStore";
 import { emitTauriEvent, invokeMock, resetTauriMocks, setInvokeMap } from "../../test-utils/tauriMocks";
 import { clearGameIdentityCache } from "../../hooks/useGameIdentity";
+import { loadFavorites, saveFavorites } from "../server-list/types";
 
 const ALPHA = makeAccount({ UserID: 1001, Username: "alpha" });
 
@@ -58,6 +59,8 @@ const onPlay = vi.fn();
 const onRandomServer = vi.fn();
 const onAddFavorite = vi.fn();
 const onPasteLink = vi.fn();
+const onJoinVip = vi.fn();
+const validateLink = vi.fn(async (_link: string): Promise<string | null> => null);
 
 function renderPage(
   options: {
@@ -90,6 +93,8 @@ function renderPage(
       onRandomServer={onRandomServer}
       onAddFavorite={onAddFavorite}
       onPasteLink={onPasteLink}
+      onJoinVip={onJoinVip}
+      validateLink={validateLink}
     />,
     { accounts: [ALPHA], selectedIds: new Set([1001]), selectedAccounts: [ALPHA], settings }
   );
@@ -115,7 +120,8 @@ function callsFor(cmd: string) {
 beforeEach(() => {
   resetTauriMocks();
   clearGameIdentityCache();
-  for (const fn of [launchAll, onPlay, onRandomServer, onAddFavorite, onPasteLink]) fn.mockClear();
+  for (const fn of [launchAll, onPlay, onRandomServer, onAddFavorite, onPasteLink, onJoinVip, validateLink]) fn.mockClear();
+  localStorage.clear();
 });
 
 afterEach(cleanup);
@@ -149,7 +155,8 @@ describe("GamePage — the game", () => {
     expect(pictures).toHaveLength(1);
     expect(pictures[0]).toHaveAttribute("src", "https://tr.rbxcdn.com/group");
     fireEvent.error(pictures[0]);
-    expect(screen.queryByTestId("game-page-link-picture")).toBeNull();
+    // Sob carga (o check inteiro em paralelo) a tela troca o ícone um instante depois: espera, não confere na hora.
+    await waitFor(() => expect(screen.queryByTestId("game-page-link-picture")).toBeNull());
     unmount();
   });
 
@@ -400,5 +407,49 @@ describe("GamePage — friends' servers", () => {
   it("says no friend is in the game instead of an empty grid", async () => {
     renderPage({ rows: servers(1), more: { get_online_friends_for_accounts: friendsOf() } });
     expect(await screen.findByText("None of your accounts' friends are in this game right now.")).toBeInTheDocument();
+  });
+});
+
+/**
+ * Links VIP na página do jogo (dono, 28/11/2026: "não tem como eu cadastrar os links dos vip servers aqui"). A lista é
+ * a mesma do favorito do jogo (o balão dos Favoritos), com a conferência de válido/inválido da PRO.
+ */
+describe("GamePage — saved VIP links", () => {
+  it("adds a VIP link to a game that is not a favorite yet, and the game becomes a favorite with it", async () => {
+    renderPage();
+    const section = await screen.findByRole("region", { name: "Saved VIP links" });
+    expect(within(section).getByText("Saving a link here also adds this game to your Favorites.")).toBeInTheDocument();
+    await userEvent.click(within(section).getByRole("button", { name: "Add VIP Server" }));
+    await userEvent.type(within(section).getByLabelText("Private server link or VIP code"), "https://www.roblox.com/share?code=abc123&type=Server");
+    await userEvent.type(within(section).getByLabelText("Name for this server (optional)"), "Main");
+    await userEvent.click(within(section).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(loadFavorites()).toHaveLength(1));
+    const fav = loadFavorites()[0];
+    expect(fav.placeId).toBe(606849621);
+    expect(fav.name).toBe("Jailbreak");
+    expect(fav.vipServers).toEqual([expect.objectContaining({ name: "Main", link: "https://www.roblox.com/share?code=abc123&type=Server" })]);
+    expect(validateLink).toHaveBeenCalledWith("https://www.roblox.com/share?code=abc123&type=Server");
+    expect(await within(section).findByText("Main")).toBeInTheDocument();
+    expect(within(section).queryByText("Saving a link here also adds this game to your Favorites.")).not.toBeInTheDocument();
+  });
+
+  it("lists the VIP links saved in the game's favorite and joins one with the game", async () => {
+    saveFavorites([
+      { placeId: 606849621, name: "Jailbreak", iconUrl: null, addedAt: 1, vipServers: [{ id: "v1", name: "Grind", link: "vip:XYZ" }] },
+    ]);
+    renderPage();
+    const section = await screen.findByRole("region", { name: "Saved VIP links" });
+    expect(within(section).getByText("Grind")).toBeInTheDocument();
+    // Só os links: o "Join Game" do balão não se repete aqui (a página já tem o Play).
+    expect(within(section).queryByRole("button", { name: "Join Game" })).not.toBeInTheDocument();
+    await userEvent.click(within(section).getByRole("button", { name: "Join Grind" }));
+    expect(onJoinVip).toHaveBeenCalledWith(expect.objectContaining({ placeId: 606849621 }), expect.objectContaining({ id: "v1", link: "vip:XYZ" }));
+  });
+
+  it("keeps the links of another game out", async () => {
+    saveFavorites([{ placeId: 1, name: "Other", iconUrl: null, addedAt: 1, vipServers: [{ id: "v9", name: "Elsewhere", link: "vip:A" }] }]);
+    renderPage();
+    const section = await screen.findByRole("region", { name: "Saved VIP links" });
+    expect(within(section).queryByText("Elsewhere")).not.toBeInTheDocument();
   });
 });

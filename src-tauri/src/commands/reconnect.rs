@@ -287,6 +287,144 @@ impl ClientTroubleWatch {
     }
 }
 
+// ── Presença do Roblox: a rede de segurança (dono, 28/11/2026) ────────────
+//
+// A queda vem do log do cliente (client_health.rs). Para o que o log não
+// contar (formato novo, aviso que não escreve linha nenhuma), a reconexão
+// pergunta ao Roblox, de 30 em 30 s, se cada conta que o log dá como "em
+// jogo" está mesmo num jogo. É o que o RoDock, o bloxkeep e o
+// multi-roblox-manager fazem (docs/investigacao-reconexao-teleporte-2026-11-28.md),
+// com as travas que eles ensinam e mais duas:
+// - só conta resposta de quem o Roblox **já mostrou em jogo** neste cliente
+//   (conta com a presença escondida nunca cai por isto);
+// - "fora de jogo" só vale respondido pela **própria conta** (a de outra pode
+//   não ver, por privacidade);
+// - erro, 429 ou resposta velha é "não sei": nunca conta;
+// - todas as contas "fora" ao mesmo tempo é o Roblox fora do ar, não as contas.
+// Derrubar um cliente bom é pior que demorar: três respostas seguidas (~1 min e
+// meio), e só depois de 3 min no jogo.
+
+/// De quanto em quanto tempo a presença é perguntada.
+#[allow(dead_code)]
+pub const PRESENCE_POLL_MS: i64 = 30_000;
+/// O cliente tem de estar no jogo (pelo log) há pelo menos isto.
+pub const PRESENCE_MIN_IN_GAME_MS: i64 = 180_000;
+/// Respostas seguidas "fora de jogo" que viram queda.
+pub const PRESENCE_STRIKES: u32 = 3;
+/// Resposta mais velha que isto não é usada.
+pub const PRESENCE_ANSWER_MAX_AGE_MS: i64 = 60_000;
+/// `userPresenceType` de quem está num jogo.
+#[allow(dead_code)]
+pub const PRESENCE_IN_GAME: i32 = 2;
+
+/// O que o Roblox respondeu de uma conta, e quando.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PresenceAnswer {
+    pub in_game: bool,
+    pub at_ms: i64,
+}
+
+/// Um cliente do jeito que a presença o vê numa passada.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PresenceClient {
+    pub user_id: i64,
+    pub pid: u32,
+    /// Cliente que o app abriu, com a reconexão ligada, que o log dá como em
+    /// jogo, sem queda e respondendo.
+    pub watched: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct PresenceState {
+    pid: u32,
+    /// Desde quando o log dá este cliente como em jogo.
+    in_game_since_ms: Option<i64>,
+    /// O Roblox já mostrou a conta em jogo neste cliente.
+    seen_in_game: bool,
+    strikes: u32,
+    last_answer_ms: i64,
+    reported: bool,
+}
+
+/// A presença de cada cliente vigiado: puro, testado abaixo.
+#[derive(Debug, Default)]
+pub struct PresenceWatch {
+    clients: HashMap<i64, PresenceState>,
+}
+
+#[allow(dead_code)]
+impl PresenceWatch {
+    /// As contas a perguntar na próxima rodada.
+    pub fn wanted(&self) -> Vec<i64> {
+        let mut ids: Vec<i64> = self
+            .clients
+            .iter()
+            .filter(|(_, state)| state.in_game_since_ms.is_some() && !state.reported)
+            .map(|(uid, _)| *uid)
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// Uma passada: devolve os clientes que o Roblox deu como fora de jogo
+    /// `PRESENCE_STRIKES` vezes seguidas (um aviso por cliente).
+    pub fn observe(
+        &mut self,
+        clients: &[PresenceClient],
+        answers: &HashMap<i64, PresenceAnswer>,
+        now_ms: i64,
+    ) -> Vec<(i64, u32)> {
+        let mut sorted: Vec<&PresenceClient> = clients.iter().collect();
+        sorted.sort_by_key(|c| c.user_id);
+        // As respostas novas desta passada, de quem está sendo vigiado.
+        let mut fresh: Vec<(i64, PresenceAnswer)> = Vec::new();
+        for c in &sorted {
+            let state = self.clients.entry(c.user_id).or_default();
+            if state.pid != c.pid || !c.watched {
+                *state = PresenceState {
+                    pid: c.pid,
+                    ..PresenceState::default()
+                };
+            }
+            if !c.watched {
+                continue;
+            }
+            let since = *state.in_game_since_ms.get_or_insert(now_ms);
+            let answer = answers.get(&c.user_id).copied().filter(|a| {
+                a.at_ms > state.last_answer_ms && a.at_ms >= since && now_ms - a.at_ms <= PRESENCE_ANSWER_MAX_AGE_MS
+            });
+            if let Some(answer) = answer {
+                state.last_answer_ms = answer.at_ms;
+                fresh.push((c.user_id, answer));
+            }
+        }
+        // Todas "fora" de uma vez: é a presença do Roblox fora do ar.
+        let everyone_out = fresh.len() >= 2 && fresh.iter().all(|(_, a)| !a.in_game);
+        let mut gone = Vec::new();
+        for (user_id, answer) in fresh {
+            let Some(state) = self.clients.get_mut(&user_id) else {
+                continue;
+            };
+            if answer.in_game {
+                state.seen_in_game = true;
+                state.strikes = 0;
+                continue;
+            }
+            let since = state.in_game_since_ms.unwrap_or(now_ms);
+            if everyone_out || !state.seen_in_game || answer.at_ms - since < PRESENCE_MIN_IN_GAME_MS {
+                continue;
+            }
+            state.strikes += 1;
+            if state.strikes >= PRESENCE_STRIKES && !state.reported {
+                state.reported = true;
+                gone.push((user_id, state.pid));
+            }
+        }
+        self.clients.retain(|uid, _| clients.iter().any(|c| c.user_id == *uid));
+        gone
+    }
+}
+
 /// A queda que o problema vira para a reconexão: o ritmo, o erro que a Sessão
 /// mostra embaixo do estado e a linha do Console.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -362,10 +500,49 @@ pub fn is_refusal_error(error: &str) -> bool {
         || lower.contains("[403")
 }
 
-/// Espera antes da tentativa `attempt` (1, 2, ...).
+/// Espera antes da tentativa `attempt` (1, 2, ...), na lista padrão.
 pub fn reconnect_backoff_ms(attempt: u32) -> i64 {
-    let index = (attempt.max(1) - 1).min(RECONNECT_BACKOFF_SECS.len() as u32 - 1) as usize;
-    RECONNECT_BACKOFF_SECS[index] * 1_000
+    reconnect_backoff_ms_in(&[], attempt)
+}
+
+/// Espera antes da tentativa `attempt` na lista da pessoa
+/// (`General.ReconnectDelays`); vazia = a padrão. A última se repete.
+pub fn reconnect_backoff_ms_in(delays_secs: &[i64], attempt: u32) -> i64 {
+    let list: &[i64] = if delays_secs.is_empty() { &RECONNECT_BACKOFF_SECS } else { delays_secs };
+    let index = (attempt.max(1) - 1).min(list.len() as u32 - 1) as usize;
+    list[index] * 1_000
+}
+
+/// Menor espera que a lista da pessoa aceita (dono, 28/11/2026: "a cada 5 segundos").
+pub const RECONNECT_DELAY_MIN_SECS: i64 = 5;
+/// Maior espera de uma tentativa: um dia.
+pub const RECONNECT_DELAY_MAX_SECS: i64 = 86_400;
+/// Itens da lista além deste número são ignorados.
+pub const RECONNECT_DELAYS_MAX: usize = 20;
+
+/// Lê `General.ReconnectDelays` (dono, 28/11/2026): esperas separadas por
+/// vírgula, espaço ou ponto e vírgula, em segundos ou com `s`/`m`/`h`
+/// ("5, 30s, 2m"). Fora de 5 s..24 h vai para o limite; item ilegível é pulado.
+/// Nada legível = lista vazia, que é a padrão (`RECONNECT_BACKOFF_SECS`).
+pub fn parse_reconnect_delays(text: &str) -> Vec<i64> {
+    text.split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+        .filter_map(|item| {
+            let item = item.trim().to_ascii_lowercase();
+            let (digits, unit) = match item.char_indices().find(|(_, c)| !c.is_ascii_digit()) {
+                Some((at, _)) => (&item[..at], &item[at..]),
+                None => (item.as_str(), ""),
+            };
+            let factor = match unit {
+                "" | "s" | "sec" | "secs" => 1,
+                "m" | "min" | "mins" => 60,
+                "h" => 3_600,
+                _ => return None,
+            };
+            let value: i64 = digits.parse().ok()?;
+            Some(value.saturating_mul(factor).clamp(RECONNECT_DELAY_MIN_SECS, RECONNECT_DELAY_MAX_SECS))
+        })
+        .take(RECONNECT_DELAYS_MAX)
+        .collect()
 }
 
 /// Por que a reconexão parou de vez.
@@ -731,11 +908,18 @@ pub struct ReconnectBook {
     last_refusal_ms: Option<i64>,
     /// Nenhuma tentativa sai antes disto (a última recusa).
     refused_until_ms: i64,
+    /// A lista de esperas da pessoa (`General.ReconnectDelays`); vazia = a padrão.
+    delays_secs: Vec<i64>,
 }
 
 impl ReconnectBook {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A lista de esperas que vale a partir da próxima tentativa agendada.
+    pub fn set_delays(&mut self, delays_secs: Vec<i64>) {
+        self.delays_secs = delays_secs;
     }
 
     /// Tira a conta do livro guardando a tentativa e o erro para o histórico.
@@ -877,6 +1061,7 @@ impl ReconnectBook {
                     }
                     let notice = Self::fail_attempt(
                         entry,
+                        &self.delays_secs,
                         user_id,
                         error,
                         now_ms,
@@ -933,7 +1118,7 @@ impl ReconnectBook {
                 memory_wait_since_ms: None,
             },
         );
-        let at_ms = Self::next_try_at(1, now_ms, input.pace, self.refusal_slot(user_id));
+        let at_ms = Self::next_try_at(&self.delays_secs, 1, now_ms, input.pace, self.refusal_slot(user_id));
         if let Some(entry) = self.entries.get_mut(&user_id) {
             entry.phase = match stop {
                 Some(reason) => ReconnectPhase::Stopped(reason),
@@ -953,10 +1138,10 @@ impl ReconnectBook {
 
     /// Quando sai a tentativa `attempt`: a espera dela, mais o piso do ritmo e
     /// a vez da conta no esfriamento de uma recusa.
-    fn next_try_at(attempt: u32, now_ms: i64, pace: AttemptPace, not_before_ms: i64) -> i64 {
+    fn next_try_at(delays: &[i64], attempt: u32, now_ms: i64, pace: AttemptPace, not_before_ms: i64) -> i64 {
         let wait = match pace {
-            AttemptPace::Normal | AttemptPace::Refused => reconnect_backoff_ms(attempt),
-            AttemptPace::Later => reconnect_backoff_ms(attempt).max(RECONNECT_RETRY_LATER_MS),
+            AttemptPace::Normal | AttemptPace::Refused => reconnect_backoff_ms_in(delays, attempt),
+            AttemptPace::Later => reconnect_backoff_ms_in(delays, attempt).max(RECONNECT_RETRY_LATER_MS),
         };
         (now_ms + wait).max(not_before_ms)
     }
@@ -968,8 +1153,10 @@ impl ReconnectBook {
     /// movem a conta para uma instância reservada: "you don't have permission"):
     /// a tentativa seguinte, e as depois dela, entram pelo jogo. Nunca se
     /// repete o mesmo servidor recusado. Servidor privado fica como está.
+    #[allow(clippy::too_many_arguments)]
     fn fail_attempt(
         entry: &mut ReconnectEntry,
+        delays: &[i64],
         user_id: i64,
         error: Option<String>,
         now_ms: i64,
@@ -987,7 +1174,7 @@ impl ReconnectBook {
             }
         }
         entry.attempt = entry.attempt.saturating_add(1);
-        let at_ms = Self::next_try_at(entry.attempt, now_ms, pace, not_before_ms);
+        let at_ms = Self::next_try_at(delays, entry.attempt, now_ms, pace, not_before_ms);
         entry.phase = ReconnectPhase::Waiting { at_ms };
         ReconnectNotice::Scheduled {
             user_id,
@@ -1100,6 +1287,7 @@ impl ReconnectBook {
                             entry.watched_was_open = drop.kind != DropKind::Crashed && since.is_some();
                             notices.push(Self::fail_attempt(
                                 entry,
+                                &self.delays_secs,
                                 user_id,
                                 None,
                                 now_ms,
@@ -1134,6 +1322,7 @@ impl ReconnectBook {
                             };
                             let notice = Self::fail_attempt(
                                 entry,
+                                &self.delays_secs,
                                 user_id,
                                 Some(error.to_string()),
                                 now_ms,
@@ -1156,6 +1345,7 @@ impl ReconnectBook {
                             entry.watched_was_open = false;
                             let notice = Self::fail_attempt(
                                 entry,
+                                &self.delays_secs,
                                 user_id,
                                 Some(RECONNECT_ERROR_NOT_IN_GAME.to_string()),
                                 now_ms,
@@ -1237,6 +1427,7 @@ impl ReconnectBook {
             // O launch falhou antes de o cliente abrir: nada diz que o servidor foi recusado.
             AttemptOutcome::Failed(error) => Some(Self::fail_attempt(
                 entry,
+                &self.delays_secs,
                 user_id,
                 Some(error),
                 now_ms,
@@ -1245,7 +1436,7 @@ impl ReconnectBook {
                 slot,
             )),
             AttemptOutcome::Refused(error) => {
-                Self::fail_attempt(entry, user_id, Some(error), now_ms, false, AttemptPace::Refused, slot);
+                Self::fail_attempt(entry,&self.delays_secs, user_id, Some(error), now_ms, false, AttemptPace::Refused, slot);
                 refused.map(|wait_ms| ReconnectNotice::Refused { user_id, wait_ms })
             }
             AttemptOutcome::Stop(reason, error) => {
@@ -1732,6 +1923,7 @@ fn watch_client_troubles(
     watch.observe(&clients, now_ms)
 }
 
+
 /// Uma tentativa: internet, ban, o cliente velho da própria conta e o launch
 
 #[cfg(test)]
@@ -1840,6 +2032,47 @@ mod auto_reconnect_tests {
         let secs: Vec<i64> = (1..=10).map(|a| reconnect_backoff_ms(a) / 1_000).collect();
         assert_eq!(secs, vec![10, 30, 60, 120, 300, 600, 900, 900, 900, 900]);
         assert_eq!(reconnect_backoff_ms(u32::MAX), 900_000);
+    }
+
+    /// Dono (28/11/2026): a pessoa edita a lista de esperas. Segundos ou com
+    /// s/m/h, mínimo 5 s, máximo 24 h, no máximo 20 itens; nada legível = a padrão.
+    #[test]
+    fn the_retry_list_is_read_from_the_setting_with_limits() {
+        assert_eq!(parse_reconnect_delays("5"), vec![5]);
+        assert_eq!(parse_reconnect_delays("5, 30s; 2m 1h"), vec![5, 30, 120, 3_600]);
+        assert_eq!(parse_reconnect_delays("1, 0, 48h"), vec![5, 5, 86_400]);
+        assert_eq!(parse_reconnect_delays("abc, 10x, , 20"), vec![20]);
+        assert!(parse_reconnect_delays("").is_empty());
+        assert!(parse_reconnect_delays("-5, soon").is_empty());
+        assert_eq!(parse_reconnect_delays(&"7,".repeat(50)).len(), RECONNECT_DELAYS_MAX);
+        assert_eq!(parse_reconnect_delays("99999999999999999999"), Vec::<i64>::new());
+        // O padrão do settings é a mesma lista do código.
+        let defaults = include_str!("../data/settings/default_keys.json");
+        let line = defaults.lines().find(|l| l.contains("\"ReconnectDelays\"")).expect("ReconnectDelays default");
+        let value = line.split('"').nth(3).expect("default value");
+        assert_eq!(parse_reconnect_delays(value), RECONNECT_BACKOFF_SECS.to_vec());
+    }
+
+    #[test]
+    fn a_custom_retry_list_paces_every_attempt_and_its_last_wait_repeats() {
+        let mut book = ReconnectBook::new();
+        book.set_delays(vec![5]);
+        let notice = book.on_drop(dropped(1, 100, lost()), T0);
+        assert_eq!(notice, Some(ReconnectNotice::Scheduled { user_id: 1, attempt: 1, in_ms: 5_000 }));
+        let mut now = T0;
+        for attempt in 1..=5 {
+            now += 5_000;
+            assert_eq!(run_to_attempt(&mut book, now, 100).len(), 1, "attempt {attempt}");
+            let notice = book.attempt_finished(1, AttemptOutcome::Failed("boom".into()), now);
+            assert_eq!(
+                notice,
+                Some(ReconnectNotice::Scheduled { user_id: 1, attempt: attempt + 1, in_ms: 5_000 }),
+                "attempt {attempt}"
+            );
+        }
+        assert_eq!(reconnect_backoff_ms_in(&[5, 60], 1), 5_000);
+        assert_eq!(reconnect_backoff_ms_in(&[5, 60], 9), 60_000);
+        assert_eq!(reconnect_backoff_ms_in(&[], 1), 10_000);
     }
 
     #[test]
@@ -3734,4 +3967,151 @@ mod reconnect_free_build_tests {
         &body[..body.find("\n}\n").expect("end of the item")]
     }
 
+}
+
+#[cfg(test)]
+mod reconnect_presence_tests {
+    use super::*;
+
+    const T0: i64 = 1_791_000_000_000;
+    const POLL: i64 = PRESENCE_POLL_MS;
+
+    fn watched(user_id: i64, pid: u32) -> PresenceClient {
+        PresenceClient {
+            user_id,
+            pid,
+            watched: true,
+        }
+    }
+
+    fn says(answers: &[(i64, bool)], at_ms: i64) -> HashMap<i64, PresenceAnswer> {
+        answers
+            .iter()
+            .map(|(uid, in_game)| (*uid, PresenceAnswer { in_game: *in_game, at_ms }))
+            .collect()
+    }
+
+    /// Vigiado desde T0 e já visto em jogo pelo Roblox; devolve a hora depois dos 3 min.
+    fn settled(watch: &mut PresenceWatch, clients: &[PresenceClient]) -> i64 {
+        assert!(watch.observe(clients, &HashMap::new(), T0).is_empty());
+        let all: Vec<(i64, bool)> = clients.iter().map(|c| (c.user_id, true)).collect();
+        assert!(watch.observe(clients, &says(&all, T0 + POLL), T0 + POLL).is_empty());
+        T0 + PRESENCE_MIN_IN_GAME_MS
+    }
+
+    #[test]
+    fn three_answers_in_a_row_out_of_the_game_are_a_drop_once() {
+        let mut watch = PresenceWatch::default();
+        let clients = [watched(1, 100)];
+        let t = settled(&mut watch, &clients);
+        assert!(watch.observe(&clients, &says(&[(1, false)], t), t).is_empty());
+        assert!(watch.observe(&clients, &says(&[(1, false)], t + POLL), t + POLL).is_empty());
+        assert_eq!(watch.observe(&clients, &says(&[(1, false)], t + 2 * POLL), t + 2 * POLL), vec![(1, 100)]);
+        assert!(watch.observe(&clients, &says(&[(1, false)], t + 3 * POLL), t + 3 * POLL).is_empty(), "one notice");
+        assert!(watch.wanted().is_empty(), "already reported: not asked again");
+    }
+
+    /// Conta com a presença escondida: o Roblox nunca a mostra em jogo, e ela
+    /// nunca cai por isto.
+    #[test]
+    fn an_account_roblox_never_showed_in_game_is_never_dropped() {
+        let mut watch = PresenceWatch::default();
+        let clients = [watched(1, 100)];
+        for round in 0..20 {
+            let at = T0 + round * POLL;
+            assert!(watch.observe(&clients, &says(&[(1, false)], at), at).is_empty(), "round {round}");
+        }
+        assert_eq!(watch.wanted(), vec![1]);
+    }
+
+    #[test]
+    fn an_answer_in_game_starts_the_count_over() {
+        let mut watch = PresenceWatch::default();
+        let clients = [watched(1, 100)];
+        let t = settled(&mut watch, &clients);
+        watch.observe(&clients, &says(&[(1, false)], t), t);
+        watch.observe(&clients, &says(&[(1, false)], t + POLL), t + POLL);
+        watch.observe(&clients, &says(&[(1, true)], t + 2 * POLL), t + 2 * POLL);
+        assert!(watch.observe(&clients, &says(&[(1, false)], t + 3 * POLL), t + 3 * POLL).is_empty());
+        assert!(watch.observe(&clients, &says(&[(1, false)], t + 4 * POLL), t + 4 * POLL).is_empty());
+        assert_eq!(watch.observe(&clients, &says(&[(1, false)], t + 5 * POLL), t + 5 * POLL), vec![(1, 100)]);
+    }
+
+    /// Erro e 429 não trazem resposta; resposta repetida ou velha não conta.
+    #[test]
+    fn no_answer_a_repeated_one_or_a_stale_one_count_for_nothing() {
+        let mut watch = PresenceWatch::default();
+        let clients = [watched(1, 100)];
+        let t = settled(&mut watch, &clients);
+        let first = says(&[(1, false)], t);
+        for pass in 0..10 {
+            // A mesma resposta lida em várias passadas de 2 s: um aviso só.
+            assert!(watch.observe(&clients, &first, t + pass * 2_000).is_empty());
+        }
+        assert!(watch.observe(&clients, &HashMap::new(), t + POLL).is_empty(), "the request failed");
+        let stale = says(&[(1, false)], t + POLL);
+        let late = t + POLL + PRESENCE_ANSWER_MAX_AGE_MS + 1;
+        assert!(watch.observe(&clients, &stale, late).is_empty(), "too old to trust");
+        assert!(watch.observe(&clients, &says(&[(1, false)], late + POLL), late + POLL).is_empty(), "second");
+        assert_eq!(watch.observe(&clients, &says(&[(1, false)], late + 2 * POLL), late + 2 * POLL), vec![(1, 100)]);
+    }
+
+    #[test]
+    fn the_first_three_minutes_in_the_game_do_not_count() {
+        let mut watch = PresenceWatch::default();
+        let clients = [watched(1, 100)];
+        watch.observe(&clients, &HashMap::new(), T0);
+        watch.observe(&clients, &says(&[(1, true)], T0 + POLL), T0 + POLL);
+        for round in 2..6 {
+            let at = T0 + round * POLL;
+            assert!(at - T0 < PRESENCE_MIN_IN_GAME_MS);
+            assert!(watch.observe(&clients, &says(&[(1, false)], at), at).is_empty(), "round {round}");
+        }
+    }
+
+    /// A presença do Roblox fora do ar responde "offline" para todo mundo:
+    /// todas as contas fora de uma vez não derrubam ninguém.
+    #[test]
+    fn every_account_out_at_once_is_roblox_not_the_accounts() {
+        let mut watch = PresenceWatch::default();
+        let clients = [watched(1, 100), watched(2, 200), watched(3, 300)];
+        let t = settled(&mut watch, &clients);
+        for round in 0..6 {
+            let at = t + round * POLL;
+            let all_out = says(&[(1, false), (2, false), (3, false)], at);
+            assert!(watch.observe(&clients, &all_out, at).is_empty(), "round {round}");
+        }
+        // Duas de três fora, uma em jogo: as duas caem.
+        let later = t + 10 * POLL;
+        for round in 0..2 {
+            let at = later + round * POLL;
+            assert!(watch.observe(&clients, &says(&[(1, false), (2, false), (3, true)], at), at).is_empty());
+        }
+        let at = later + 2 * POLL;
+        assert_eq!(
+            watch.observe(&clients, &says(&[(1, false), (2, false), (3, true)], at), at),
+            vec![(1, 100), (2, 200)]
+        );
+    }
+
+    #[test]
+    fn a_new_client_or_one_that_stopped_being_watched_starts_over() {
+        let mut watch = PresenceWatch::default();
+        let clients = [watched(1, 100)];
+        let t = settled(&mut watch, &clients);
+        watch.observe(&clients, &says(&[(1, false)], t), t);
+        watch.observe(&clients, &says(&[(1, false)], t + POLL), t + POLL);
+        // O cliente caiu pelo log (deixa de ser vigiado) e outro abriu.
+        let paused = [PresenceClient { watched: false, ..watched(1, 100) }];
+        assert!(watch.observe(&paused, &says(&[(1, false)], t + 2 * POLL), t + 2 * POLL).is_empty());
+        assert!(watch.wanted().is_empty());
+        let reopened = [watched(1, 101)];
+        for round in 3..12 {
+            let at = t + round * POLL;
+            assert!(watch.observe(&reopened, &says(&[(1, false)], at), at).is_empty(), "not seen in game yet");
+        }
+        // Conta que sumiu do tracker é esquecida.
+        watch.observe(&[], &HashMap::new(), t + 20 * POLL);
+        assert!(watch.wanted().is_empty());
+    }
 }

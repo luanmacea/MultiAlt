@@ -195,6 +195,8 @@ pub const OTHER_DATA_NAMES: &[&str] = &[
     "webview.safemode",
     "RAMLaunchPresets.json.bak",
     "logs",
+    // Relatar um problema: o relatório e o zip dos logs do Roblox (29/11/2026).
+    "problem-reports",
     SETTINGS_RESTORE_JOURNAL,
     SETTINGS_RESTORE_BACKUP,
 ];

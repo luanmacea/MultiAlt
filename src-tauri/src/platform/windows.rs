@@ -90,3 +90,45 @@ include!("windows/pc_specs.rs");
 // automação Python (docs/features/python-automation.md).
 #[cfg(feature = "window-snapshot")]
 include!("windows/capture.rs");
+
+/// O argumento do Explorer que abre a pasta com o arquivo marcado. Vai **cru** (`raw_arg`): passado por `arg`, o Rust
+/// põe o `/select,...` inteiro entre aspas quando o caminho tem espaço (a pasta de dados tem), o Explorer não entende
+/// e abre Documentos (relato do dono, 29/11/2026, no "Open folder" de Relatar um problema). Barra normal vira
+/// contrabarra e o prefixo verbatim sai: o Explorer não aceita nenhum dos dois.
+pub fn explorer_select_arg(path: &std::path::Path) -> String {
+    format!("/select,\"{}\"", explorer_path(path))
+}
+
+fn explorer_path(path: &std::path::Path) -> String {
+    let text = path.display().to_string().replace('/', "\\");
+    text.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(text)
+}
+
+/// Abre o Explorer com o arquivo marcado (ou só a pasta, quando `file` é `None`).
+pub fn reveal_in_explorer(dir: &std::path::Path, file: Option<&std::path::Path>) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    let arg = match file {
+        Some(file) => explorer_select_arg(file),
+        None => format!("\"{}\"", explorer_path(dir)),
+    };
+    std::process::Command::new("explorer").raw_arg(arg).spawn().map(|_| ())
+}
+
+#[cfg(test)]
+mod explorer_reveal_tests {
+    use super::*;
+
+    #[test]
+    fn a_path_with_spaces_and_forward_slashes_still_selects_the_file() {
+        let path = std::path::Path::new("C:/Users/x/AppData/Local/Roblox Account Manager/problem-reports/a b.zip");
+        assert_eq!(
+            explorer_select_arg(path),
+            r#"/select,"C:\Users\x\AppData\Local\Roblox Account Manager\problem-reports\a b.zip""#
+        );
+    }
+
+    #[test]
+    fn the_verbatim_prefix_is_dropped() {
+        assert_eq!(explorer_select_arg(std::path::Path::new(r"\\?\C:\data\x.txt")), r#"/select,"C:\data\x.txt""#);
+    }
+}

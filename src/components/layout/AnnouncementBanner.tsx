@@ -6,7 +6,9 @@ import { useTr } from "../../i18n/text";
 import {
   ANNOUNCEMENTS_FIRST_DELAY_MS,
   ANNOUNCEMENTS_REFRESH_MS,
+  KEY_NOTICES_POLL_MS,
   announcementText,
+  mergeAnnouncements,
   onAnnouncementsSetting,
   pickAnnouncement,
   readDismissedAnnouncements,
@@ -22,12 +24,16 @@ import {
  * A primeira consulta sai um pouco depois da abertura e depois de 6 em 6 horas,
  * sempre fora do caminho de um launch; com `General.ShowAnnouncements` desligada
  * o comando nem é chamado. Falha de rede = nada na tela.
+ *
+ * Avisos só da chave deste PC (`get_key_notices`, dono, 28/11/2026) aparecem antes dos de todos. Eles chegam
+ * com a renovação da licença; a faixa olha de 10 em 10 minutos (leitura local, sem rede).
  */
 export function AnnouncementBanner({ visible }: { visible: boolean }) {
   const t = useTr();
   const { i18n } = useTranslation();
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [items, setItems] = useState<Announcement[]>([]);
+  const [keyItems, setKeyItems] = useState<Announcement[]>([]);
   const [dismissed, setDismissed] = useState(() => readDismissedAnnouncements());
 
   useEffect(() => {
@@ -65,7 +71,30 @@ export function AnnouncementBanner({ visible }: { visible: boolean }) {
     };
   }, [enabled]);
 
-  const current = enabled && visible ? pickAnnouncement(items, Date.now(), dismissed) : null;
+  useEffect(() => {
+    if (enabled !== true) {
+      setKeyItems([]);
+      return;
+    }
+    let alive = true;
+    const load = () => {
+      invoke<Announcement[]>("get_key_notices")
+        .then((list) => alive && setKeyItems(Array.isArray(list) ? list : []))
+        .catch(() => undefined);
+    };
+    let every: ReturnType<typeof setInterval> | undefined;
+    const first = setTimeout(() => {
+      load();
+      every = setInterval(load, KEY_NOTICES_POLL_MS);
+    }, ANNOUNCEMENTS_FIRST_DELAY_MS);
+    return () => {
+      alive = false;
+      clearTimeout(first);
+      if (every) clearInterval(every);
+    };
+  }, [enabled]);
+
+  const current = enabled && visible ? pickAnnouncement(mergeAnnouncements(keyItems, items), Date.now(), dismissed) : null;
   if (!current) return null;
 
   const dismiss = () => {

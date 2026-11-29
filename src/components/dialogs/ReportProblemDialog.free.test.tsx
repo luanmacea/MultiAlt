@@ -101,3 +101,67 @@ describe("Report a problem in the free build", () => {
     expect(screen.getByTestId("report-problem-button")).toBeEnabled();
   });
 });
+
+describe("Roblox logs in Report a problem", () => {
+  const ZIP = "C:/Users/someone/AppData/Local/Roblox Account Manager/logs/multialt-roblox-logs-2026-11-29_01-02-03.zip";
+
+  async function openDialog() {
+    renderFree();
+    await userEvent.click(screen.getByTestId("report-problem-button"));
+    return within(await screen.findByTestId("report-problem-dialog")).getByTestId("roblox-logs-export");
+  }
+
+  it("saves the cleaned logs by default, names the file and opens its folder", async () => {
+    setInvokeMap({
+      get_nexus_accounts: [],
+      get_problem_report: reportProblemFixture(undefined, true),
+      save_problem_report: SAVED,
+      export_roblox_logs: { path: ZIP, files: 4 },
+    });
+    const box = await openDialog();
+    expect(within(box).getByTestId("roblox-logs-redact")).toBeChecked();
+    await userEvent.click(within(box).getByTestId("roblox-logs-save"));
+    await waitFor(() =>
+      expect(within(box).getByTestId("roblox-logs-saved")).toHaveTextContent(
+        "Saved 4 logs to multialt-roblox-logs-2026-11-29_01-02-03.zip. Attach that file in the MultiAlt Discord."
+      )
+    );
+    expect(invokeMock.mock.calls.find(([cmd]) => cmd === "export_roblox_logs")?.[1]).toEqual({ redact: true });
+    expect(within(box).queryByTestId("roblox-logs-raw-warning")).toBeNull();
+    await userEvent.click(within(box).getByTestId("roblox-logs-open-folder"));
+    expect(invokeMock.mock.calls.find(([cmd, args]) => cmd === "open_problem_report_folder" && (args as { path: string }).path === ZIP)).toBeTruthy();
+  });
+
+  it("with the cleaning off it asks for the raw logs and warns what the file has", async () => {
+    setInvokeMap({
+      get_nexus_accounts: [],
+      get_problem_report: reportProblemFixture(undefined, true),
+      save_problem_report: SAVED,
+      export_roblox_logs: { path: ZIP, files: 1 },
+    });
+    const box = await openDialog();
+    await userEvent.click(within(box).getByTestId("roblox-logs-redact"));
+    await userEvent.click(within(box).getByTestId("roblox-logs-save"));
+    await waitFor(() => expect(within(box).getByTestId("roblox-logs-raw-warning")).toBeInTheDocument());
+    expect(invokeMock.mock.calls.find(([cmd]) => cmd === "export_roblox_logs")?.[1]).toEqual({ redact: false });
+  });
+
+  it("says why when there is nothing to save", async () => {
+    setInvokeMap({
+      get_nexus_accounts: [],
+      get_problem_report: reportProblemFixture(undefined, true),
+      save_problem_report: SAVED,
+      export_roblox_logs: () => {
+        throw "No Roblox log from the last 24 hours was found.";
+      },
+    });
+    const box = await openDialog();
+    await userEvent.click(within(box).getByTestId("roblox-logs-save"));
+    await waitFor(() =>
+      expect(within(box).getByTestId("roblox-logs-error")).toHaveTextContent(
+        "Could not save the Roblox logs: No Roblox log from the last 24 hours was found."
+      )
+    );
+    expect(within(box).getByTestId("roblox-logs-save")).toBeEnabled();
+  });
+});
