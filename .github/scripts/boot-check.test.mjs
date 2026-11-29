@@ -8,9 +8,25 @@ import {
   bootEnv,
   bootVerdict,
   describeCdpEvent,
+  diagnosticsScript,
+  WEBVIEW2_CLIENT_KEY,
   parseArgs,
   pickMainPage,
 } from "./boot-check.mjs";
+
+// Release da 3.0.1 (29/11/2026): no runner do GitHub o app abriu e nenhuma página apareceu em 120 s, sem nenhuma pista
+// no log. A falha agora diz o que o Windows vê: o processo, o título da janela (uma caixa de erro aparece aqui), os
+// processos do WebView2 e a versão do runtime instalada.
+describe("boot-check failure diagnostics", () => {
+  it("asks Windows about the app process, its window, the WebView2 processes and the runtime version", () => {
+    const script = diagnosticsScript(4242);
+    expect(script).toContain("Get-Process -Id 4242");
+    expect(script).toContain("MainWindowTitle");
+    expect(script).toContain("msedgewebview2");
+    expect(script).toContain(WEBVIEW2_CLIENT_KEY);
+    expect(WEBVIEW2_CLIENT_KEY).toContain("{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}");
+  });
+});
 
 describe("boot-check arguments", () => {
   it("needs the exe and has defaults for the rest", () => {
