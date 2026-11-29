@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Info } from "lucide-react";
 import { useTr } from "../../i18n/text";
 import { useNewAccountsSaveState } from "../../hooks/useNewAccountsSaveState";
@@ -15,12 +15,12 @@ import { useNewAccountsSaveState } from "../../hooks/useNewAccountsSaveState";
 export function RescueFileReminder() {
   const t = useTr();
   const state = useNewAccountsSaveState();
-  const [dismissed, setDismissed] = useState(false);
+  // Guarda QUAL arquivo foi dispensado (não um sim/não zerado por efeito): um arquivo novo volta a
+  // aparecer, e o clique em "Dismiss" não corre contra o efeito que zerava a escolha (29/11/2026).
+  const [dismissedFile, setDismissedFile] = useState<string | null>(null);
   const rescueFile = state?.rescueFile ?? null;
 
-  useEffect(() => setDismissed(false), [rescueFile]);
-
-  if (!rescueFile || dismissed) return null;
+  if (!rescueFile || dismissedFile === rescueFile) return null;
 
   return (
     <div role="status" data-tone="info" className="app-banner">
@@ -33,7 +33,7 @@ export function RescueFileReminder() {
         </span>
         <span className="app-banner-detail">{t("Rescue file: {{path}}", { path: rescueFile })}</span>
       </div>
-      <button type="button" className="app-banner-action self-start" onClick={() => setDismissed(true)}>
+      <button type="button" className="app-banner-action self-start" onClick={() => setDismissedFile(rescueFile)}>
         {t("Dismiss")}
       </button>
     </div>

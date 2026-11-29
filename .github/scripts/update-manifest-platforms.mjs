@@ -22,7 +22,7 @@ export const STABLE_MSI_NAME = "MultiAlt-Setup.msi";
  * que o tauri-action sobe é byte a byte o `MultiAlt-Setup.msi` (o "en-US" é só o
  * idioma da janela do instalador). A cópia com versão sai da release, então o
  * updater baixa o de nome fixo da mesma tag; a assinatura é do conteúdo e vale
- * igual. O MSI da edição completa (`MultiAlt_<v>_Full-Setup.msi`) é outro arquivo e fica.
+ * igual. O MSI da edição completa (`MultiAlt-Full-Setup.msi`, um arquivo só desde a 3.0.1) é outro arquivo e fica.
  */
 export function toStableMsiUrl(url) {
   return url.replace(/\/MultiAlt_[^/]*_x64_en-US\.msi$/, `/${STABLE_MSI_NAME}`);
@@ -127,7 +127,8 @@ export function buildEditionManifest({ base, repository, tag, release }) {
  */
 export function rebuildBaseManifest({ edition, repository, tag, signature, publishedAt }) {
   const core = tag.replace(/^v/, "").replace(/-.*$/, "");
-  const file = String(edition) === "full" ? `MultiAlt_${core}_Full-Setup.msi` : STABLE_MSI_NAME;
+  // A completa num arquivo só desde a 3.0.1 (29/11/2026), com nome fixo como a padrão.
+  const file = String(edition) === "full" ? "MultiAlt-Full-Setup.msi" : STABLE_MSI_NAME;
   return {
     version: core,
     notes: "",

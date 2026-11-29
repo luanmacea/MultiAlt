@@ -46,7 +46,8 @@ export function pickDraft(releases, tag) {
 
 /** Anexos que a release publicada precisa ter (nomes), na ordem em que o updater e o README os usam. */
 export function requiredAssetNames({ version, publishPortable }) {
-  const names = ["MultiAlt-Setup.msi", `MultiAlt_${version}_Full-Setup.msi`, "MultiAlt-Full-Setup.msi"];
+  // Um arquivo por edição (29/11/2026): a completa deixou de subir a cópia com a versão no nome.
+  const names = ["MultiAlt-Setup.msi", "MultiAlt-Full-Setup.msi"];
   if (publishPortable) names.push(`MultiAlt_${version}_x64_portable.exe`, `MultiAlt_${version}_x64_portable_full.exe`);
   return names;
 }
