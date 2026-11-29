@@ -8,7 +8,7 @@
 // (até 20, a mais nova primeiro) com a decisão da reconexão **em palavras**
 // (`decision_for`) e o trecho do log guardado com cada queda. Contas viram
 // "Account 1, 2..." — nunca nome, id, cookie ou senha. O texto final é montado
-// na tela (src/utils/reportProblem.ts) e gravado em `<pasta de dados>/logs`.
+// na tela (src/utils/reportProblem.ts) e gravado em `<pasta de dados>/problem-reports`.
 //
 // Incluído em lib.rs. Sem `use` (os nomes já vêm de outros arquivos do mesmo
 // módulo; importar de novo dá nome duplicado): caminhos inteiros.
@@ -463,9 +463,34 @@ fn get_problem_report(app: tauri::AppHandle) -> ProblemReportData {
     }
 }
 
-/// Onde os relatórios ficam: `<pasta de dados>/logs`.
+/// Onde os relatórios e o zip dos logs do Roblox ficam: `<pasta de dados>/problem-reports`, uma pasta só deles (dono,
+/// 29/11/2026: "tem que abrir uma pasta onde só tem ele"; até então iam para `logs`, junto dos logs do app).
 fn problem_report_dir() -> std::path::PathBuf {
-    data::settings::get_runtime_data_dir().join("logs")
+    data::settings::get_runtime_data_dir().join("problem-reports")
+}
+
+/// Por quanto tempo um relatório ou zip gravado fica na pasta (os mais velhos saem no próximo "Save").
+const REPORT_KEEP_SECS: u64 = 7 * 24 * 60 * 60;
+
+/// Tira da pasta só o que o app gravou (`multialt-report-*`, `multialt-roblox-logs-*`) e passou do prazo. Arquivo de
+/// outra origem fica; falha ao apagar é ignorada (a pasta só fica mais cheia).
+fn prune_old_reports(dir: &std::path::Path, now: std::time::SystemTime) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !(name.starts_with("multialt-report-") || name.starts_with("multialt-roblox-logs-")) {
+            continue;
+        }
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age.as_secs() > REPORT_KEEP_SECS);
+        if old && entry.path().is_file() {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 fn problem_report_file_name(now: chrono::DateTime<chrono::Local>) -> String {
@@ -479,7 +504,8 @@ fn save_problem_report(text: String) -> Result<String, String> {
         return Err("The report is too large.".into());
     }
     let dir = problem_report_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create the logs folder: {e}"))?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create the reports folder: {e}"))?;
+    prune_old_reports(&dir, std::time::SystemTime::now());
     let path = dir.join(problem_report_file_name(chrono::Local::now()));
     std::fs::write(&path, text.as_bytes()).map_err(|e| format!("Could not save the report: {e}"))?;
     Ok(path.display().to_string())
@@ -490,18 +516,13 @@ fn save_problem_report(text: String) -> Result<String, String> {
 #[tauri::command]
 fn open_problem_report_folder(path: Option<String>) -> Result<(), String> {
     let dir = problem_report_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create the logs folder: {e}"))?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create the reports folder: {e}"))?;
     let file = path
         .map(std::path::PathBuf::from)
         .filter(|p| p.parent() == Some(dir.as_path()) && p.is_file());
     #[cfg(target_os = "windows")]
     {
-        let mut command = std::process::Command::new("explorer");
-        match &file {
-            Some(file) => command.arg(format!("/select,{}", file.display())),
-            None => command.arg(&dir),
-        };
-        command.spawn().map_err(|e| format!("Could not open the folder: {e}"))?;
+        crate::platform::windows::reveal_in_explorer(&dir, file.as_deref()).map_err(|e| format!("Could not open the folder: {e}"))?;
     }
     #[cfg(target_os = "macos")]
     {
@@ -520,6 +541,523 @@ fn open_problem_report_folder(path: Option<String>) -> Result<(), String> {
             .map_err(|e| format!("Could not open the folder: {e}"))?;
     }
     Ok(())
+}
+
+// ── Logs do Roblox num arquivo só (dono, 29/11/2026) ─────────────────────
+//
+// O relato do erro 256 depois de um teleporte (28/11/2026) parou em "preciso do
+// log do Roblox": achar a pasta, o arquivo certo e apagar o ticket de login à
+// mão é demais para pedir. O botão do Report a problem junta os logs dos
+// clientes das últimas 24 h num `.zip` em `<pasta de dados>/problem-reports`, limpos
+// (ticket, cookie, IP, nome e id de conta: `redact_export_line`) quando a
+// caixa está marcada, com um `info.txt` que diz como o monitor de quedas lê
+// cada um. Nada sai do PC sozinho. Ver docs/features/history.md.
+
+/// Logs mexidos neste intervalo entram.
+pub const ROBLOX_LOG_EXPORT_WINDOW_MS: i64 = 24 * 3_600_000;
+/// No máximo estes, os mais novos.
+pub const ROBLOX_LOG_EXPORT_MAX_FILES: usize = 12;
+/// De cada log, só o fim com este tamanho (o começo é o carregamento do cliente).
+pub const ROBLOX_LOG_EXPORT_MAX_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Um log do Roblox lido do disco.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RobloxLogSource {
+    /// O nome do arquivo (versão, hora e um código: nada da conta).
+    pub name: String,
+    pub modified_ms: i64,
+    pub text: String,
+    /// Só o fim foi lido (`ROBLOX_LOG_EXPORT_MAX_BYTES`).
+    pub truncated: bool,
+}
+
+/// O que vai para o `.zip`: cada log pronto e o `info.txt`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedRobloxLogs {
+    pub files: Vec<(String, String)>,
+    pub info: String,
+}
+
+/// Como o monitor de quedas lê um log inteiro, em palavras.
+fn roblox_log_reading(text: &str, modified_ms: i64, now_ms: i64) -> String {
+    let mut session = ClientLogSession::default();
+    session.absorb(text, modified_ms);
+    session.settle(now_ms.max(modified_ms));
+    match (session.current_drop(), session.drop_detection()) {
+        (Some(drop), detection) => {
+            let code = drop.code.map_or("no code".to_string(), |c| format!("code {c}"));
+            let how = match detection {
+                Some(DropDetection::ConnectionClosed) => "the connection closed and never came back",
+                Some(DropDetection::Presence) => "Roblox presence",
+                _ => "a line in the log",
+            };
+            format!("dropped ({code}, noticed by {how})")
+        }
+        (None, _) if session.in_game() => "in a game".to_string(),
+        (None, _) => "not in a game (left, or never joined)".to_string(),
+    }
+}
+
+/// O nome da conta que o próprio log escreve no payload de entrada
+/// ("UserName":"x", também com os dois-pontos codificados como %3a): sai do
+/// log limpo mesmo quando a conta não está salva no app.
+fn roblox_log_account_names(text: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let Some(at) = line.find("UserName") else {
+            continue;
+        };
+        let mut rest = &line[at + "UserName".len()..];
+        loop {
+            let before = rest;
+            rest = rest.trim_start_matches(['"', ':', ' ']);
+            for encoded in ["%3a", "%3A", "%22"] {
+                rest = rest.strip_prefix(encoded).unwrap_or(rest);
+            }
+            if rest == before {
+                break;
+            }
+        }
+        let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+        if name.chars().count() >= 3 && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// Monta os arquivos do `.zip`. Puro: testado abaixo.
+pub fn prepare_roblox_logs(
+    sources: &[RobloxLogSource],
+    accounts: &[data::session_history::KnownAccount],
+    redact: bool,
+    header: &str,
+    now_ms: i64,
+) -> PreparedRobloxLogs {
+    // "Account N" pela ordem em que as contas aparecem nos logs.
+    let mut labels: HashMap<i64, String> = HashMap::new();
+    let mut known: Vec<data::session_history::KnownAccount> = accounts.to_vec();
+    let owners: Vec<Option<i64>> = sources
+        .iter()
+        .enumerate()
+        .map(|(index, source)| {
+            let owner = source.text.lines().rev().find_map(crate::roblox_log::game_join_user_id);
+            // O nome que o log escreve some junto (sem dono lido, um id de mentira).
+            let names = roblox_log_account_names(&source.text);
+            if !names.is_empty() {
+                let id = owner.unwrap_or(-(index as i64) - 1);
+                match known.iter_mut().find(|a| a.user_id == id) {
+                    Some(account) => account.names.extend(names),
+                    None => known.push(data::session_history::KnownAccount { user_id: id, names }),
+                }
+            }
+            let user_id = owner?;
+            if !labels.contains_key(&user_id) {
+                labels.insert(user_id, format!("Account {}", labels.len() + 1));
+            }
+            // Conta que não está salva (cliente aberto pelo site): o id some igual.
+            if !known.iter().any(|a| a.user_id == user_id) {
+                known.push(data::session_history::KnownAccount {
+                    user_id,
+                    names: Vec::new(),
+                });
+            }
+            Some(user_id)
+        })
+        .collect();
+    let mut files = Vec::new();
+    let mut info = vec![
+        header.to_string(),
+        if redact {
+            "Account names, user IDs, login tickets, cookies, links and IP addresses were removed.".to_string()
+        } else {
+            "NOT cleaned: these logs still have account names, user IDs and login tickets.".to_string()
+        },
+        String::new(),
+    ];
+    for (index, (source, owner)) in sources.iter().zip(&owners).enumerate() {
+        let label = owner.and_then(|id| labels.get(&id).cloned());
+        let slug = label
+            .as_deref()
+            .map_or("unknown-account".to_string(), |l| l.to_ascii_lowercase().replace(' ', "-"));
+        let name = format!("{:02}-{slug}-{}", index + 1, source.name);
+        let text = if redact {
+            let mut out = String::with_capacity(source.text.len());
+            for line in source.text.lines() {
+                out.push_str(&data::session_history::redact_export_line(line, &labels, &known));
+                out.push('\n');
+            }
+            out
+        } else {
+            source.text.clone()
+        };
+        let modified = chrono::DateTime::from_timestamp_millis(source.modified_ms)
+            .map_or_else(String::new, |t| t.format("%Y-%m-%d %H:%M:%S UTC").to_string());
+        info.push(format!(
+            "{name}\n  account: {}\n  last written: {modified}\n  lines: {}{}\n  MultiAlt reads it as: {}\n",
+            label.as_deref().unwrap_or("unknown (the log never said which account joined)"),
+            source.text.lines().count(),
+            if source.truncated { " (only the end of the file)" } else { "" },
+            roblox_log_reading(&source.text, source.modified_ms, now_ms),
+        ));
+        files.push((name, text));
+    }
+    PreparedRobloxLogs {
+        files,
+        info: info.join("\n"),
+    }
+}
+
+fn roblox_log_export_file_name(now: chrono::DateTime<chrono::Local>) -> String {
+    format!("multialt-roblox-logs-{}.zip", now.format("%Y-%m-%d_%H-%M-%S"))
+}
+
+/// Grava o `.zip` (o `info.txt` primeiro, depois cada log).
+fn write_roblox_logs_zip(path: &std::path::Path, prepared: &PreparedRobloxLogs) -> Result<(), String> {
+    use std::io::Write;
+    let failed = |e: &dyn std::fmt::Display| format!("Could not save the Roblox logs: {e}");
+    let file = std::fs::File::create(path).map_err(|e| failed(&e))?;
+    let mut zip = zip::ZipWriter::new(file);
+    let options = zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    zip.start_file("info.txt", options).map_err(|e| failed(&e))?;
+    zip.write_all(prepared.info.as_bytes()).map_err(|e| failed(&e))?;
+    for (name, text) in &prepared.files {
+        zip.start_file(name.as_str(), options).map_err(|e| failed(&e))?;
+        zip.write_all(text.as_bytes()).map_err(|e| failed(&e))?;
+    }
+    zip.finish().map_err(|e| failed(&e))?;
+    Ok(())
+}
+
+/// Os logs de cliente das últimas 24 h, o mais novo primeiro. Só leitura.
+#[cfg(target_os = "windows")]
+fn recent_roblox_logs(now_ms: i64) -> Vec<RobloxLogSource> {
+    let Some(dir) = platform::windows::roblox_logs_dir() else {
+        return Vec::new();
+    };
+    let mut found: Vec<(i64, u64, std::path::PathBuf, String)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.contains("_Player_") || name.contains("CrashHandler") || !name.ends_with(".log") {
+                return None;
+            }
+            let meta = entry.metadata().ok()?;
+            let modified_ms = meta
+                .modified()
+                .ok()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?
+                .as_millis() as i64;
+            (now_ms - modified_ms <= ROBLOX_LOG_EXPORT_WINDOW_MS).then(|| (modified_ms, meta.len(), entry.path(), name))
+        })
+        .collect();
+    found.sort_by(|a, b| b.0.cmp(&a.0));
+    found
+        .into_iter()
+        .take(ROBLOX_LOG_EXPORT_MAX_FILES)
+        .filter_map(|(modified_ms, size, path, name)| {
+            let offset = size.saturating_sub(ROBLOX_LOG_EXPORT_MAX_BYTES);
+            let bytes = platform::windows::read_roblox_log(&path, offset, ROBLOX_LOG_EXPORT_MAX_BYTES)?;
+            let mut text = String::from_utf8_lossy(&bytes).into_owned();
+            // Cortado no meio: a primeira linha veio pela metade.
+            if offset > 0 {
+                text = text.split_once('\n').map(|(_, rest)| rest.to_string()).unwrap_or_default();
+            }
+            Some(RobloxLogSource {
+                name,
+                modified_ms,
+                text,
+                truncated: offset > 0,
+            })
+        })
+        .collect()
+}
+
+#[cfg(not(target_os = "windows"))]
+fn recent_roblox_logs(_now_ms: i64) -> Vec<RobloxLogSource> {
+    Vec::new()
+}
+
+/// O que a tela mostra depois de gravar.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RobloxLogExport {
+    pub path: String,
+    pub files: u32,
+}
+
+/// Junta os logs do Roblox das últimas 24 h num `.zip` em `<pasta de
+/// dados>/logs` e devolve o caminho. `redact`: tira nomes e ids de conta,
+/// tickets, cookies, links e IPs.
+#[tauri::command]
+async fn export_roblox_logs(app: tauri::AppHandle, redact: bool) -> Result<RobloxLogExport, String> {
+    let accounts: Vec<data::session_history::KnownAccount> = app
+        .state::<AccountStore>()
+        .get_all()
+        .unwrap_or_default()
+        .iter()
+        .map(|a| data::session_history::KnownAccount {
+            user_id: a.user_id,
+            names: [a.username.clone(), a.alias.clone()]
+                .into_iter()
+                .filter(|n| !n.trim().is_empty())
+                .collect(),
+        })
+        .collect();
+    let header = format!(
+        "MultiAlt {} ({}) - Roblox logs of the last 24 hours",
+        app.package_info().version,
+        edition_label(RUNNING_FEATURE_CHANNEL)
+    );
+    let dir = problem_report_dir();
+    tauri::async_runtime::spawn_blocking(move || {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let sources = recent_roblox_logs(now_ms);
+        if sources.is_empty() {
+            return Err("No Roblox log from the last 24 hours was found.".to_string());
+        }
+        let prepared = prepare_roblox_logs(&sources, &accounts, redact, &header, now_ms);
+        std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create the reports folder: {e}"))?;
+        prune_old_reports(&dir, std::time::SystemTime::now());
+        let path = dir.join(roblox_log_export_file_name(chrono::Local::now()));
+        write_roblox_logs_zip(&path, &prepared)?;
+        Ok(RobloxLogExport {
+            path: path.display().to_string(),
+            files: prepared.files.len() as u32,
+        })
+    })
+    .await
+    .map_err(|e| format!("Could not save the Roblox logs: {e}"))?
+}
+
+#[cfg(test)]
+mod roblox_log_export_tests {
+    use super::*;
+    use data::session_history::KnownAccount;
+
+    const NOW: i64 = 1_791_000_000_000;
+    const TICKET: &str = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789AbCdEfGhIjKlMnOpQrStUv";
+
+    fn line(body: &str) -> String {
+        format!("2026-11-28T23:33:45.697Z,1878.697021,93c8,6 {body}")
+    }
+
+    /// Um log de verdade em miniatura (formato do 0.748), com o que não pode sair.
+    fn log(user_id: i64, name: &str, place: i64) -> String {
+        [
+            format!("[FLog::Output] ! Joining game 'aaaaaaaa-1111-2222-3333-444444444444' place {place} at 128.116.1.2"),
+            format!("[FLog::GameJoinLoadTime] Report game_join_loadtime: placeid:{place}, join_time:0.8, universeid:9, userid:{user_id}"),
+            "[DFLog::NetworkClient] Connection accepted from 128.116.1.2|59889".to_string(),
+            "[FLog::Network] serverId: 128.116.1.2|59889".to_string(),
+            format!("[FLog::LogWin32BTId] LogWin32BTId, App, cookie Engine => Native set RBXEventTrackerV2 as CreateDate=11/15/2026&rbxuid={user_id}"),
+            "[FLog::UgcExperienceController] UgcExperienceController: doTeleport: url https://www.roblox.com/Game/PlaceLauncher.ashx?request=RequestGame".to_string(),
+            format!("[FLog::UgcExperienceController] UgcExperienceController: doTeleport: ticket {TICKET}"),
+            format!("[FLog::UgcExperienceController] UgcExperienceController: doTeleport: joinScriptUrl https://assetgame.roblox.com/Game/Join.ashx?ticketVersion=2&ticket={{\"UserId\"%3a{user_id}%2c\"UserName\"%3a\"{name}\"}}"),
+            "[FLog::Network] Time to disconnect replication data: 0.133800".to_string(),
+            format!("[FLog::Output] Player {name} joined from C:\\Users\\Joao\\AppData\\Local\\Roblox"),
+            "[FLog::Network] Disconnection Notification. Reason: 277".to_string(),
+        ]
+        .iter()
+        .map(|body| line(body))
+        .collect::<Vec<_>>()
+        .join("\n")
+    }
+
+    fn source(name: &str, text: String) -> RobloxLogSource {
+        RobloxLogSource {
+            name: name.to_string(),
+            modified_ms: NOW - 60_000,
+            text,
+            truncated: false,
+        }
+    }
+
+    fn saved() -> Vec<KnownAccount> {
+        vec![KnownAccount {
+            user_id: 75_444_209,
+            names: vec!["CoolAlt_01".into()],
+        }]
+    }
+
+    #[test]
+    fn the_cleaned_logs_have_no_account_ticket_address_or_windows_user() {
+        let sources = [
+            source("0.748_A_Player_1_last.log", log(75_444_209, "CoolAlt_01", 111)),
+            // Conta que não está salva (cliente aberto pelo site).
+            source("0.748_B_Player_2_last.log", log(990_001_234, "SomeoneElse", 222)),
+        ];
+        let out = prepare_roblox_logs(&sources, &saved(), true, "MultiAlt 3.0.1 (PRO)", NOW);
+        assert_eq!(out.files.len(), 2);
+        for (name, text) in &out.files {
+            for secret in [
+                "75444209", "990001234", "CoolAlt_01", "SomeoneElse", TICKET, "128.116.1.2", "Joao", "PlaceLauncher",
+            ] {
+                assert!(!text.contains(secret), "{name} still has {secret}");
+            }
+        }
+        assert_eq!(out.files[0].0, "01-account-1-0.748_A_Player_1_last.log");
+        assert_eq!(out.files[1].0, "02-account-2-0.748_B_Player_2_last.log");
+        assert!(out.files[0].1.contains("Account 1"), "the saved account shows as its label");
+        for secret in ["75444209", "990001234", "CoolAlt_01", "SomeoneElse"] {
+            assert!(!out.info.contains(secret), "info.txt still has {secret}");
+        }
+    }
+
+    /// O log limpo tem de continuar servindo: o monitor lê nele o mesmo que no cru.
+    #[test]
+    fn the_monitor_reads_a_cleaned_log_the_same_way() {
+        let raw = log(75_444_209, "CoolAlt_01", 111);
+        let out = prepare_roblox_logs(&[source("a_Player_1_last.log", raw.clone())], &saved(), true, "h", NOW);
+        let events = |text: &str| -> Vec<String> {
+            text.lines()
+                .filter_map(classify_log_line)
+                .map(|event| match event {
+                    ClientLogEvent::JoinedGame { place_id, .. } => format!("joined {place_id:?}"),
+                    ClientLogEvent::ServerAddress { .. } => "server address".to_string(),
+                    ClientLogEvent::JoinedAs { .. } => "joined as".to_string(),
+                    other => format!("{other:?}"),
+                })
+                // O IP e o id da conta saem de propósito.
+                .filter(|e| e != "server address" && e != "joined as")
+                .collect()
+        };
+        assert_eq!(events(&out.files[0].1), events(&raw));
+        assert!(events(&raw).contains(&"joined Some(111)".to_string()));
+        assert!(events(&raw).iter().any(|e| e.contains("277")));
+    }
+
+    #[test]
+    fn info_says_whose_log_it_is_and_how_the_monitor_reads_it() {
+        let dropped = log(75_444_209, "CoolAlt_01", 111);
+        let playing: String = dropped.lines().take(4).collect::<Vec<_>>().join("\n");
+        let no_join = line("[FLog::Output] Begin machine id check");
+        let sources = [
+            source("a_Player_1_last.log", dropped),
+            source("b_Player_2_last.log", playing),
+            RobloxLogSource {
+                truncated: true,
+                ..source("c_Player_3_last.log", no_join)
+            },
+        ];
+        let out = prepare_roblox_logs(&sources, &saved(), true, "MultiAlt 3.0.1 (PRO)", NOW);
+        assert!(out.info.starts_with("MultiAlt 3.0.1 (PRO)\n"));
+        assert!(out.info.contains("were removed"));
+        assert!(out.info.contains("01-account-1-a_Player_1_last.log\n  account: Account 1"));
+        assert!(out.info.contains("MultiAlt reads it as: dropped (code 277, noticed by a line in the log)"));
+        // O mesmo dono nos dois logs: o mesmo rótulo.
+        assert!(out.info.contains("02-account-1-b_Player_2_last.log\n  account: Account 1"));
+        assert!(out.info.contains("MultiAlt reads it as: in a game"));
+        assert!(out.info.contains("03-unknown-account-c_Player_3_last.log\n  account: unknown"));
+        assert!(out.info.contains("(only the end of the file)"));
+        assert!(out.info.contains("MultiAlt reads it as: not in a game"));
+    }
+
+    #[test]
+    fn with_the_cleaning_off_the_logs_go_as_they_are_and_info_says_so() {
+        let raw = log(75_444_209, "CoolAlt_01", 111);
+        let out = prepare_roblox_logs(&[source("a_Player_1_last.log", raw.clone())], &saved(), false, "h", NOW);
+        assert_eq!(out.files[0].1, raw);
+        assert!(out.info.contains("NOT cleaned"));
+    }
+
+    /// Sonda dos logs de verdade desta máquina, só leitura: limpa cada um e
+    /// conta o que sobrou (id e nome da conta, ticket, IP), sem imprimir linha
+    /// nenhuma. Rode à mão com
+    /// `cargo test --all-features roblox_log_export_real_probe -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    #[cfg(target_os = "windows")]
+    fn roblox_log_export_real_probe() {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let sources = recent_roblox_logs(now_ms);
+        println!("logs: {}", sources.len());
+        let started = std::time::Instant::now();
+        let out = prepare_roblox_logs(&sources, &[], true, "probe", now_ms);
+        println!("cleaned in {} ms", started.elapsed().as_millis());
+        let mut leaks = 0;
+        for (source, (name, text)) in sources.iter().zip(&out.files) {
+            let ids: Vec<String> = source
+                .text
+                .lines()
+                .filter_map(crate::roblox_log::game_join_user_id)
+                .map(|id| id.to_string())
+                .collect();
+            let names = roblox_log_account_names(&source.text);
+            let has = |needle: &str| text.lines().filter(|l| l.contains(needle)).count();
+            let id_lines: usize = ids.iter().map(|id| has(id)).sum();
+            let name_lines: usize = names.iter().map(|n| has(n)).sum();
+            let ip_lines = text
+                .lines()
+                .filter(|l| {
+                    l.split(|c: char| !(c.is_ascii_digit() || c == '.'))
+                        .any(|chunk| chunk.split('.').count() == 4 && chunk.split('.').all(|p| !p.is_empty() && p.len() <= 3))
+                })
+                .count();
+            // Revisão da 3.0.1: cookie, ticket de entrada e o "-t" da linha de comando também não podem sobrar.
+            let secret_lines = text
+                .lines()
+                .filter(|l| {
+                    let low = l.to_ascii_lowercase();
+                    (low.contains("roblosecurity") || low.contains("authticket") || low.contains("gameinfo") || low.contains(" -t "))
+                        && !l.contains("[removed]")
+                        && !l.contains("[secret]")
+                })
+                .count();
+            println!("   lines with a cookie, auth ticket, gameinfo or -t token: {secret_lines}");
+            let raw_events = source.text.lines().filter_map(classify_log_line).count();
+            let clean_events = text.lines().filter_map(classify_log_line).count();
+            println!(
+                "{}: {} bytes -> {} bytes, lines with the user id {id_lines}, with the name {name_lines}, with an ip {ip_lines}, with 'ticket' {}, events {raw_events} -> {clean_events}",
+                &name[..name.len().min(24)],
+                source.text.len(),
+                text.len(),
+                text.lines().filter(|l| l.to_ascii_lowercase().contains("ticket") && !l.contains("[removed]") && !l.contains("[secret]")).count(),
+            );
+            let kinds = |t: &str| -> Vec<String> {
+                let mut kinds: Vec<String> = t
+                    .lines()
+                    .filter_map(classify_log_line)
+                    .map(|e| format!("{e:?}").split([' ', '{', '(']).next().unwrap_or_default().to_string())
+                    .collect();
+                kinds.sort();
+                kinds
+            };
+            let (raw_kinds, clean_kinds) = (kinds(&source.text), kinds(text));
+            let mut lost = raw_kinds.clone();
+            for kind in &clean_kinds {
+                if let Some(at) = lost.iter().position(|k| k == kind) {
+                    lost.remove(at);
+                }
+            }
+            println!("   lost after cleaning: {lost:?}");
+            leaks += id_lines + name_lines;
+        }
+        println!("{}", out.info.lines().filter(|l| l.contains("reads it as")).collect::<Vec<_>>().join("\n"));
+        assert_eq!(leaks, 0, "the cleaned logs still mention the account");
+    }
+
+    #[test]
+    fn the_zip_holds_info_first_and_then_every_log() {
+        let dir = std::env::temp_dir().join(format!("multialt-log-export-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(roblox_log_export_file_name(chrono::Local::now()));
+        let prepared = PreparedRobloxLogs {
+            files: vec![("01-account-1-a.log".into(), "one\n".into()), ("02-account-2-b.log".into(), "two\n".into())],
+            info: "hello".into(),
+        };
+        write_roblox_logs_zip(&path, &prepared).unwrap();
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+        let names: Vec<String> = (0..zip.len()).map(|i| zip.by_index(i).unwrap().name().to_string()).collect();
+        assert_eq!(names, ["info.txt", "01-account-1-a.log", "02-account-2-b.log"]);
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut zip.by_name("02-account-2-b.log").unwrap(), &mut text).unwrap();
+        assert_eq!(text, "two\n");
+        assert!(path.file_name().unwrap().to_string_lossy().starts_with("multialt-roblox-logs-"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]
@@ -666,10 +1204,33 @@ mod problem_report_tests {
     }
 
     #[test]
-    fn the_report_file_is_named_by_date_in_the_logs_folder() {
+    fn the_report_file_is_named_by_date_in_its_own_folder() {
         let at = chrono::TimeZone::with_ymd_and_hms(&chrono::Local, 2026, 11, 15, 9, 5, 7).unwrap();
         assert_eq!(problem_report_file_name(at), "multialt-report-2026-11-15_09-05-07.txt");
-        assert!(problem_report_dir().ends_with("logs"));
+        // Dono, 29/11/2026: "tem que abrir uma pasta onde só tem ele". Os logs do app ficam em `logs`; o relatório e o
+        // zip dos logs do Roblox, numa pasta só deles.
+        assert!(problem_report_dir().ends_with("problem-reports"));
+    }
+
+    #[test]
+    fn only_old_report_files_are_cleared_from_the_reports_folder() {
+        let dir = std::env::temp_dir().join(format!("ram-report-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["multialt-report-old.txt", "multialt-roblox-logs-old.zip", "multialt-report-new.txt", "notes.txt"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        let now = std::time::SystemTime::now();
+        let old = now - std::time::Duration::from_secs(REPORT_KEEP_SECS + 60);
+        for name in ["multialt-report-old.txt", "multialt-roblox-logs-old.zip", "notes.txt"] {
+            std::fs::File::options().write(true).open(dir.join(name)).unwrap().set_modified(old).unwrap();
+        }
+        prune_old_reports(&dir, now);
+        let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        // Só o que o app gravou e já passou do prazo sai; arquivo de outra origem fica.
+        assert_eq!(left, ["multialt-report-new.txt", "notes.txt"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

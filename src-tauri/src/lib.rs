@@ -194,30 +194,19 @@ enum SettingsOnExit {
     WaitForClients,
 }
 
-/// A devolução vale agora? Pôr de volta as configurações do usuário é
-/// vantagem do **PRO** (`ProFeature::RestoreRobloxSettings`):
-/// - **com a licença valendo:** a opção decide;
-/// - **build grátis ou licença vencida:** nunca. A opção
-///   `General.RestoreRobloxSettingsOnExit` aparece travada na tela e fica
-///   gravada como está (quem volta ao PRO a encontra como deixou). A anotação
-///   continua sendo feita no launch, para o PRO devolver os valores de antes
-///   do app.
-///
-/// Até 14/11/2026 o PRO vencido devolvia sempre, para tirar dos arquivos do
-/// Roblox o que os perfis de otimização (então PRO) tinham gravado. Os perfis
-/// vieram do projeto original e são grátis agora: o vencido age como a grátis.
+/// A devolução vale agora? A opção `General.RestoreRobloxSettingsOnExit`
+/// decide, em qualquer edição: é **grátis** desde 28/11/2026 (pedido do dono;
+/// antes era vantagem do PRO e a grátis nunca devolvia). A anotação é feita no
+/// launch sempre, ligada ou não, para a devolução ter os valores de antes do app.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-fn settings_restore_enabled(option_on: bool, pro_active: bool) -> bool {
-    option_on && pro_active
+fn settings_restore_enabled(option_on: bool) -> bool {
+    option_on
 }
 
 /// `settings_restore_enabled` com a build, o INI e a licença de agora.
 #[cfg(target_os = "windows")]
 fn settings_restore_enabled_now(settings: &SettingsStore) -> bool {
-    settings_restore_enabled(
-        settings.get_bool("General", "RestoreRobloxSettingsOnExit"),
-        crate::license::is_pro_active(),
-    )
+    settings_restore_enabled(settings.get_bool("General", "RestoreRobloxSettingsOnExit"))
 }
 
 fn settings_on_exit_plan(enabled: bool, pending: bool, roblox_running: bool) -> SettingsOnExit {
@@ -263,24 +252,14 @@ mod settings_on_exit_tests {
         }
     }
 
-    /// Sem a licença valendo (build grátis ou PRO vencido) nunca devolve —
-    /// com a opção ligada ou desligada, com algo anotado ou não.
+    /// A opção decide, sem licença nenhuma (grátis desde 28/11/2026).
     #[test]
-    fn without_an_active_license_it_never_restores() {
-        for option_on in [false, true] {
-            assert!(!settings_restore_enabled(option_on, false));
-            let plan = settings_on_exit_plan(settings_restore_enabled(option_on, false), true, false);
-            assert_eq!(plan, SettingsOnExit::Nothing);
-        }
-    }
-
-    /// PRO com a licença valendo: a opção decide (a escolha de quem desligou fica).
-    #[test]
-    fn with_pro_active_the_option_decides() {
-        assert!(settings_restore_enabled(true, true));
-        assert!(!settings_restore_enabled(false, true));
-        let plan = settings_on_exit_plan(settings_restore_enabled(true, true), true, true);
-        assert_eq!(plan, SettingsOnExit::WaitForClients);
+    fn the_option_decides_without_any_license() {
+        assert!(settings_restore_enabled(true));
+        assert!(!settings_restore_enabled(false));
+        assert_eq!(settings_on_exit_plan(settings_restore_enabled(true), true, false), SettingsOnExit::Restore);
+        assert_eq!(settings_on_exit_plan(settings_restore_enabled(true), true, true), SettingsOnExit::WaitForClients);
+        assert_eq!(settings_on_exit_plan(settings_restore_enabled(false), true, false), SettingsOnExit::Nothing);
     }
 
     #[cfg(target_os = "windows")]
@@ -296,19 +275,20 @@ mod settings_on_exit_tests {
         (SettingsStore::new(path.clone()), path)
     }
 
-    /// A build de agora, a licença de agora: na grátis nunca devolve, mesmo
-    /// com a opção ligada (e a opção gravada fica como está).
+    /// Em qualquer build e com qualquer licença (inclusive nenhuma), a opção
+    /// gravada decide.
     #[cfg(target_os = "windows")]
     #[test]
-    fn the_free_build_ignores_the_saved_option() {
-        let (settings, path) = restore_test_settings("free");
-        settings.set("General", "RestoreRobloxSettingsOnExit", "true").unwrap();
+    fn every_build_follows_the_saved_option_whatever_the_license() {
+        let (settings, path) = restore_test_settings("any");
         for forced in [Some(false), Some(true), None] {
             crate::license::set_test_pro(forced);
+            settings.set("General", "RestoreRobloxSettingsOnExit", "false").unwrap();
             assert!(!settings_restore_enabled_now(&settings));
+            settings.set("General", "RestoreRobloxSettingsOnExit", "true").unwrap();
+            assert!(settings_restore_enabled_now(&settings));
         }
         crate::license::set_test_pro(None);
-        assert!(settings.get_bool("General", "RestoreRobloxSettingsOnExit"));
         let _ = std::fs::remove_file(&path);
     }
 
@@ -329,7 +309,7 @@ mod settings_on_exit_tests {
 static SETTINGS_EXIT_DECIDED: AtomicBool = AtomicBool::new(false);
 
 /// Ao fechar: devolve ao usuário o que o launch mudou nos arquivos do Roblox
-/// (ideia 21), se a opção e a licença deixam. Com qualquer Roblox aberto só
+/// (ideia 21), se a opção está ligada. Com qualquer Roblox aberto só
 /// espera — a anotação fica para o laço da próxima abertura — e não fecha
 /// nada. Roda antes da limpeza do Multi Roblox.
 #[cfg(target_os = "windows")]
@@ -784,6 +764,7 @@ pub fn run() {
             check_accounts_terms,
             // commands/announcements.rs
             get_announcements,
+            get_key_notices,
             open_announcement_link,
             // commands/backups.rs
             backups_info,
@@ -887,6 +868,7 @@ pub fn run() {
             // commands/platform_info.rs
             get_platform_capabilities,
             // commands/problem_report.rs
+            export_roblox_logs,
             get_problem_report,
             open_problem_report_folder,
             save_problem_report,
@@ -988,6 +970,7 @@ pub fn run() {
             data::accounts::reorder_accounts,
             data::accounts::save_accounts,
             data::accounts::set_encryption_password,
+            data::accounts::start_over_forgotten_password,
             data::accounts::try_remembered_unlock,
             data::accounts::undo_remove_accounts,
             data::accounts::unlock_accounts,

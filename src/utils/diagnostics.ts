@@ -29,6 +29,40 @@ export function diagnosticText(check: DiagnosticCheck, t: T): DiagnosticText {
   switch (`${check.id}.${check.reason}`) {
     case "robloxInstall.found":
       return { title: t("Roblox is installed"), detail: "" };
+    case "robloxInstall.current":
+      return { title: t("The current Roblox build is installed"), detail: "" };
+    case "robloxInstall.outdated":
+      return {
+        title: t("Only an old Roblox build is on this PC"),
+        detail: t(
+          "MultiAlt downloads the current one on the next launch, so the first launch can take a minute. If it still doesn't open, install Roblox from roblox.com and play one game from the site, then launch again."
+        ),
+      };
+    case "buildSource.inUse":
+      return { title: t("The Roblox build chosen in Settings is up to date"), detail: "" };
+    case "buildSource.notReady":
+      return {
+        title: t("The Roblox build chosen in Settings isn't ready"),
+        detail: t(
+          "Settings › Launch › Roblox build points to a bootstrapper that was removed or doesn't have the current Roblox build. MultiAlt opens the normal Roblox build instead. If you uninstalled it, set Roblox build back to Roblox."
+        ),
+      };
+    case "protocolHandler.missingProgram":
+      return {
+        title: t("Games from the Roblox site point to a program that no longer exists"),
+        detail: t(
+          "This usually happens after uninstalling Bloxstrap or Fishstrap. Install Roblox again from roblox.com and play one game from the site, then launch from MultiAlt again."
+        ),
+      };
+    case "robloxCrashes.none":
+      return { title: t("Roblox didn't crash in the last 24 hours"), detail: "" };
+    case "robloxCrashes.crashed":
+      return {
+        title: t("Roblox crashed {{count}} time(s) in the last 24 hours", { count }),
+        detail: t(
+          "Save the Roblox logs in Session › Report a problem and send the file on MultiAlt's Discord, so we can see why it closed."
+        ),
+      };
     case "robloxInstall.missing":
       return {
         title: t("No Roblox build found on this PC"),

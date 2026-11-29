@@ -68,6 +68,15 @@ pub fn allowed_while_locked(command: &str) -> bool {
     }
 }
 
+/// Os comandos da tela de desinstalação (`MultiAlt.exe --uninstall`,
+/// `uninstall/app.rs`): nunca recusados, em modo nenhum e nas duas edições.
+/// Desinstalar não pode depender de key valendo, e aquele app à parte nunca
+/// confere a licença (o trinco fica no padrão, trancado). Só são registrados
+/// no app da desinstalação, não no principal. Comando novo daquela tela entra
+/// aqui (`the_license_gate_never_refuses_the_uninstall_screen`).
+pub const UNINSTALL_SCREEN_COMMANDS: &[&str] =
+    &["uninstall_overview", "uninstall_run", "uninstall_remove_program", "uninstall_close"];
+
 /// O comando só para algo que já roda (sempre permitido)? Na grátis, nenhum.
 fn always_allowed_stop(command: &str) -> bool {
     {
@@ -167,7 +176,11 @@ pub fn free_mode() -> bool {
 /// No modo grátis o erro é `PRO_REQUIRED` (o mesmo prefixo do `require_pro`),
 /// não `LICENSE_REQUIRED`: a tela não volta para a tela da key.
 pub fn refusal(command: &str, mode: GateMode) -> Option<&'static str> {
-    if !PRO_BUILD || allowed_while_locked(command) || always_allowed_stop(command) {
+    if !PRO_BUILD
+        || UNINSTALL_SCREEN_COMMANDS.contains(&command)
+        || allowed_while_locked(command)
+        || always_allowed_stop(command)
+    {
         return None;
     }
     match mode {
@@ -266,6 +279,16 @@ mod license_gate_tests {
             .filter(|l| !l.is_empty() && !l.starts_with("//") && !l.starts_with("#["))
             .map(|l| l.trim_end_matches(',').rsplit("::").next().unwrap_or_default().to_string())
             .collect()
+    }
+
+    /// A passagem livre da tela de desinstalação não abre nada no app
+    /// principal: nenhum daqueles comandos é registrado no lib.rs.
+    #[test]
+    fn the_uninstall_screen_commands_are_not_registered_in_the_main_app() {
+        let commands = registered_commands();
+        for name in UNINSTALL_SCREEN_COMMANDS {
+            assert!(!commands.iter().any(|c| c == name), "{name} must stay out of the main app");
+        }
     }
 
     #[test]

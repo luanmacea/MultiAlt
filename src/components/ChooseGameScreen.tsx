@@ -1237,6 +1237,8 @@ export function ChooseGameScreen() {
               onRandomServer={(placeId) => void handleRandomServer(placeId)}
               onAddFavorite={(game) => void handleAddFavorite({ ...game, playerCount: 0, likeRatio: null })}
               onPasteLink={() => setActiveTab("follow")}
+              onJoinVip={(game, vip) => void handleFavoriteVipJoin(game, vip)}
+              validateLink={validateVipLink}
             />
           </Suspense>
         )}

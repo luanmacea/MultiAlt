@@ -327,9 +327,11 @@ mod fastflag_allowlist_tests {
     fn temp_cache(tag: &str) -> std::path::PathBuf {
         static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        std::env::temp_dir()
-            .join(format!("ram4-ffallow-{}-{}-{}", tag, std::process::id(), n))
-            .join("FastFlagAllowlist.json")
+        let dir = std::env::temp_dir().join(format!("ram4-ffallow-{}-{}-{}", tag, std::process::id(), n));
+        // A pasta fica no disco depois do teste; um processo antigo com o mesmo PID deixava um cache "fresco" ali e o
+        // `a_fresh_fetch_wins_and_is_cached` lia Cache em vez de Roblox (falha intermitente, 28/11/2026).
+        let _ = std::fs::remove_dir_all(&dir);
+        dir.join("FastFlagAllowlist.json")
     }
 
     fn encoded(allowed: &[&str]) -> String {

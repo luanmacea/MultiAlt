@@ -96,7 +96,7 @@ jobs:
       # Falha cedo, antes de gastar minutos de build, se algo que a release lê sumiu.
       - name: Check the files the release reads
         run: |
-          $scripts = "prepare-release", "release-version", "release-kind", "update-manifest-platforms", "generate-update-manifest", "release-draft" |
+          $scripts = "prepare-release", "release-version", "release-kind", "update-manifest-platforms", "generate-update-manifest", "release-draft", "boot-check" |
             ForEach-Object { ".github/scripts/$_.mjs" }
           $tauri = "Cargo.toml", "tauri.conf.json", "wix-peruser.wxs" | ForEach-Object { "src-tauri/$_" }
           $missing = (@("package.json", "bun.lock") + $tauri + $scripts) | Where-Object { -not (Test-Path -LiteralPath $_) }
@@ -183,6 +183,10 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
+      # Antes de gastar minutos de build: a suíte do frontend inteira.
+      - name: Run the frontend tests
+        run: bun run test
+
       - name: Build standard edition and create the draft release
         id: standard_build
         uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
@@ -206,6 +210,12 @@ jobs:
           # Pré-lançamento não conta como "latest" e quebraria o botão do README.
           prerelease: false
           generateReleaseNotes: true
+
+      # Abre o exe da padrão com uma pasta de dados vazia e confere que a interface
+      # carrega (tela da primeira abertura, sem a tela de erro). Falhou: a release
+      # fica em rascunho, invisível (27/11/2026: uma release saiu quebrando ao abrir).
+      - name: Boot check (standard executable)
+        run: bun .github/scripts/boot-check.mjs --exe src-tauri/target/release/roblox-account-manager.exe
 
       - name: Stage standard portable binary
         if: env.PUBLISH_PORTABLE == 'true'
@@ -266,6 +276,9 @@ jobs:
           VITE_ENABLE_AVATAR_BATCH: "true"
           VITE_ENABLE_PYTHON_SCRIPTS: "true"
         run: bun tauri build -- --features full
+
+      - name: Boot check (full executable)
+        run: bun .github/scripts/boot-check.mjs --exe src-tauri/target/release/roblox-account-manager.exe
 
       - name: Prepare full edition assets and manifest
         id: full_assets
@@ -477,6 +490,7 @@ jobs:
               .filter((r) => r.draft && r.tag_name === tag)
               .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
             if (!release) throw new Error(`No draft release for ${tag}`);
+            // `tag_name` vai junto de propósito: sem ele, o PATCH num rascunho troca a tag por "untagged-..." e o passo de publicar não acha mais o rascunho (aconteceu na v3.0.0, 28/11/2026).
             await github.rest.repos.updateRelease({ owner, repo, release_id: release.id, tag_name: tag, body: finalBody });
             core.info(`Release notes for ${tag} updated (${finalBody.length} chars)`);
 

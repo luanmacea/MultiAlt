@@ -2,6 +2,7 @@
   "_comment": "Settings > Reset to default (docs/features/settings.md). 'reset' goes back to the default in both editions; 'resetProOnly' only in the PRO build (the free build never rewrites PRO data); 'kept' is shown on the Settings page but never reset. Anything not listed (other pages, accounts, onboarding, migrations) is never touched. settingsReset.test.ts fails when the Settings page edits a key that is in none of the three lists.",
   "reset": {
     "General": [
+      "RestoreRobloxSettingsOnExit",
       "AccountJoinDelay",
       "AccountJoinDelayRandom",
       "AccountJoinDelayMax",
@@ -180,8 +181,9 @@
       "GridAutoFit",
       "ShowProTags",
       "RestrictedBackgroundStyle",
-      "RestoreRobloxSettingsOnExit",
       "ReconnectSameServer",
+      "ReconnectDelays",
+      "ReconnectPresenceCheck",
       "MemoryGrowthRestart",
       "MemoryGrowthTimes",
       "ReceiveTestVersions"

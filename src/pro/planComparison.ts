@@ -121,7 +121,7 @@ export const PLAN_SECTIONS: readonly PlanSection[] = [
       { id: "memory_limit", code: "memory_limit", name: "Memory limit", hint: "A memory ceiling for each Roblox client.", ...proOnly },
       { id: "cpu_control", code: "cpu_control", name: "CPU control", hint: "CPU priority per client, and a hard cap for AFK alts.", ...proOnly },
       { id: "background_windows", code: "background_windows", name: "Background windows", hint: "Frees memory and mutes the windows you're not using.", ...proOnly },
-      { id: "restore_roblox_settings", code: "restore_roblox_settings", name: "Restore Roblox settings", hint: "Puts your own Roblox settings back once no client is open.", ...proOnly },
+      { id: "restore_roblox_settings", name: "Restore Roblox settings", hint: "Puts your own Roblox settings back once no client is open.", ...both },
       { id: "window_grid", name: "Window grid", hint: "Arrange every Roblox window across your monitors.", ...both },
       { id: "best_window_size", code: "best_window_size", name: "Best window size", hint: "The largest window size that still fits every account.", ...proOnly },
     ],

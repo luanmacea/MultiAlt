@@ -15,9 +15,9 @@ import { publishLicenseStatus } from "./licenseWatch";
 /**
  * O desconto de nível do Discord só existe quando o bot manda o nível ao servidor (F-11 da fiscalização v3,
  * 21/11/2026). Até lá a loja não o anuncia (`STORE_DISCORD_LEVEL = "false"` no wrangler.toml do servidor) e
- * o app também não. Ligar junto com a variável do servidor, no lançamento do bot.
+ * o app também não. Ligado em 29/11/2026, junto com a variável do servidor: o nível vem do Lurkr.
  */
-export const DISCORD_LEVEL_DISCOUNT_LIVE = false;
+export const DISCORD_LEVEL_DISCOUNT_LIVE = true;
 
 // Build PRO: quando a key acaba e quanto falta. Some da grátis na compilação.
 const LicenseTermText = IS_PRO_BUILD

@@ -19,6 +19,16 @@ export const ANNOUNCEMENTS_DISMISSED_KEY = "multialt.announcementsDismissed";
 export const ANNOUNCEMENTS_FIRST_DELAY_MS = 8_000;
 /** Depois da primeira, de 6 em 6 horas enquanto o app está aberto. */
 export const ANNOUNCEMENTS_REFRESH_MS = 6 * 60 * 60 * 1000;
+/**
+ * Avisos só da chave deste PC (`get_key_notices`): chegam com a renovação da licença, de hora em hora, e não
+ * custam rede para ler. A faixa olha de 10 em 10 minutos.
+ */
+export const KEY_NOTICES_POLL_MS = 10 * 60 * 1000;
+/** Os da chave primeiro (são para esta pessoa), depois os de todos, sem repetir id. */
+export function mergeAnnouncements(keyItems: readonly Announcement[], publicItems: readonly Announcement[]): Announcement[] {
+  const seen = new Set(keyItems.map((a) => a.id));
+  return [...keyItems, ...publicItems.filter((a) => !seen.has(a.id))];
+}
 /** Quantos ids dispensados ficam guardados (os mais novos). */
 const DISMISSED_KEEP = 50;
 

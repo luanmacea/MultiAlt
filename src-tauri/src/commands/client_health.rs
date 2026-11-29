@@ -14,6 +14,19 @@
 /// Carência depois de um teleporte: a desconexão do servidor antigo não é
 /// queda. Se a conta entrar no jogo novo dentro dela, nada é mostrado.
 const TELEPORT_GRACE_MS: i64 = 8_000;
+/// A conexão com o servidor fechou (`Time to disconnect replication data`),
+/// a pessoa não saiu e nenhuma outra conexão foi aceita: passado isto, é queda,
+/// com ou sem linha de motivo (dono, 28/11/2026: teleporte que falha e deixa o
+/// cliente no aviso "Error Code: 256"). Num teleporte de verdade a conexão nova
+/// é aceita em menos de 1 s (medido nos logs do 0.748).
+const LINK_DOWN_GRACE_MS: i64 = 45_000;
+/// Entrando num servidor com uma linha de falha e sem conexão aceita: queda
+/// depois disto (o cliente pode tentar de novo e conseguir).
+const ARRIVAL_FAILURE_GRACE_MS: i64 = 10_000;
+/// `Joining game` sem conexão aceita por isto é queda, mesmo sem nenhuma outra
+/// linha (o AltDeck usa os mesmos 90 s). Só vale num log que já mostrou uma
+/// conexão aceita: prova de que o marcador existe nesta versão do Roblox.
+const ARRIVAL_TIMEOUT_MS: i64 = 90_000;
 /// Teto de leitura do log por cliente por passada (o resto fica para a próxima).
 const CLIENT_LOG_READ_MAX: u64 = 8 * 1024 * 1024;
 /// Sem log achado, tenta de novo depois disto (listar a pasta tem custo).
@@ -47,6 +60,14 @@ pub enum ClientLogEvent {
     },
     /// `doTeleport:` / `finishTeleportWithJoinScriptPayload` / `Teleported.`.
     TeleportStarted,
+    /// `Connection accepted from <ip>|<porta>`, `serverId:` ou `Replicator
+    /// created`: a conexão com o servidor do último `Joining game` abriu de
+    /// verdade (o `Joining game` sai antes de conectar).
+    ConnectedToServer,
+    /// `Time to disconnect replication data`: a conexão com o servidor fechou.
+    /// Sai em toda saída, todo teleporte e toda queda: quem diz qual é o que
+    /// vem em volta (`ClientLogSession::settle`).
+    ConnectionClosed,
     /// A pessoa saiu do jogo (fechou a janela, voltou para a home).
     LeftVoluntarily,
     Disconnected { code: u32, reason: DropReason },
@@ -136,9 +157,13 @@ pub fn event_for_disconnect_code(code: u32) -> Option<ClientLogEvent> {
 
 fn disconnect_code(line: &str) -> Option<u32> {
     // Cliente 0.740/0.741 (transporte antigo).
+    // Os dois últimos: logs de 2026 (`Disconnect reason received: 301`) e o
+    // bloxkeep (`setting replicator disconnect reason to N`).
     for marker in [
         "Disconnection Notification. Reason: ",
         "Sending disconnect with reason: ",
+        "Disconnect reason received: ",
+        "setting replicator disconnect reason to ",
     ] {
         if let Some(code) = number_after(line, marker) {
             return Some(code);
@@ -152,7 +177,7 @@ fn disconnect_code(line: &str) -> Option<u32> {
     // faixa das desconexões e os joins recusados: "error code: 403" de um asset
     // não é queda.
     let lower = line.to_ascii_lowercase();
-    number_after(&lower, "error code: ").filter(|code| (256..=299).contains(code) || NO_ACCESS_CODES.contains(code))
+    number_after(&lower, "error code: ").filter(|code| (256..=321).contains(code) || NO_ACCESS_CODES.contains(code))
 }
 
 /// `You were kicked from this experience: <mensagem> (Error Code: 267)`.
@@ -184,6 +209,12 @@ pub const JOIN_REFUSED_CODE: u32 = 403;
 /// pode ser de um asset.
 fn join_failure(line: &str) -> Option<ClientLogEvent> {
     let lower = line.to_ascii_lowercase();
+    // O teleporte falhou (`raiseTeleportInitFailedEvent: Teleport failed because
+    // ...`, visto no DevForum e no S4US): 769 é o TeleportFailure. Com a conexão
+    // de pé o cliente fica onde está; só conta se ele já saiu do servidor.
+    if lower.contains("raiseteleportinitfailedevent") || lower.contains("teleport failed because") {
+        return Some(ClientLogEvent::JoinFailed { code: Some(769) });
+    }
     if lower.contains("encountered during authentication")
         || (lower.contains("authentication failed") && lower.contains("403"))
     {
@@ -261,6 +292,15 @@ pub fn classify_log_line(line: &str) -> Option<ClientLogEvent> {
     {
         return Some(ClientLogEvent::LeftVoluntarily);
     }
+    if line.contains("] Connection accepted from ")
+        || line.contains("[FLog::Network] serverId: ")
+        || line.contains("[FLog::Network] Replicator created")
+    {
+        return Some(ClientLogEvent::ConnectedToServer);
+    }
+    if line.contains("[FLog::Network] Time to disconnect replication data") {
+        return Some(ClientLogEvent::ConnectionClosed);
+    }
     if let Some(message) = kick_message(line) {
         return Some(ClientLogEvent::Kicked {
             code: Some(267),
@@ -280,7 +320,10 @@ pub fn classify_log_line(line: &str) -> Option<ClientLogEvent> {
 /// registra a perda de conexão de verdade (internet caiu → aviso "Error Code:
 /// 277" na tela, mas no log só `Lost connection with reason : Lost connection
 /// to the game server, please reconnect`). Lê o motivo e devolve o código
-/// equivalente; motivo desconhecido não vira queda.
+/// equivalente. Motivo que o app não conhece é queda do mesmo jeito, com o 256
+/// (o "unknown error" do próprio Roblox): até 28/11/2026 não virava queda, e a
+/// conta ficava "em jogo" presa no aviso. O bloxkeep anota que o 0.744 muitas
+/// vezes só escreve as palavras.
 fn disconnect_reason_text(line: &str) -> Option<u32> {
     let lower = line.to_ascii_lowercase();
     let reason = ["client has been disconnected with reason", "lost connection with reason"]
@@ -292,8 +335,12 @@ fn disconnect_reason_text(line: &str) -> Option<u32> {
         Some(273)
     } else if reason.contains("shut down") || reason.contains("shutdown") {
         Some(274)
+    } else if reason.contains("being idle") {
+        Some(278)
+    } else if reason.contains("kicked") {
+        Some(267)
     } else {
-        None
+        Some(256)
     }
 }
 
@@ -451,6 +498,12 @@ pub enum DropDetection {
     ProcessEnded,
     /// O próprio app fechou o cliente por estar doente (travado, memória, sem conexão).
     ClosedByApp,
+    /// O log não deu motivo: a conexão com o servidor fechou e não voltou, ou
+    /// a entrada nunca conectou (`ClientLogSession::settle_link`).
+    ConnectionClosed,
+    /// O log dizia "em jogo" e o Roblox respondeu três vezes seguidas que a
+    /// conta não está num jogo (reconnect.rs, `PresenceWatch`).
+    Presence,
 }
 
 #[derive(serde::Deserialize, serde::Serialize, Copy, Clone, PartialEq, Eq, Debug)]
@@ -504,6 +557,20 @@ pub struct ClientLogSession {
     pending: Option<ClientDrop>,
     drop: Option<ClientDrop>,
     last_teleport_ms: Option<i64>,
+    /// Há uma conexão aceita com um servidor (`ConnectedToServer`), e nenhum
+    /// fechamento depois dela.
+    link_up: bool,
+    /// Este log já mostrou uma conexão aceita alguma vez.
+    connected_once: bool,
+    /// A conexão fechou sem a pessoa sair e nenhuma outra abriu: desde quando.
+    link_down_since: Option<i64>,
+    /// `Joining game` visto e a conexão com esse servidor ainda não aceita.
+    arriving_since: Option<i64>,
+    /// Linha de falha lida enquanto a conexão não abre.
+    arrival_failure: Option<JoinFailure>,
+    /// Como a queda de agora foi percebida, quando não foi por uma linha de
+    /// motivo (`None`: pelo log).
+    drop_source: Option<DropDetection>,
     left: bool,
     /// Já entrou num jogo alguma vez (cliente parado no mutex nunca entra).
     joined: bool,
@@ -567,6 +634,12 @@ impl ClientLogSession {
                 // Entrou: a verificação (se havia) passou.
                 self.challenge = false;
                 self.join_failure = None;
+                // A conexão com este servidor ainda não abriu (ver `settle_link`).
+                self.arriving_since = Some(now_ms);
+                self.arrival_failure = None;
+                if self.link_down_since.is_some() {
+                    self.link_down_since = Some(now_ms);
+                }
                 match (place_id, self.destination.as_mut()) {
                     (Some(place_id), _) => {
                         self.destination = Some(JoinedDestination {
@@ -601,7 +674,24 @@ impl ClientLogSession {
                 self.browser_tracker_id = Some(browser_tracker_id.clone())
             }
             ClientLogEvent::JoinFailed { code } => {
-                // Dentro de um jogo é a queda ou um teleporte recusado: nada.
+                // Entrando num servidor (ou saindo de um, num teleporte) sem
+                // conexão aceita: a falha é desta entrada.
+                if self.joined && !self.left && (self.arriving_since.is_some() || self.link_down_since.is_some()) {
+                    match self.arrival_failure.as_mut() {
+                        Some(failure) => {
+                            if failure.code.is_none() {
+                                failure.code = *code;
+                            }
+                        }
+                        None => {
+                            self.arrival_failure = Some(JoinFailure {
+                                code: *code,
+                                since_ms: now_ms,
+                            })
+                        }
+                    }
+                }
+                // Com a conexão de pé é a queda ou um teleporte recusado: nada.
                 if !self.joined && !self.left {
                     match self.join_failure.as_mut() {
                         // A primeira linha marca a hora; o código pode vir depois.
@@ -620,7 +710,32 @@ impl ClientLogSession {
                 }
             }
             ClientLogEvent::TeleportStarted => self.last_teleport_ms = Some(now_ms),
-            ClientLogEvent::LeftVoluntarily => self.left = true,
+            ClientLogEvent::ConnectedToServer => {
+                // Chegou: o que o servidor antigo escreveu no caminho não vale.
+                if self.arriving_since.is_some() || self.link_down_since.is_some() {
+                    self.pending = None;
+                    self.drop = None;
+                }
+                self.link_up = true;
+                self.connected_once = true;
+                self.link_down_since = None;
+                self.arriving_since = None;
+                self.arrival_failure = None;
+            }
+            ClientLogEvent::ConnectionClosed => {
+                if self.link_up {
+                    self.link_up = false;
+                    if !self.left {
+                        self.link_down_since = Some(now_ms);
+                    }
+                }
+            }
+            ClientLogEvent::LeftVoluntarily => {
+                self.left = true;
+                self.link_down_since = None;
+                self.arriving_since = None;
+                self.arrival_failure = None;
+            }
             ClientLogEvent::Disconnected { code, reason } => self.note_drop(ClientDrop {
                 kind: DropKind::Disconnected,
                 reason: Some(*reason),
@@ -669,23 +784,94 @@ impl ClientLogSession {
     /// Confirma a queda pendente: na hora, ou depois da carência se houve
     /// teleporte perto dela.
     pub fn settle(&mut self, now_ms: i64) {
-        let Some(pending) = &self.pending else {
+        if let Some(pending) = &self.pending {
+            // O teleporte, ou a entrada num servidor cuja conexão ainda não
+            // abriu depois de outra (a linha pode ser do servidor antigo).
+            let arriving = self.arriving_since.filter(|_| self.connected_once);
+            let teleport = [self.last_teleport_ms, arriving]
+                .into_iter()
+                .flatten()
+                .filter(|t| (pending.since_ms - t).abs() <= TELEPORT_GRACE_MS)
+                .max();
+            let ready = match teleport {
+                Some(t) => now_ms - t.max(pending.since_ms) >= TELEPORT_GRACE_MS,
+                None => true,
+            };
+            if ready {
+                self.drop = self.pending.take();
+                self.drop_source = None;
+            }
+        }
+        self.settle_link(now_ms);
+    }
+
+    /// A queda que nenhuma linha de motivo contou: a conexão fechou e não
+    /// voltou, a entrada falhou sem conectar, ou o `Joining game` nunca teve a
+    /// conexão aceita (`LINK_DOWN_GRACE_MS`, `ARRIVAL_FAILURE_GRACE_MS`,
+    /// `ARRIVAL_TIMEOUT_MS`).
+    fn settle_link(&mut self, now_ms: i64) {
+        if self.left || self.pending.is_some() || self.drop.is_some() {
+            return;
+        }
+        let failed = self
+            .arrival_failure
+            .filter(|f| now_ms - f.since_ms >= ARRIVAL_FAILURE_GRACE_MS)
+            .map(|f| (f.code, f.since_ms));
+        let closed = self
+            .link_down_since
+            .filter(|since| now_ms - since >= LINK_DOWN_GRACE_MS)
+            .map(|since| (None, since));
+        let never_arrived = self
+            .arriving_since
+            .filter(|since| self.connected_once && now_ms - since >= ARRIVAL_TIMEOUT_MS)
+            .map(|since| (None, since));
+        let Some((code, since_ms)) = failed.or(closed).or(never_arrived) else {
             return;
         };
-        let teleport = self
-            .last_teleport_ms
-            .filter(|t| (pending.since_ms - t).abs() <= TELEPORT_GRACE_MS);
-        let ready = match teleport {
-            Some(t) => now_ms - t.max(pending.since_ms) >= TELEPORT_GRACE_MS,
-            None => true,
-        };
-        if ready {
-            self.drop = self.pending.take();
-        }
+        self.drop = Some(ClientDrop {
+            kind: DropKind::Disconnected,
+            reason: Some(code.map_or(DropReason::Other, drop_reason_for_code)),
+            code,
+            message: None,
+            since_ms,
+        });
+        self.drop_source = Some(DropDetection::ConnectionClosed);
+        self.link_down_since = None;
+        self.arriving_since = None;
+        self.arrival_failure = None;
+        // Sem linha de queda, o trecho do Report a problem é o fim do log.
+        self.excerpt = self.tail.iter().cloned().collect();
+        self.excerpt_after = EXCERPT_AFTER;
     }
 
     pub fn current_drop(&self) -> Option<&ClientDrop> {
         self.drop.as_ref()
+    }
+
+    /// Como a queda de agora foi percebida.
+    pub fn drop_detection(&self) -> Option<DropDetection> {
+        self.drop.as_ref().map(|_| self.drop_source.unwrap_or(DropDetection::Log))
+    }
+
+    /// O Roblox respondeu que a conta não está num jogo e o log não mostra
+    /// queda nenhuma (reconnect.rs, `PresenceWatch`): vira queda, sem código.
+    /// Só vale para quem o log dá como em jogo; um `Joining game` ou uma
+    /// conexão aceita depois apaga, como em qualquer queda.
+    pub fn note_out_of_game(&mut self, now_ms: i64) -> bool {
+        if !self.in_game() {
+            return false;
+        }
+        self.drop = Some(ClientDrop {
+            kind: DropKind::Disconnected,
+            reason: Some(DropReason::Other),
+            code: None,
+            message: None,
+            since_ms: now_ms,
+        });
+        self.drop_source = Some(DropDetection::Presence);
+        self.excerpt = self.tail.iter().cloned().collect();
+        self.excerpt_after = EXCERPT_AFTER;
+        true
     }
 
     /// Está num jogo agora: entrou, e depois disso não caiu nem saiu. É o
@@ -1108,7 +1294,7 @@ impl ClientHealthEntry {
         if self.crashed.is_some() {
             self.crash_source
         } else {
-            self.session.current_drop().map(|_| DropDetection::Log)
+            self.session.drop_detection()
         }
     }
 
@@ -1478,6 +1664,9 @@ impl ClientHealthMonitor {
             };
             if alive.contains(&entry.pid) {
                 read_new_log_lines(os, entry, now_ms);
+                if take_out_of_game_report(client.user_id, entry.pid) && !entry.adopted {
+                    entry.session.note_out_of_game(now_ms);
+                }
                 if entry.crashed.is_none() {
                     // Qualquer caixa de erro do cliente é queda (ideia 37); a
                     // "Roblox Crash" continua com o nome dela.
@@ -1698,6 +1887,29 @@ impl ClientHealthMonitor {
             })
             .collect()
     }
+}
+
+/// Clientes que a presença do Roblox deu como fora de jogo (reconnect.rs): a
+/// próxima passada do monitor transforma em queda, pelo caminho de sempre.
+static OUT_OF_GAME_REPORTS: LazyLock<Mutex<HashSet<(i64, u32)>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// A presença do Roblox diz que a conta deste cliente não está num jogo.
+#[allow(dead_code)]
+pub(crate) fn report_out_of_game(user_id: i64, pid: u32) {
+    if let Ok(mut reports) = OUT_OF_GAME_REPORTS.lock() {
+        reports.insert((user_id, pid));
+    }
+}
+
+fn take_out_of_game_report(user_id: i64, pid: u32) -> bool {
+    OUT_OF_GAME_REPORTS
+        .lock()
+        .map(|mut reports| {
+            // Aviso de um cliente que já não é o da conta não vale para o novo.
+            reports.retain(|(uid, other)| *uid != user_id || *other == pid);
+            reports.remove(&(user_id, pid))
+        })
+        .unwrap_or(false)
 }
 
 /// Último retrato do monitor, para o `get_running_instances` e o Watcher.
@@ -2504,10 +2716,14 @@ mod client_log_classifier_tests {
             )),
             Some(ClientLogEvent::ServerShutdown { code: 274 })
         );
-        // Motivo que não sabemos ler: não inventa queda.
+        // Motivo que não sabemos ler: é queda do mesmo jeito, com o código
+        // genérico do Roblox (até 28/11/2026 não era, e a conta ficava "em jogo").
         assert_eq!(
             classify_log_line(&line("[FLog::Network] Client has been disconnected with reason: something new")),
-            None
+            Some(ClientLogEvent::Disconnected {
+                code: 256,
+                reason: DropReason::Other
+            })
         );
     }
 
@@ -2617,6 +2833,8 @@ mod client_log_classifier_tests {
                     let key = match &event {
                         ClientLogEvent::JoinedGame { .. } => "joined".to_string(),
                         ClientLogEvent::TeleportStarted => "teleport".to_string(),
+                        ClientLogEvent::ConnectedToServer => "connected".to_string(),
+                        ClientLogEvent::ConnectionClosed => "connection closed".to_string(),
                         ClientLogEvent::LeftVoluntarily => "left".to_string(),
                         ClientLogEvent::Disconnected { code, .. } => format!("disconnected {code}"),
                         ClientLogEvent::Kicked { code, .. } => format!("kicked {code:?}"),
@@ -3508,6 +3726,36 @@ mod client_health_monitor_tests {
         }
     }
 
+    /// A presença do Roblox (reconnect.rs) avisa por `report_out_of_game`: a
+    /// passada seguinte vira queda pelo caminho de sempre. Só o cliente certo,
+    /// nunca o do site.
+    #[test]
+    fn a_client_roblox_says_is_out_of_the_game_drops_on_the_next_pass() {
+        let os = FakeOs::with_client(77_100, JOIN);
+        let mut monitor = ClientHealthMonitor::new();
+        assert!(monitor.tick(&os, &[ours(77_001, 77_100)], T0).is_empty());
+        // Aviso de um cliente antigo da conta não vale para o de agora.
+        report_out_of_game(77_001, 77_099);
+        assert!(monitor.tick(&os, &[ours(77_001, 77_100)], T0 + 2_000).is_empty());
+
+        report_out_of_game(77_001, 77_100);
+        let notices = monitor.tick(&os, &[ours(77_001, 77_100)], T0 + 4_000);
+        assert!(
+            matches!(&notices[..], [HealthNotice::Dropped { user_id: 77_001, drop, adopted: false }] if drop.code.is_none() && drop.kind == DropKind::Disconnected)
+        );
+        assert_eq!(monitor.session_snapshots()[&77_001].drop_detected, Some(DropDetection::Presence));
+        assert!(!monitor.views()[&77_001].in_game);
+        assert!(monitor.tick(&os, &[ours(77_001, 77_100)], T0 + 6_000).is_empty(), "reported once");
+
+        // Cliente aberto pelo site: o app não decide nada por ele.
+        let os = FakeOs::with_client(77_200, JOIN);
+        let mut monitor = ClientHealthMonitor::new();
+        let site = TrackedClient { adopted: true, ..ours(77_002, 77_200) };
+        monitor.tick(&os, &[site.clone()], T0);
+        report_out_of_game(77_002, 77_200);
+        assert!(monitor.tick(&os, &[site], T0 + 2_000).is_empty());
+    }
+
     #[test]
     fn a_drop_in_the_log_becomes_one_notice_and_shows_in_the_view() {
         let os = FakeOs::with_client(100, JOIN);
@@ -4383,5 +4631,349 @@ mod client_drop_report_tests {
         );
         assert_eq!(memory_at_drop(&[None, None]), None);
         assert_eq!(memory_at_drop(&[Some(((0, 0), (0, 0)))]), None, "no reading");
+    }
+}
+
+/// Conexão com o servidor acompanhada pelo log (dono, 28/11/2026: contas presas
+/// no aviso "Error Code: 256" depois de um teleporte e a Sessão mostrando
+/// "em jogo"). As linhas são as do cliente 0.748 desta máquina (lidas em
+/// 28/11/2026), com IP e Job ID trocados por falsos.
+#[cfg(test)]
+mod client_link_state_tests {
+    use super::*;
+
+    const T0: i64 = 1_791_000_000_000;
+    const JOIN_A: &str = "[FLog::Output] ! Joining game 'aaaaaaaa-1111-2222-3333-444444444444' place 111 at 10.0.0.1";
+    const JOIN_B: &str = "[FLog::Output] ! Joining game 'bbbbbbbb-1111-2222-3333-444444444444' place 222 at 10.0.0.2";
+    const ACCEPTED: &str = "[DFLog::NetworkClient] Connection accepted from 10.0.0.2|52655";
+    const SERVER_ID: &str = "[FLog::Network] serverId: 10.0.0.2|52655";
+    const REPLICATOR: &str = "[FLog::Network] Replicator created: 00000197548496B0";
+    const DO_TELEPORT: &str = "[FLog::UgcExperienceController] UgcExperienceController: doTeleport: url ";
+    const FINISH_TELEPORT: &str =
+        "[FLog::UgcExperienceController] UgcExperienceController: finishTeleportWithJoinScriptPayload: begin";
+    const CLIENT_DISCONNECT: &str = "[DFLog::NetworkClient] Client:Disconnect";
+    const CLOSED: &str = "[FLog::Network] Time to disconnect replication data: 0.133800";
+    const DESTROYING: &str = "[DFLog::MegaReplicatorLogDisconnectCleanUpLog] Destroying MegaReplicator.";
+    const REPLICATOR_GONE: &str = "[FLog::Network] Replicator destroyed: 00000197686C5D70";
+    const TELEPORTED: &str = "[FLog::SessionTransitionFSM] Teleported.";
+    const LEAVE: &str = "[FLog::SingleSurfaceApp] leaveUGCGameInternal";
+
+    fn text(bodies: &[&str]) -> String {
+        bodies
+            .iter()
+            .map(|b| format!("2026-11-28T23:33:45.697Z,1878.697021,93c8,6 {b}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Entrou no jogo A e a conexão foi aceita.
+    fn in_game() -> ClientLogSession {
+        let mut s = ClientLogSession::default();
+        s.absorb(&text(&[JOIN_A, ACCEPTED, SERVER_ID, REPLICATOR]), T0);
+        s.settle(T0);
+        assert!(s.in_game());
+        s
+    }
+
+    fn never_a_drop(s: &mut ClientLogSession, from: i64) {
+        for after in [0, 1_000, ARRIVAL_FAILURE_GRACE_MS, LINK_DOWN_GRACE_MS, ARRIVAL_TIMEOUT_MS, 3_600_000] {
+            s.settle(from + after);
+            assert_eq!(s.current_drop(), None, "{after} ms later");
+        }
+        assert!(s.in_game());
+    }
+
+    #[test]
+    fn the_new_lines_are_read() {
+        let one = |body: &str| classify_log_line(&text(&[body]));
+        assert_eq!(one(ACCEPTED), Some(ClientLogEvent::ConnectedToServer));
+        assert_eq!(one(SERVER_ID), Some(ClientLogEvent::ConnectedToServer));
+        assert_eq!(one(REPLICATOR), Some(ClientLogEvent::ConnectedToServer));
+        assert_eq!(one(CLOSED), Some(ClientLogEvent::ConnectionClosed));
+        // A limpeza da conexão antiga chega fora de ordem: não é marcador.
+        for noise in [CLIENT_DISCONNECT, DESTROYING, REPLICATOR_GONE] {
+            assert_eq!(one(noise), None, "{noise}");
+        }
+        let unknown = |code| {
+            Some(ClientLogEvent::Disconnected {
+                code,
+                reason: DropReason::Other,
+            })
+        };
+        // Formatos vistos em logs de 2026 e nos concorrentes (bloxkeep).
+        assert_eq!(one("[FLog::Network] Disconnect reason received: 256"), unknown(256));
+        assert_eq!(one("[FLog::Network] setting replicator disconnect reason to 256"), unknown(256));
+        assert_eq!(one("[FLog::Error] Disconnected (Error Code: 301)"), unknown(301));
+        // Motivo só em palavras que o app não conhece: é queda do mesmo jeito.
+        assert_eq!(
+            one("[FLog::Network] Client has been disconnected with reason: Something new, please reconnect"),
+            unknown(256)
+        );
+        assert_eq!(
+            one("[FLog::Network] Client has been disconnected with reason: You were disconnected for being idle 20 minutes"),
+            Some(ClientLogEvent::Disconnected {
+                code: 278,
+                reason: DropReason::Idle
+            })
+        );
+        assert_eq!(
+            one("[FLog::Error] Error: raiseTeleportInitFailedEvent: Teleport failed because A Http error has occurred"),
+            Some(ClientLogEvent::JoinFailed { code: Some(769) })
+        );
+    }
+
+    /// As duas ordens vistas no log de verdade: a limpeza da conexão antiga
+    /// antes e depois do `Joining game` do servidor novo.
+    #[test]
+    fn a_real_teleport_is_never_a_drop() {
+        let orders: [&[&str]; 2] = [
+            &[
+                DO_TELEPORT,
+                FINISH_TELEPORT,
+                CLIENT_DISCONNECT,
+                CLOSED,
+                CLIENT_DISCONNECT,
+                DESTROYING,
+                TELEPORTED,
+                JOIN_B,
+                ACCEPTED,
+                SERVER_ID,
+                REPLICATOR,
+            ],
+            &[
+                DO_TELEPORT,
+                FINISH_TELEPORT,
+                CLIENT_DISCONNECT,
+                CLOSED,
+                TELEPORTED,
+                JOIN_B,
+                CLIENT_DISCONNECT,
+                DESTROYING,
+                REPLICATOR_GONE,
+                ACCEPTED,
+                SERVER_ID,
+                REPLICATOR,
+            ],
+        ];
+        for order in orders {
+            let mut s = in_game();
+            s.absorb(&text(order), T0 + 60_000);
+            never_a_drop(&mut s, T0 + 60_000);
+            assert_eq!(s.destination().map(|d| d.place_id), Some(222));
+        }
+        // Em duas leituras: a conexão antiga fecha numa e a nova abre na seguinte.
+        let mut s = in_game();
+        s.absorb(&text(&[DO_TELEPORT, FINISH_TELEPORT, CLOSED, TELEPORTED, JOIN_B]), T0 + 60_000);
+        s.settle(T0 + 62_000);
+        assert_eq!(s.current_drop(), None);
+        s.absorb(&text(&[ACCEPTED, SERVER_ID, REPLICATOR]), T0 + 64_000);
+        never_a_drop(&mut s, T0 + 64_000);
+    }
+
+    /// O relato: o teleporte sai do servidor antigo e nunca conecta no novo.
+    #[test]
+    fn a_teleport_that_never_connects_is_a_drop_after_the_grace() {
+        let mut s = in_game();
+        let at = T0 + 60_000;
+        s.absorb(&text(&[DO_TELEPORT, FINISH_TELEPORT, CLIENT_DISCONNECT, CLOSED, TELEPORTED, JOIN_B]), at);
+        s.settle(at + LINK_DOWN_GRACE_MS - 1);
+        assert_eq!(s.current_drop(), None, "still inside the grace");
+        s.settle(at + LINK_DOWN_GRACE_MS);
+        let drop = s.current_drop().expect("the teleport never arrived");
+        assert_eq!((drop.kind, drop.code, drop.reason), (DropKind::Disconnected, None, Some(DropReason::Other)));
+        assert!(!s.in_game());
+        assert!(!s.ended_without_leaving());
+    }
+
+    /// O código do servidor antigo chega antes do `Joining game` do novo, que
+    /// apagava a queda: a conta ficava "em jogo" presa no aviso.
+    #[test]
+    fn a_disconnect_code_before_the_new_join_does_not_hide_a_failed_teleport() {
+        let mut s = in_game();
+        let at = T0 + 60_000;
+        s.absorb(
+            &text(&[
+                "[FLog::Network] Disconnection Notification. Reason: 256",
+                DO_TELEPORT,
+                FINISH_TELEPORT,
+                CLOSED,
+                TELEPORTED,
+                JOIN_B,
+            ]),
+            at,
+        );
+        s.settle(at + LINK_DOWN_GRACE_MS);
+        assert!(s.current_drop().is_some());
+    }
+
+    /// Linha de falha depois do teleporte: não espera a carência inteira.
+    #[test]
+    fn a_teleport_with_a_failure_line_is_a_drop_sooner() {
+        let mut s = in_game();
+        let at = T0 + 60_000;
+        s.absorb(
+            &text(&[
+                DO_TELEPORT,
+                FINISH_TELEPORT,
+                CLOSED,
+                TELEPORTED,
+                JOIN_B,
+                "[DFLog::NetworkClient] Failed to connect to server",
+            ]),
+            at,
+        );
+        s.settle(at + ARRIVAL_FAILURE_GRACE_MS - 1);
+        assert_eq!(s.current_drop(), None);
+        s.settle(at + ARRIVAL_FAILURE_GRACE_MS);
+        assert_eq!(s.current_drop().and_then(|d| d.code), Some(279));
+    }
+
+    #[test]
+    fn a_connection_that_closes_without_a_reason_line_is_a_drop_unless_the_person_left() {
+        let mut s = in_game();
+        let at = T0 + 60_000;
+        s.absorb(&text(&[CLIENT_DISCONNECT, CLOSED]), at);
+        s.settle(at + LINK_DOWN_GRACE_MS - 1);
+        assert_eq!(s.current_drop(), None);
+        s.settle(at + LINK_DOWN_GRACE_MS);
+        assert!(s.current_drop().is_some(), "closed and nothing came back");
+
+        // Saída pedida: as linhas de saída vêm antes do fechamento.
+        let mut s = in_game();
+        s.absorb(&text(&[LEAVE, CLIENT_DISCONNECT, CLOSED]), at);
+        s.settle(at + 3_600_000);
+        assert_eq!(s.current_drop(), None);
+        // ...ou depois, numa leitura seguinte.
+        let mut s = in_game();
+        s.absorb(&text(&[CLOSED]), at);
+        s.absorb(&text(&[LEAVE]), at + 2_000);
+        s.settle(at + 3_600_000);
+        assert_eq!(s.current_drop(), None);
+    }
+
+    /// A primeira entrada que escreve `Joining game` e não conecta mostrava
+    /// "em jogo": a linha de falha era descartada como teleporte recusado.
+    #[test]
+    fn a_first_join_that_fails_to_connect_is_a_drop() {
+        let mut s = ClientLogSession::default();
+        s.absorb(&text(&[JOIN_A, "[DFLog::NetworkClient] Failed to connect to server"]), T0);
+        s.settle(T0 + ARRIVAL_FAILURE_GRACE_MS);
+        assert_eq!(s.current_drop().and_then(|d| d.code), Some(279));
+
+        // Falhou e conectou em seguida: entrou.
+        let mut s = ClientLogSession::default();
+        s.absorb(&text(&[JOIN_A, "[FLog::Network] Connection attempt failed"]), T0);
+        s.absorb(&text(&[ACCEPTED, SERVER_ID, REPLICATOR]), T0 + 3_000);
+        never_a_drop(&mut s, T0 + 3_000);
+    }
+
+    /// Teleporte recusado (773) deixa o cliente onde está: sem `Joining game`
+    /// e com a conexão de pé, a linha de falha continua não sendo queda.
+    #[test]
+    fn a_refused_teleport_with_the_connection_up_is_not_a_drop() {
+        let mut s = in_game();
+        s.absorb(
+            &text(&[
+                "[FLog::Error] Error: raiseTeleportInitFailedEvent: Teleport failed because Access code for reserved server is not valid. (Unauthorized)",
+                "[FLog::Output] Connection error 773",
+            ]),
+            T0 + 60_000,
+        );
+        never_a_drop(&mut s, T0 + 60_000);
+    }
+
+    /// A linha de queda do servidor antigo depois do `Joining game` do novo
+    /// virava queda na hora, com a conta entrando no jogo.
+    #[test]
+    fn a_stale_disconnect_of_the_old_server_is_cleared_when_the_new_one_accepts() {
+        let mut s = in_game();
+        let at = T0 + 60_000;
+        s.absorb(
+            &text(&[
+                DO_TELEPORT,
+                FINISH_TELEPORT,
+                CLOSED,
+                TELEPORTED,
+                JOIN_B,
+                "[FLog::Network] Disconnection Notification. Reason: 266",
+            ]),
+            at,
+        );
+        s.absorb(&text(&[ACCEPTED, SERVER_ID, REPLICATOR]), at + 2_000);
+        never_a_drop(&mut s, at + 2_000);
+    }
+
+    /// Caiu, e muito depois a pessoa clica em Reconnect: a conexão fechada de
+    /// antes não vira queda de novo enquanto a nova abre.
+    #[test]
+    fn rejoining_from_the_dialog_much_later_is_not_a_new_drop() {
+        let mut s = in_game();
+        let at = T0 + 60_000;
+        s.absorb(&text(&["[FLog::Network] Disconnection Notification. Reason: 277", CLOSED]), at);
+        s.settle(at);
+        assert_eq!(s.current_drop().and_then(|d| d.code), Some(277));
+        let later = at + 20 * 60_000;
+        s.absorb(&text(&[JOIN_A]), later);
+        s.settle(later);
+        assert_eq!(s.current_drop(), None, "joining again: the old closed connection is not a drop");
+        s.absorb(&text(&[ACCEPTED, SERVER_ID, REPLICATOR]), later + 1_500);
+        never_a_drop(&mut s, later + 1_500);
+    }
+
+    /// A presença do Roblox (reconnect.rs) só derruba quem o log dá como em
+    /// jogo, e a queda diz de onde veio.
+    #[test]
+    fn roblox_saying_the_account_is_out_of_the_game_is_a_drop_only_for_a_client_in_game() {
+        let mut s = in_game();
+        assert!(s.note_out_of_game(T0 + 600_000));
+        let drop = s.current_drop().expect("out of the game");
+        assert_eq!((drop.kind, drop.code, drop.since_ms), (DropKind::Disconnected, None, T0 + 600_000));
+        assert_eq!(s.drop_detection(), Some(DropDetection::Presence));
+        assert!(!s.in_game());
+        // Entrou de novo: a queda some, como qualquer outra.
+        s.absorb(&text(&[JOIN_A, ACCEPTED]), T0 + 700_000);
+        s.settle(T0 + 700_000);
+        assert!(s.in_game());
+        assert_eq!(s.drop_detection(), None);
+
+        // Quem saiu, ou já caiu pelo log, não muda.
+        let mut left = in_game();
+        left.absorb(&text(&[LEAVE]), T0 + 1_000);
+        assert!(!left.note_out_of_game(T0 + 2_000));
+        assert_eq!(left.current_drop(), None);
+        let mut dropped = in_game();
+        dropped.absorb(&text(&["[FLog::Network] Disconnection Notification. Reason: 277"]), T0 + 1_000);
+        dropped.settle(T0 + 1_000);
+        assert!(!dropped.note_out_of_game(T0 + 2_000));
+        assert_eq!(dropped.drop_detection(), Some(DropDetection::Log));
+    }
+
+    #[test]
+    fn a_drop_with_no_reason_line_says_it_came_from_the_closed_connection() {
+        let mut s = in_game();
+        s.absorb(&text(&[CLOSED]), T0 + 60_000);
+        s.settle(T0 + 60_000 + LINK_DOWN_GRACE_MS);
+        assert_eq!(s.drop_detection(), Some(DropDetection::ConnectionClosed));
+        assert_eq!(s.drop_excerpt(false).map(|lines| lines.len()), Some(5), "the end of the log is the excerpt");
+    }
+
+    /// Sem a linha de fechamento (formato mudou): `Joining game` sem conexão
+    /// aceita por 90 s é queda, mas só num cliente cujo log já mostrou uma
+    /// conexão aceita (prova de que o marcador existe nesta versão do Roblox).
+    #[test]
+    fn a_join_with_no_accepted_connection_times_out_only_when_the_marker_is_known() {
+        let mut s = in_game();
+        let at = T0 + 60_000;
+        s.absorb(&text(&[DO_TELEPORT, TELEPORTED, JOIN_B]), at);
+        s.settle(at + ARRIVAL_TIMEOUT_MS - 1);
+        assert_eq!(s.current_drop(), None);
+        s.settle(at + ARRIVAL_TIMEOUT_MS);
+        assert!(s.current_drop().is_some());
+
+        let mut s = ClientLogSession::default();
+        s.absorb(&text(&[JOIN_A]), T0);
+        s.settle(T0 + 3_600_000);
+        assert_eq!(s.current_drop(), None, "no accepted connection ever seen in this log: no guess");
+        assert!(s.in_game());
     }
 }

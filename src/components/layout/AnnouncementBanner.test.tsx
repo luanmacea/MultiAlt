@@ -9,6 +9,7 @@ import {
   ANNOUNCEMENTS_DISMISSED_KEY,
   ANNOUNCEMENTS_FIRST_DELAY_MS,
   ANNOUNCEMENTS_REFRESH_MS,
+  KEY_NOTICES_POLL_MS,
   announceAnnouncementsSetting,
   type Announcement,
 } from "../../announcements";
@@ -19,6 +20,7 @@ const NOW = new Date(2026, 10, 27, 12, 0).getTime();
 const calls = (cmd: string) => invokeMock.mock.calls.filter((c) => c[0] === cmd);
 
 let items: Announcement[] = [];
+let keyItems: Announcement[] = [];
 let setting: string | null = null;
 
 function notice(id: string, extra: Partial<Announcement> = {}): Announcement {
@@ -39,11 +41,13 @@ beforeEach(async () => {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
   vi.setSystemTime(NOW);
   items = [];
+  keyItems = [];
   setting = null;
   await i18n.changeLanguage("en");
   setInvokeHandler((cmd) => {
     if (cmd === "get_setting") return setting;
     if (cmd === "get_announcements") return items;
+    if (cmd === "get_key_notices") return keyItems;
     return undefined;
   });
 });
@@ -165,6 +169,29 @@ describe("AnnouncementBanner", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(ANNOUNCEMENTS_FIRST_DELAY_MS + 10);
     });
+    expect(screen.queryByTestId("announcement-banner")).toBeNull();
+  });
+
+  it("a notice sent only to this PC's key shows before the public ones, and a new one shows up within 10 minutes", async () => {
+    items = [notice("ann_public")];
+    keyItems = [notice("ann_mine")];
+    await openAfterFirstDelay();
+    expect(screen.getByTestId("announcement-banner")).toHaveTextContent("English ann_mine");
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.getByTestId("announcement-banner")).toHaveTextContent("English ann_public");
+    keyItems = [notice("ann_mine"), notice("ann_new")];
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(KEY_NOTICES_POLL_MS + 10);
+    });
+    expect(screen.getByTestId("announcement-banner")).toHaveTextContent("English ann_new");
+    expect(calls("get_announcements")).toHaveLength(1);
+  });
+
+  it("with announcements turned off, the key notices are not read either", async () => {
+    setting = "false";
+    keyItems = [notice("ann_mine")];
+    await openAfterFirstDelay();
+    expect(calls("get_key_notices")).toHaveLength(0);
     expect(screen.queryByTestId("announcement-banner")).toBeNull();
   });
 });

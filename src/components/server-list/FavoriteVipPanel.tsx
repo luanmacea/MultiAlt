@@ -64,6 +64,11 @@ export interface FavoriteVipPanelProps {
    * coisa é recusado.
    */
   validateLink?: (link: string) => Promise<string | null>;
+  /**
+   * Mostra o "Join Game" do servidor público no topo (o balão dos Favoritos). A página do jogo já tem o Play e
+   * passa `false`.
+   */
+  showJoinGame?: boolean;
 }
 
 type Draft = { mode: "add" } | { mode: "edit"; vipId: string };
@@ -76,7 +81,7 @@ type Draft = { mode: "add" } | { mode: "edit"; vipId: string };
  * Games (Choose Game) usar o mesmo balão — foi a camada de ações do card nova
  * engolindo o clique que escondeu este balão (13/11/2026).
  */
-export function FavoriteVipPanel({ game, persist, addToast, onJoinGame, onJoinVip, validateLink }: FavoriteVipPanelProps) {
+export function FavoriteVipPanel({ game, persist, addToast, onJoinGame, onJoinVip, validateLink, showJoinGame = true }: FavoriteVipPanelProps) {
   const t = useTr();
   const confirm = useConfirm();
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -134,12 +139,15 @@ export function FavoriteVipPanel({ game, persist, addToast, onJoinGame, onJoinVi
     if (draft.mode === "add") {
       const name = draftName.trim() || `${t("VIP")} ${currentVips.length + 1}`;
       const newVip: VipServer = { id: makeVipId(), name, link };
+      // Jogo que ainda não é favorito (a página do jogo): o link salvo o põe nos Favoritos, que é onde os VIPs moram.
       const saved = persist((list) =>
-        list.map((f) =>
-          f.placeId === game.placeId
-            ? { ...f, vipServers: [...(f.vipServers ?? []), newVip], privateServer: undefined }
-            : f
-        )
+        list.some((f) => f.placeId === game.placeId)
+          ? list.map((f) =>
+              f.placeId === game.placeId
+                ? { ...f, vipServers: [...(f.vipServers ?? []), newVip], privateServer: undefined }
+                : f
+            )
+          : [...list, { ...game, addedAt: Date.now(), vipServers: [newVip], privateServer: undefined }]
       );
       if (!saved) return;
       addToast(t("VIP server added"));
@@ -247,10 +255,12 @@ export function FavoriteVipPanel({ game, persist, addToast, onJoinGame, onJoinVi
 
   return (
     <>
-      <Button variant="brand" onClick={onJoinGame} className="w-full justify-center">
-        <Play size={13} fill="currentColor" strokeWidth={0} aria-hidden="true" />
-        {t("Join Game")}
-      </Button>
+      {showJoinGame ? (
+        <Button variant="brand" onClick={onJoinGame} className="w-full justify-center">
+          <Play size={13} fill="currentColor" strokeWidth={0} aria-hidden="true" />
+          {t("Join Game")}
+        </Button>
+      ) : null}
 
       {vips.length > 0 && (
         <section className="gl-vips" aria-label={t("VIP servers")}>

@@ -167,6 +167,14 @@ pub fn pick_from_list(
     Some(chosen.id.clone())
 }
 
+/// A fonte do sorteio de servidor ("Random server" e o Random Job ID): o
+/// gerador do sistema. Não o relógio: no Windows ele anda de 100 em 100 ns, e
+/// `nanos % 100` (uma página cheia de servidores) dava sempre 0 — o mesmo
+/// servidor a cada sorteio.
+pub fn server_draw_entropy() -> u128 {
+    u128::from(crate::data::random_timing::os_entropy())
+}
+
 /// O servidor escolhido, com o que a UI precisa dizer ao usuário.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -222,10 +230,7 @@ pub async fn pick_server(
 
     let wanted = country_code.trim();
     if wanted.is_empty() {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::SystemTime::UNIX_EPOCH)
-            .unwrap_or(std::time::Duration::ZERO)
-            .as_nanos();
+        let nanos = server_draw_entropy();
         let chosen = match preference {
             ServerPreference::Random | ServerPreference::None => {
                 ranked[(nanos as usize) % ranked.len()]
@@ -566,6 +571,15 @@ mod server_preference_tests {
         }
     }
 
+    /// O sorteio de servidor (o "Random server" e o Random Job ID) tem de variar
+    /// nos dígitos baixos: é deles que sai o índice numa página de 100.
+    #[test]
+    fn the_server_draw_varies_in_its_low_digits() {
+        let indexes: std::collections::HashSet<usize> =
+            (0..200).map(|_| (server_draw_entropy() as usize) % 100).collect();
+        assert!(indexes.len() >= 20, "200 sorteios deram só {} índices: {:?}", indexes.len(), indexes);
+    }
+
     /// Reprodução do relato: jogo grande, servidores de 13 lugares, a maioria
     /// com 9–12 jogadores e um punhado com vaga para o lote de 6.
     #[test]
@@ -671,6 +685,27 @@ mod server_pick_http_tests {
             })))
             .mount(mock_server().await)
             .await;
+    }
+
+    /// Relato da 3.0.0: "Random server", parar a fila e começar de novo caía no
+    /// mesmo servidor. O sorteio era `nanos % servidores`, e o relógio do
+    /// Windows anda de 100 em 100 ns: com a página cheia (100 servidores, ou 50,
+    /// 25...) o índice dava sempre 0 — o servidor mais vazio, toda vez.
+    #[tokio::test]
+    async fn random_server_draws_a_new_server_on_every_launch() {
+        mount_csrf("pick-random", "csrf-pick-random").await;
+        let page: Vec<serde_json::Value> =
+            (0..100).map(|i| server_json(&format!("srv-{i}"), 1 + i % 20, 30)).collect();
+        mount_servers(7091, "Asc", page).await;
+
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..12 {
+            let picked = pick_server("pick-random", 7091, ServerPreference::Random, 3, "", TEMPLATE, 10)
+                .await
+                .expect("servidor");
+            seen.insert(picked.job_id);
+        }
+        assert!(seen.len() > 1, "12 sorteios deram sempre {:?}", seen);
     }
 
     #[tokio::test]

@@ -1,0 +1,76 @@
+import { describe, expect, it } from "vitest";
+import {
+  BROKEN_TEXT,
+  FIRST_RUN_TEXT,
+  SEED_SETTINGS,
+  SHELL_SELECTOR,
+  SNAPSHOT_EXPRESSION,
+  bootEnv,
+  bootVerdict,
+  describeCdpEvent,
+  parseArgs,
+  pickMainPage,
+} from "./boot-check.mjs";
+
+describe("boot-check arguments", () => {
+  it("needs the exe and has defaults for the rest", () => {
+    expect(() => parseArgs([])).toThrow(/--exe/);
+    expect(parseArgs(["--exe", "a.exe"])).toEqual({ exe: "a.exe", port: 9333, timeoutMs: 120000, settleMs: 8000 });
+    expect(parseArgs(["--exe", "a.exe", "--port", "9444", "--timeout", "30", "--settle", "2"])).toEqual({
+      exe: "a.exe",
+      port: 9444,
+      timeoutMs: 30000,
+      settleMs: 2000,
+    });
+    expect(() => parseArgs(["--exe", "a.exe", "--port", "x"])).toThrow(/--port/);
+  });
+});
+
+describe("boot-check environment", () => {
+  it("isolates the data folder and opens the WebView2 debugging port, keeping the rest", () => {
+    const env = bootEnv({ PATH: "p", RAM_DATA_DIR: "C:/real" }, { dataDir: "C:/tmp/x", port: 9333 });
+    expect(env.RAM_DATA_DIR).toBe("C:/tmp/x");
+    expect(env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS).toBe("--remote-debugging-port=9333");
+    expect(env.PATH).toBe("p");
+  });
+
+  it("the seeded settings turn off update checks and Multi Roblox", () => {
+    expect(SEED_SETTINGS).toMatch(/^\[General\]/);
+    for (const line of ["CheckForUpdates=false", "EnableMultiRbx=false", "AskEnableMultiRbx=false"]) expect(SEED_SETTINGS).toContain(line);
+  });
+});
+
+describe("boot-check page and verdict", () => {
+  it("picks the main window page, not the extra views or workers", () => {
+    const ws = "ws://127.0.0.1/x";
+    expect(pickMainPage(undefined)).toBeUndefined();
+    expect(pickMainPage([{ type: "service_worker", url: "a", webSocketDebuggerUrl: ws }])).toBeUndefined();
+    const main = { type: "page", url: "http://tauri.localhost/", webSocketDebuggerUrl: ws };
+    const live = { type: "page", url: "http://tauri.localhost/?view=live", webSocketDebuggerUrl: ws };
+    expect(pickMainPage([live, main])).toBe(main);
+    expect(pickMainPage([live])).toBe(live);
+  });
+
+  it("the first-run screen or the app shell pass; the interface error screen fails; anything else waits", () => {
+    expect(bootVerdict({ text: `MultiAlt\n${FIRST_RUN_TEXT}\nChoose a password`, shell: false }).status).toBe("ok");
+    expect(bootVerdict({ text: "Accounts", shell: true }).status).toBe("ok");
+    expect(bootVerdict({ text: `${BROKEN_TEXT}\nTypeError: BC is not a function`, shell: false }).status).toBe("broken");
+    // A tela de erro vence mesmo com a casca montada atrás dela.
+    expect(bootVerdict({ text: `${FIRST_RUN_TEXT}\n${BROKEN_TEXT}`, shell: true }).status).toBe("broken");
+    expect(bootVerdict({ text: "", shell: false }).status).toBe("pending");
+    expect(bootVerdict(undefined).status).toBe("pending");
+  });
+
+  it("the page expression reads the visible text and the shell marker", () => {
+    expect(SNAPSHOT_EXPRESSION).toContain("document.body.innerText");
+    expect(SNAPSHOT_EXPRESSION).toContain(JSON.stringify(SHELL_SELECTOR));
+  });
+
+  it("keeps exceptions and console errors for the failure report", () => {
+    expect(describeCdpEvent({ method: "Runtime.exceptionThrown", params: { exceptionDetails: { exception: { description: "TypeError: x" } } } })).toBe(
+      "exception: TypeError: x",
+    );
+    expect(describeCdpEvent({ method: "Runtime.consoleAPICalled", params: { type: "error", args: [{ value: "boom" }] } })).toBe("console.error: boom");
+    expect(describeCdpEvent({ method: "Runtime.consoleAPICalled", params: { type: "log", args: [] } })).toBeUndefined();
+  });
+});

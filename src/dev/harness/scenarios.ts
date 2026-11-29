@@ -204,6 +204,8 @@ const baseHandler: InvokeHandler = (cmd, args) => {
     case "get_all_settings":
       return settings;
     // Faixa de avisos: lista vazia; `?announcement=1` entrega um aviso (com link).
+    case "get_key_notices":
+      return [];
     case "get_announcements":
       return params.get("announcement")
         ? [
@@ -577,7 +579,7 @@ const baseHandler: InvokeHandler = (cmd, args) => {
     // FastFlags, Easy setup "Find my maximum"): os mesmos do servidor, só com
     // `?license=active`; sem key, nada (a tela mostra o aviso).
     case "license_feature_data":
-      return params.get("license") === "active" ? serverFeatureData : null;
+      return IS_PRO_BUILD && params.get("license") === "active" ? serverFeatureData : null;
     // O degradê de fundo PRO: o backend guarda o JSON como veio.
     case "get_custom_gradient":
       return harnessCustomGradient;
@@ -605,6 +607,11 @@ const baseHandler: InvokeHandler = (cmd, args) => {
       return "C:/Users/you/AppData/Local/Roblox Account Manager/logs/multialt-report-harness.txt";
     case "open_problem_report_folder":
       return null;
+    case "export_roblox_logs":
+      return {
+        path: "C:/Users/you/AppData/Local/Roblox Account Manager/logs/multialt-roblox-logs-harness.zip",
+        files: 3,
+      };
     // O backend tira do resumo os cookies e senhas guardados, pelo valor exato.
     // Aqui não há credencial nenhuma: o texto volta como veio (o `[]` do
     // fallback faria a tela deixar as linhas do Console de fora).
@@ -1882,7 +1889,8 @@ const SCENARIOS: Record<string, () => void> = {
           return delayed(HARNESS_PCS.mid, 300);
         case "get_usage_summary":
           return delayed(
-            empty ? { enabled: !off, samples: 0, windowHours: 0, hours: 0, configs: 0, games: 0, firstAt: null, lastAt: null } : harnessUsageSummary(!off),
+            // Na grátis o resumo de exemplo não existe (módulo PRO): vazio.
+            empty || !IS_PRO_BUILD ? { enabled: !off, samples: 0, windowHours: 0, hours: 0, configs: 0, games: 0, firstAt: null, lastAt: null } : harnessUsageSummary(!off),
             200
           );
         case "get_usage_data":
@@ -4885,8 +4893,9 @@ const SCENARIOS: Record<string, () => void> = {
       }
     });
   },
-  ...createPythonScenarios(baseHandler, accounts),
-  ...createJsWorkspaceScenarios(baseHandler),
+  // Cenários de telas PRO: os módulos deles não vão para a árvore grátis.
+  ...(IS_PRO_BUILD ? createPythonScenarios(baseHandler, accounts) : {}),
+  ...(IS_PRO_BUILD ? createJsWorkspaceScenarios(baseHandler) : {}),
 };
 
 (SCENARIOS[scenarioName] ?? SCENARIOS.default)();

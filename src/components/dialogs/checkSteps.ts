@@ -13,6 +13,7 @@ type T = (text: string) => string;
 export function launchCheckSteps(t: T): TaskStep[] {
   return [
     { id: "robloxInstall", label: t("Looking for Roblox on this PC") },
+    { id: "buildSource", label: t("Checking the Roblox build chosen in Settings") },
     { id: "dataFolder", label: t("Testing MultiAlt's data folder") },
     { id: "versionsFolder", label: t("Testing the Roblox builds folder") },
     { id: "internet", label: t("Reaching Roblox over the internet") },
@@ -20,6 +21,7 @@ export function launchCheckSteps(t: T): TaskStep[] {
     { id: "robloxTray", label: t("Looking for Roblox waiting in the tray") },
     { id: "robloxInstaller", label: t("Checking whether Roblox's installer is running") },
     { id: "protocolHandler", label: t("Checking how the Roblox site opens games") },
+    { id: "robloxCrashes", label: t("Looking for recent Roblox crashes") },
     { id: "multiRoblox", label: t("Checking Multi Roblox") },
     { id: "singletonReservation", label: t("Checking teleport protection") },
   ];

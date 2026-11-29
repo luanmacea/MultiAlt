@@ -48,7 +48,17 @@
    "Window positions",
    "Empty folder",
    "License record",
-   "Windows startup entry"
+   "Windows startup entry",
+   "Start over without your accounts?",
+   "Starting over...",
+   "Start over without my accounts",
+   "The password cannot be recovered. MultiAlt has no master key, on purpose: without the password nobody can open this file, not even us.",
+   "The accounts saved in this file will not open. You start with an empty list and can add your accounts again.",
+   "Nothing is deleted. The locked file is kept in the same folder as {{name}}. If you remember the password later, rename it back to AccountData.json to open it again.",
+   "Settings, themes and history stay as they are.",
+   "Type {{phrase}} to confirm",
+   "Forgot password? Start over",
+   "START OVER"
   ],
   "identicalToEnglish": [
    "Quick Add",
@@ -170,7 +180,17 @@
    "Window positions",
    "Empty folder",
    "License record",
-   "Windows startup entry"
+   "Windows startup entry",
+   "Start over without your accounts?",
+   "Starting over...",
+   "Start over without my accounts",
+   "The password cannot be recovered. MultiAlt has no master key, on purpose: without the password nobody can open this file, not even us.",
+   "The accounts saved in this file will not open. You start with an empty list and can add your accounts again.",
+   "Nothing is deleted. The locked file is kept in the same folder as {{name}}. If you remember the password later, rename it back to AccountData.json to open it again.",
+   "Settings, themes and history stay as they are.",
+   "Type {{phrase}} to confirm",
+   "Forgot password? Start over",
+   "START OVER"
   ],
   "identicalToEnglish": [
    "Fluid Warp",
@@ -264,7 +284,17 @@
    "Window positions",
    "Empty folder",
    "License record",
-   "Windows startup entry"
+   "Windows startup entry",
+   "Start over without your accounts?",
+   "Starting over...",
+   "Start over without my accounts",
+   "The password cannot be recovered. MultiAlt has no master key, on purpose: without the password nobody can open this file, not even us.",
+   "The accounts saved in this file will not open. You start with an empty list and can add your accounts again.",
+   "Nothing is deleted. The locked file is kept in the same folder as {{name}}. If you remember the password later, rename it back to AccountData.json to open it again.",
+   "Settings, themes and history stay as they are.",
+   "Type {{phrase}} to confirm",
+   "Forgot password? Start over",
+   "START OVER"
   ],
   "identicalToEnglish": [
    "Fluid Warp",
@@ -331,7 +361,17 @@
    "Window positions",
    "Empty folder",
    "License record",
-   "Windows startup entry"
+   "Windows startup entry",
+   "Start over without your accounts?",
+   "Starting over...",
+   "Start over without my accounts",
+   "The password cannot be recovered. MultiAlt has no master key, on purpose: without the password nobody can open this file, not even us.",
+   "The accounts saved in this file will not open. You start with an empty list and can add your accounts again.",
+   "Nothing is deleted. The locked file is kept in the same folder as {{name}}. If you remember the password later, rename it back to AccountData.json to open it again.",
+   "Settings, themes and history stay as they are.",
+   "Type {{phrase}} to confirm",
+   "Forgot password? Start over",
+   "START OVER"
   ],
   "identicalToEnglish": [
    "Fluid Warp",
@@ -404,7 +444,17 @@
    "Window positions",
    "Empty folder",
    "License record",
-   "Windows startup entry"
+   "Windows startup entry",
+   "Start over without your accounts?",
+   "Starting over...",
+   "Start over without my accounts",
+   "The password cannot be recovered. MultiAlt has no master key, on purpose: without the password nobody can open this file, not even us.",
+   "The accounts saved in this file will not open. You start with an empty list and can add your accounts again.",
+   "Nothing is deleted. The locked file is kept in the same folder as {{name}}. If you remember the password later, rename it back to AccountData.json to open it again.",
+   "Settings, themes and history stay as they are.",
+   "Type {{phrase}} to confirm",
+   "Forgot password? Start over",
+   "START OVER"
   ],
   "identicalToEnglish": [
    "online",
@@ -514,7 +564,17 @@
    "Window positions",
    "Empty folder",
    "License record",
-   "Windows startup entry"
+   "Windows startup entry",
+   "Start over without your accounts?",
+   "Starting over...",
+   "Start over without my accounts",
+   "The password cannot be recovered. MultiAlt has no master key, on purpose: without the password nobody can open this file, not even us.",
+   "The accounts saved in this file will not open. You start with an empty list and can add your accounts again.",
+   "Nothing is deleted. The locked file is kept in the same folder as {{name}}. If you remember the password later, rename it back to AccountData.json to open it again.",
+   "Settings, themes and history stay as they are.",
+   "Type {{phrase}} to confirm",
+   "Forgot password? Start over",
+   "START OVER"
   ],
   "identicalToEnglish": [
    "Fluid Warp",
@@ -580,7 +640,17 @@
    "Window positions",
    "Empty folder",
    "License record",
-   "Windows startup entry"
+   "Windows startup entry",
+   "Start over without your accounts?",
+   "Starting over...",
+   "Start over without my accounts",
+   "The password cannot be recovered. MultiAlt has no master key, on purpose: without the password nobody can open this file, not even us.",
+   "The accounts saved in this file will not open. You start with an empty list and can add your accounts again.",
+   "Nothing is deleted. The locked file is kept in the same folder as {{name}}. If you remember the password later, rename it back to AccountData.json to open it again.",
+   "Settings, themes and history stay as they are.",
+   "Type {{phrase}} to confirm",
+   "Forgot password? Start over",
+   "START OVER"
   ],
   "identicalToEnglish": [
    "Fluid Warp",
@@ -643,7 +713,17 @@
    "Window positions",
    "Empty folder",
    "License record",
-   "Windows startup entry"
+   "Windows startup entry",
+   "Start over without your accounts?",
+   "Starting over...",
+   "Start over without my accounts",
+   "The password cannot be recovered. MultiAlt has no master key, on purpose: without the password nobody can open this file, not even us.",
+   "The accounts saved in this file will not open. You start with an empty list and can add your accounts again.",
+   "Nothing is deleted. The locked file is kept in the same folder as {{name}}. If you remember the password later, rename it back to AccountData.json to open it again.",
+   "Settings, themes and history stay as they are.",
+   "Type {{phrase}} to confirm",
+   "Forgot password? Start over",
+   "START OVER"
   ],
   "identicalToEnglish": [
    "Fluid Warp",
@@ -711,7 +791,17 @@
    "Window positions",
    "Empty folder",
    "License record",
-   "Windows startup entry"
+   "Windows startup entry",
+   "Start over without your accounts?",
+   "Starting over...",
+   "Start over without my accounts",
+   "The password cannot be recovered. MultiAlt has no master key, on purpose: without the password nobody can open this file, not even us.",
+   "The accounts saved in this file will not open. You start with an empty list and can add your accounts again.",
+   "Nothing is deleted. The locked file is kept in the same folder as {{name}}. If you remember the password later, rename it back to AccountData.json to open it again.",
+   "Settings, themes and history stay as they are.",
+   "Type {{phrase}} to confirm",
+   "Forgot password? Start over",
+   "START OVER"
   ],
   "identicalToEnglish": [
    "Fluid Warp",
@@ -787,7 +877,17 @@
    "Window positions",
    "Empty folder",
    "License record",
-   "Windows startup entry"
+   "Windows startup entry",
+   "Start over without your accounts?",
+   "Starting over...",
+   "Start over without my accounts",
+   "The password cannot be recovered. MultiAlt has no master key, on purpose: without the password nobody can open this file, not even us.",
+   "The accounts saved in this file will not open. You start with an empty list and can add your accounts again.",
+   "Nothing is deleted. The locked file is kept in the same folder as {{name}}. If you remember the password later, rename it back to AccountData.json to open it again.",
+   "Settings, themes and history stay as they are.",
+   "Type {{phrase}} to confirm",
+   "Forgot password? Start over",
+   "START OVER"
   ],
   "identicalToEnglish": [
    "account",
@@ -906,7 +1006,17 @@
    "Window positions",
    "Empty folder",
    "License record",
-   "Windows startup entry"
+   "Windows startup entry",
+   "Start over without your accounts?",
+   "Starting over...",
+   "Start over without my accounts",
+   "The password cannot be recovered. MultiAlt has no master key, on purpose: without the password nobody can open this file, not even us.",
+   "The accounts saved in this file will not open. You start with an empty list and can add your accounts again.",
+   "Nothing is deleted. The locked file is kept in the same folder as {{name}}. If you remember the password later, rename it back to AccountData.json to open it again.",
+   "Settings, themes and history stay as they are.",
+   "Type {{phrase}} to confirm",
+   "Forgot password? Start over",
+   "START OVER"
   ],
   "identicalToEnglish": [
    "online",
@@ -993,7 +1103,17 @@
    "Window positions",
    "Empty folder",
    "License record",
-   "Windows startup entry"
+   "Windows startup entry",
+   "Start over without your accounts?",
+   "Starting over...",
+   "Start over without my accounts",
+   "The password cannot be recovered. MultiAlt has no master key, on purpose: without the password nobody can open this file, not even us.",
+   "The accounts saved in this file will not open. You start with an empty list and can add your accounts again.",
+   "Nothing is deleted. The locked file is kept in the same folder as {{name}}. If you remember the password later, rename it back to AccountData.json to open it again.",
+   "Settings, themes and history stay as they are.",
+   "Type {{phrase}} to confirm",
+   "Forgot password? Start over",
+   "START OVER"
   ],
   "identicalToEnglish": [
    "Fluid Warp",
@@ -1064,7 +1184,17 @@
    "Window positions",
    "Empty folder",
    "License record",
-   "Windows startup entry"
+   "Windows startup entry",
+   "Start over without your accounts?",
+   "Starting over...",
+   "Start over without my accounts",
+   "The password cannot be recovered. MultiAlt has no master key, on purpose: without the password nobody can open this file, not even us.",
+   "The accounts saved in this file will not open. You start with an empty list and can add your accounts again.",
+   "Nothing is deleted. The locked file is kept in the same folder as {{name}}. If you remember the password later, rename it back to AccountData.json to open it again.",
+   "Settings, themes and history stay as they are.",
+   "Type {{phrase}} to confirm",
+   "Forgot password? Start over",
+   "START OVER"
   ],
   "identicalToEnglish": [
    "Fluid Warp",
@@ -1139,7 +1269,17 @@
    "Window positions",
    "Empty folder",
    "License record",
-   "Windows startup entry"
+   "Windows startup entry",
+   "Start over without your accounts?",
+   "Starting over...",
+   "Start over without my accounts",
+   "The password cannot be recovered. MultiAlt has no master key, on purpose: without the password nobody can open this file, not even us.",
+   "The accounts saved in this file will not open. You start with an empty list and can add your accounts again.",
+   "Nothing is deleted. The locked file is kept in the same folder as {{name}}. If you remember the password later, rename it back to AccountData.json to open it again.",
+   "Settings, themes and history stay as they are.",
+   "Type {{phrase}} to confirm",
+   "Forgot password? Start over",
+   "START OVER"
   ],
   "identicalToEnglish": [
    "Fluid Warp",
@@ -1207,7 +1347,17 @@
    "Window positions",
    "Empty folder",
    "License record",
-   "Windows startup entry"
+   "Windows startup entry",
+   "Start over without your accounts?",
+   "Starting over...",
+   "Start over without my accounts",
+   "The password cannot be recovered. MultiAlt has no master key, on purpose: without the password nobody can open this file, not even us.",
+   "The accounts saved in this file will not open. You start with an empty list and can add your accounts again.",
+   "Nothing is deleted. The locked file is kept in the same folder as {{name}}. If you remember the password later, rename it back to AccountData.json to open it again.",
+   "Settings, themes and history stay as they are.",
+   "Type {{phrase}} to confirm",
+   "Forgot password? Start over",
+   "START OVER"
   ],
   "identicalToEnglish": [
    "Fluid Warp",
@@ -1284,7 +1434,17 @@
    "Window positions",
    "Empty folder",
    "License record",
-   "Windows startup entry"
+   "Windows startup entry",
+   "Start over without your accounts?",
+   "Starting over...",
+   "Start over without my accounts",
+   "The password cannot be recovered. MultiAlt has no master key, on purpose: without the password nobody can open this file, not even us.",
+   "The accounts saved in this file will not open. You start with an empty list and can add your accounts again.",
+   "Nothing is deleted. The locked file is kept in the same folder as {{name}}. If you remember the password later, rename it back to AccountData.json to open it again.",
+   "Settings, themes and history stay as they are.",
+   "Type {{phrase}} to confirm",
+   "Forgot password? Start over",
+   "START OVER"
   ],
   "identicalToEnglish": [
    "Settings",
@@ -1702,7 +1862,17 @@
    "Window positions",
    "Empty folder",
    "License record",
-   "Windows startup entry"
+   "Windows startup entry",
+   "Start over without your accounts?",
+   "Starting over...",
+   "Start over without my accounts",
+   "The password cannot be recovered. MultiAlt has no master key, on purpose: without the password nobody can open this file, not even us.",
+   "The accounts saved in this file will not open. You start with an empty list and can add your accounts again.",
+   "Nothing is deleted. The locked file is kept in the same folder as {{name}}. If you remember the password later, rename it back to AccountData.json to open it again.",
+   "Settings, themes and history stay as they are.",
+   "Type {{phrase}} to confirm",
+   "Forgot password? Start over",
+   "START OVER"
   ],
   "identicalToEnglish": [
    "Fluid Warp",

@@ -418,6 +418,41 @@ pub fn label_accounts(text: &str, labels: &HashMap<i64, String>, accounts: &[Kno
     })
 }
 
+/// Caracteres de cada linha de um log do Roblox exportado inteiro.
+pub const LOG_EXPORT_LINE_CHARS: usize = 1_000;
+
+/// Rótulos depois dos quais a linha do log traz o ticket de login ou os dados
+/// da conta (o `doTeleport` escreve o ticket e a URL de entrada; o payload de
+/// entrada traz o nome da conta): tudo depois do rótulo sai.
+const EXPORT_CUT_AFTER: &[&str] = &[
+    "doTeleport: ticket",
+    "doTeleport: url",
+    "doTeleport: joinScriptUrl",
+    "\"UserName\"",
+    "\"DisplayName\"",
+    "username",
+    "displayname",
+    "rbxuid",
+];
+
+/// Uma linha de um log do Roblox exportado inteiro (Report a problem, dono,
+/// 29/11/2026): a mesma limpeza do trecho das quedas, sem o corte curto, com
+/// as contas já como "Account N" e o ticket de login do teleporte fora.
+/// Sobra o que o monitor de quedas lê (entrada, conexão, teleporte, motivo).
+pub fn redact_export_line(raw: &str, labels: &HashMap<i64, String>, accounts: &[KnownAccount]) -> String {
+    let mut text: String = raw.chars().take(LOG_EXPORT_LINE_CHARS).collect();
+    let lower = text.to_ascii_lowercase();
+    let cut = EXPORT_CUT_AFTER
+        .iter()
+        .filter_map(|marker| lower.find(&marker.to_ascii_lowercase()).map(|at| at + marker.len()))
+        .min();
+    if let Some(at) = cut.filter(|at| text.is_char_boundary(*at)) {
+        text.truncate(at);
+        text.push_str(" [removed]");
+    }
+    label_accounts(&text, labels, accounts)
+}
+
 /// `redact_log_line` sem cortar o tamanho (texto do relatório, não do disco).
 fn redact_log_line_unbounded(text: &str, accounts: &[KnownAccount]) -> String {
     let text: String = text.chars().filter(|c| !c.is_control()).collect();

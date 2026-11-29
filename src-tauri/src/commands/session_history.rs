@@ -642,9 +642,8 @@ fn save_history_export(user_id: i64, csv: String) -> Result<String, String> {
     std::fs::write(&path, bytes).map_err(|e| format!("Could not save the file: {e}"))?;
     #[cfg(target_os = "windows")]
     {
-        let _ = std::process::Command::new("explorer")
-            .arg(format!("/select,{}", path.display()))
-            .spawn();
+        // `raw_arg` com aspas (reveal_in_explorer): com `arg` o Explorer abria Documentos quando o caminho tinha espaço.
+        let _ = crate::platform::windows::reveal_in_explorer(&dir, Some(&path));
     }
     Ok(path.display().to_string())
 }

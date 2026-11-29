@@ -628,6 +628,8 @@ const TONE_EXCEPTIONS = new Set<string>([
   // Texto de corpo da importação do TinyTask (aba Recordings): "saved" no
   // inglês não faz dele um aviso de sucesso.
   "Not saved yet: pick exactly one account to test these steps, or save to play them on several.",
+  // Texto de corpo do Report a problem (logs do Roblox): fica na janela, não vai a toast.
+  "Saved {{n}} logs to {{file}}. Attach that file in the MultiAlt Discord.",
   // Texto de corpo da página Live: "Saved" não faz dele um aviso de sucesso.
   "Drag the accounts in the Live window to place them, and drag a corner to make one bigger or smaller. Saved for this set of accounts; Reset to auto brings the grid back.",
   "Pick the window you recorded in and don't move or resize it before importing. Record in a window the same size as your accounts' windows (for example after Arrange in grid): clicks are saved as a position relative to the window.",

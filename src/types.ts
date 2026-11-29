@@ -1406,7 +1406,7 @@ export interface DropDetail {
   uncertain: boolean;
   code: number | null;
   message: string | null;
-  /** `log`, `crashDialog`, `errorDialog`, `processEnded`, `closedByApp`. */
+  /** `log`, `crashDialog`, `errorDialog`, `processEnded`, `closedByApp`, `connectionClosed`, `presence`. */
   detected: string | null;
   inGameMs: number;
   othersNearby: number;

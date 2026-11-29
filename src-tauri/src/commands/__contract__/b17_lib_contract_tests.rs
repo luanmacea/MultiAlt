@@ -116,6 +116,7 @@ const B17_FREE_COMMANDS: &[&str] = &[
     "remove_accounts", "undo_remove_accounts", "rename_group", "update_account", "unlock_accounts",
     "try_remembered_unlock", "remembered_unlock_state", "forget_remembered_unlock",
     "is_accounts_encrypted", "needs_password", "vault_key_warning", "set_encryption_password",
+    "start_over_forgotten_password",
     "verify_app_password", "reorder_accounts", "import_old_account_data", "preview_password_import",
     "apply_password_import", "export_accounts_with_password", "export_accounts_without_password",
     "get_scripts", "save_script", "delete_script", "get_all_settings", "get_setting",
@@ -184,8 +185,8 @@ const B17_FREE_COMMANDS: &[&str] = &[
     "get_nexus_status", "get_nexus_accounts", "add_nexus_account", "remove_nexus_accounts",
     "update_nexus_account", "nexus_send_command", "nexus_send_to_all", "get_nexus_log",
     "clear_nexus_log", "get_nexus_elements", "set_nexus_element_value", "export_nexus_lua",
-    "open_repo_url", "open_discord_invite", "open_feedback_form", "get_announcements", "open_announcement_link", "get_report_environment",
-    "get_problem_report", "save_problem_report", "open_problem_report_folder",
+    "open_repo_url", "open_discord_invite", "open_feedback_form", "get_announcements", "get_key_notices", "open_announcement_link", "get_report_environment",
+    "get_problem_report", "save_problem_report", "open_problem_report_folder", "export_roblox_logs",
     "sync_windows_navbar_theme", "python_runtime_status", "python_install_runtime",
     "python_reinstall_runtime", "python_workspace_info", "python_list_scripts",
     "python_read_script", "python_write_script", "python_create_script", "python_delete_script",
@@ -381,7 +382,8 @@ fn roblox_settings_restore_on_exit_is_decided_once_and_waits_for_any_client() {
     assert!(!roblox_running_for_settings(&[]));
     assert_eq!(settings_on_exit_plan(true, true, true), SettingsOnExit::WaitForClients);
     assert_eq!(settings_on_exit_plan(true, true, false), SettingsOnExit::Restore);
-    assert!(!settings_restore_enabled(true, false));
+    assert!(settings_restore_enabled(true));
+    assert!(!settings_restore_enabled(false));
     let lp = b17_fn(&code, "start_settings_restore_loop");
     assert!(lp.contains("Duration::from_secs(1)"), "the restore loop polls every second");
 }

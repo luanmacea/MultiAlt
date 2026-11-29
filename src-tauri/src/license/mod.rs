@@ -24,6 +24,20 @@ use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
+/// Os avisos que o dono mandou só para a chave deste PC (`notices` da última
+/// ativação/renovação aceita; dono, 28/11/2026). Só na memória: a próxima
+/// renovação (de hora em hora) traz de novo. A faixa lê por `get_key_notices`.
+static KEY_NOTICES: Mutex<Option<serde_json::Value>> = Mutex::new(None);
+
+/// Os avisos da chave, crus (lista JSON, ou `Null` sem nenhum).
+pub fn key_notices_raw() -> serde_json::Value {
+    KEY_NOTICES.lock().unwrap_or_else(|p| p.into_inner()).clone().unwrap_or(serde_json::Value::Null)
+}
+
+fn set_key_notices(notices: Option<&serde_json::Value>) {
+    *KEY_NOTICES.lock().unwrap_or_else(|p| p.into_inner()) = notices.filter(|v| v.is_array()).cloned();
+}
+
 /// Chave pública Ed25519 do servidor de licenças (a mesma do
 /// `LICENSE_PUBLIC_KEY` do `server/license/wrangler.toml`). A privada fica fora
 /// do repositório (`%USERPROFILE%/.tauri/multialt-license-ed25519.private.pem`)
@@ -75,14 +89,6 @@ pub enum ProFeature {
     /// Settings › Optimization, "While you play": as janelas fora de uso
     /// devolvem memória e ficam mudas (focus_follow.rs, live_audio.rs).
     BackgroundWindows,
-    /// Settings › Optimization, "Restore Roblox settings when no game is open"
-    /// (`General.RestoreRobloxSettingsOnExit`): pôr de volta as configurações
-    /// do usuário quando nenhum Roblox está aberto. Só ela é PRO: os perfis de
-    /// otimização (FPS, volume, gráficos, FastFlags, política de processo, Job,
-    /// perfis de main/alt) vieram do projeto original e são grátis desde
-    /// 14/11/2026. Sem a licença valendo nunca devolve (lib.rs,
-    /// `settings_restore_enabled`); a opção gravada fica como está.
-    RestoreRobloxSettings,
     /// Settings › Optimization › Window size, "Best size for each monitor"
     /// (`General.GridAutoFit`): a grade calcula a maior célula em que todas as
     /// janelas cabem (launch_shared.rs, `grid_window_style`).
@@ -181,7 +187,6 @@ impl ProFeature {
             ProFeature::MemoryLimit => "memory_limit",
             ProFeature::CpuControl => "cpu_control",
             ProFeature::BackgroundWindows => "background_windows",
-            ProFeature::RestoreRobloxSettings => "restore_roblox_settings",
             ProFeature::BestWindowSize => "best_window_size",
             ProFeature::AccountOverrides => "account_overrides",
             ProFeature::JsEditor => "js_editor",
@@ -659,6 +664,8 @@ impl LicenseService {
         self.trusted().reset(payload.iat);
         self.anchor.save(payload.iat);
         store::save(&self.dir, &file)?;
+        // O passe conferiu (este PC, este pedido): os avisos que vieram com ele são desta chave.
+        set_key_notices(grant.notices.as_ref());
         let result = self.check(&file, clock);
         let mut status = status_from(result, self.effective_now(&file, clock));
         status.had_key = true;

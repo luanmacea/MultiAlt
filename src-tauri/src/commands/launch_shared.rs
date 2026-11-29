@@ -1985,7 +1985,7 @@ async fn pick_shuffled_public_job(
             .await
             .ok()?;
 
-    let nanos = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos();
+    let nanos = api::roblox::server_draw_entropy();
     SHUFFLE_ASSIGNMENTS
         .lock()
         .unwrap_or_else(|e| e.into_inner())

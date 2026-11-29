@@ -9,6 +9,7 @@ import { Button } from "../ui/Button";
 import { AppMark } from "./TitleBar";
 import { ModalWindowControls } from "./ModalWindowControls";
 import { normalizeUnlockBackdropStyle, UnlockBackdrop } from "./UnlockBackdrop";
+import { ForgotPasswordDialog } from "./ForgotPasswordDialog";
 
 /** Resposta do `remembered_unlock_state`. */
 interface RememberState {
@@ -41,6 +42,9 @@ export function PasswordScreen({ mode = "unlock" }: { mode?: "unlock" | "lock" }
   // para trás. É só aviso: quem recusa a senha durante a espera é o backend.
   const [waitUntil, setWaitUntil] = useState<number | null>(null);
   const [, setTick] = useState(0);
+  // "Forgot password? Start over": só no boot. Trancado por inatividade, as
+  // contas estão abertas por baixo e não há o que recomeçar.
+  const [forgotOpen, setForgotOpen] = useState(false);
 
   useEffect(() => {
     if (waitUntil === null) return;
@@ -152,8 +156,16 @@ export function PasswordScreen({ mode = "unlock" }: { mode?: "unlock" | "lock" }
           <Button type="submit" variant="brand" className="unlock-submit" disabled={!password || busy}>
             {busy ? t("Unlocking...") : t("Continue")}
           </Button>
+
+          {!locking ? (
+            <button type="button" className="unlock-forgot" onClick={() => setForgotOpen(true)}>
+              {t("Forgot password? Start over")}
+            </button>
+          ) : null}
         </div>
       </form>
+
+      {!locking ? <ForgotPasswordDialog open={forgotOpen} onClose={() => setForgotOpen(false)} /> : null}
     </div>
   );
 }

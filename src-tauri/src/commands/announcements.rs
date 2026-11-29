@@ -165,6 +165,18 @@ async fn get_announcements(settings: tauri::State<'_, SettingsStore>) -> Result<
     Ok(fetch_announcements_if_enabled(enabled, crate::license::client::LICENSE_API_BASE).await)
 }
 
+/// Os avisos que o dono mandou só para a chave deste PC: chegam com a
+/// renovação da licença (nenhuma pergunta nova sai do PC) e passam pelas mesmas
+/// conferências dos avisos para todos. Sem chave, lista vazia.
+#[tauri::command]
+fn get_key_notices() -> Vec<Announcement> {
+    key_notices_from(&crate::license::key_notices_raw())
+}
+
+fn key_notices_from(raw: &serde_json::Value) -> Vec<Announcement> {
+    validate_announcements(&serde_json::json!({ "items": raw }))
+}
+
 /// Abre o link de um aviso. A tela manda o endereço, mas só abre o que passa
 /// de novo pela lista de hosts.
 #[tauri::command]
@@ -184,6 +196,22 @@ mod announcements_tests {
 
     fn item(id: &str) -> serde_json::Value {
         json!({ "id": id, "text": { "en": "Giveaway today" }, "url": null, "endsAt": null })
+    }
+
+    #[test]
+    fn key_notices_pass_the_same_checks_as_the_public_ones() {
+        let raw = serde_json::json!([
+            { "id": "ann_ok", "text": { "en": "Your key moved", "pt": "Sua chave" }, "url": "https://discord.gg/x", "endsAt": null },
+            { "id": "ann_bad_link", "text": { "en": "Click" }, "url": "https://evil.example/login", "endsAt": null },
+            { "id": "not-an-id", "text": { "en": "x" } },
+            { "id": "ann_markup", "text": { "en": "<b>x</b>" } }
+        ]);
+        let got = key_notices_from(&raw);
+        assert_eq!(got.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["ann_ok", "ann_bad_link"]);
+        assert_eq!(got[0].url.as_deref(), Some("https://discord.gg/x"));
+        assert_eq!(got[1].url, None, "a link off the list is dropped, the text stays");
+        assert!(key_notices_from(&serde_json::Value::Null).is_empty());
+        assert!(key_notices_from(&serde_json::json!({ "items": [] })).is_empty());
     }
 
     #[test]

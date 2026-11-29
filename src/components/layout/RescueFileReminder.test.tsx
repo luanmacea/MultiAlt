@@ -41,7 +41,8 @@ describe("RescueFileReminder", () => {
     render(<RescueFileReminder />);
 
     fireEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
-    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    // Sob carga a faixa sai um instante depois: espera, não confere na hora.
+    await waitFor(() => expect(screen.queryByRole("status")).not.toBeInTheDocument());
   });
 
   it("stays quiet when the state cannot be read", async () => {
