@@ -9,6 +9,7 @@ import {
   bootVerdict,
   describeCdpEvent,
   diagnosticsScript,
+  registryArgsScript,
   WEBVIEW2_CLIENT_KEY,
   parseArgs,
   pickMainPage,
@@ -35,6 +36,31 @@ describe("boot-check failure diagnostics", () => {
     expect(script).toContain("remote-debugging-port");
     expect(script).toContain("Get-NetTCPConnection -LocalPort 9333 -State Listen");
     expect(script).toContain("Policies\\Microsoft\\Edge");
+  });
+
+  // Terceira rodada (29/11/2026): o primeiro processo principal do WebView2 da máquina pode ser de outro programa.
+  // Só os filhos do app contam, com os argumentos que receberam (o --disable-features= do app prova que a variável chegou).
+  it("looks only at the WebView2 processes the app started and prints the flags they got", () => {
+    const script = diagnosticsScript(4242, 9333);
+    expect(script).toContain("ParentProcessId=4242");
+    expect(script).toMatch(/app WebView2 flags/);
+  });
+
+  it("the registry route clears every WEBVIEW2_ variable, so WebView2 reads the registry", () => {
+    const env = bootEnv({ PATH: "x", WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--a", WEBVIEW2_USER_DATA_FOLDER: "y" }, { dataDir: "d", port: 9333, viaRegistry: true });
+    expect(Object.keys(env).filter((k) => k.toUpperCase().startsWith("WEBVIEW2_"))).toEqual([]);
+    expect(env.RAM_DATA_DIR).toBe("d");
+    expect(env.PATH).toBe("x");
+  });
+
+  it("writes and removes the per-exe browser arguments policy", () => {
+    const set = registryArgsScript("roblox-account-manager.exe", 9333, true);
+    expect(set).toContain("Software\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments");
+    expect(set).toContain("roblox-account-manager.exe");
+    expect(set).toContain("--remote-debugging-port=9333");
+    const clear = registryArgsScript("roblox-account-manager.exe", 9333, false);
+    expect(clear).toContain("Remove-ItemProperty");
+    expect(clear).not.toContain("--remote-debugging-port");
   });
 });
 
