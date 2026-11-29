@@ -26,6 +26,16 @@ describe("boot-check failure diagnostics", () => {
     expect(script).toContain(WEBVIEW2_CLIENT_KEY);
     expect(WEBVIEW2_CLIENT_KEY).toContain("{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}");
   });
+
+  // Segunda rodada (29/11/2026): no runner o app abriu, o WebView2 rodava e a porta não respondeu. O diagnóstico
+  // responde se o WebView2 recebeu a porta, se ela escuta e se há política do Edge no registro.
+  it("tells whether WebView2 got the debugging port, whether the port listens and which Edge policies apply", () => {
+    const script = diagnosticsScript(4242, 9333);
+    expect(script).toContain("Win32_Process");
+    expect(script).toContain("remote-debugging-port");
+    expect(script).toContain("Get-NetTCPConnection -LocalPort 9333 -State Listen");
+    expect(script).toContain("Policies\\Microsoft\\Edge");
+  });
 });
 
 describe("boot-check arguments", () => {

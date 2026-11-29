@@ -200,12 +200,15 @@ function linkIcon(kind: string) {
   }
 }
 
-/** A figura do link; se não carregar, volta ao ícone genérico. */
+/**
+ * A figura do link; se não carregar, volta ao ícone genérico. Guarda qual endereço falhou (não um "falhou" zerado
+ * num efeito): o efeito rodava também na montagem e, quando o erro da imagem chegava antes dele, desfazia o "falhou"
+ * e a figura quebrada voltava (29/11/2026). Outro endereço tenta de novo sozinho.
+ */
 function GroupPicture({ src, fallback }: { src: string; fallback: ReactNode }) {
-  const [failed, setFailed] = useState(false);
-  useEffect(() => setFailed(false), [src]);
-  if (failed) return <>{fallback}</>;
-  return <img src={src} alt="" draggable={false} data-testid="game-page-link-picture" onError={() => setFailed(true)} />;
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  if (failedSrc === src) return <>{fallback}</>;
+  return <img src={src} alt="" draggable={false} data-testid="game-page-link-picture" onError={() => setFailedSrc(src)} />;
 }
 
 /** Arte do jogo: as imagens do roblox.com, uma por vez, com setas e pontos. */

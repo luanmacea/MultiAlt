@@ -160,18 +160,23 @@ export const WEBVIEW2_CLIENT_KEY = "SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate
  * processo do app e o título da janela dele (uma caixa de erro aparece aqui), os processos do WebView2 e a versão do
  * runtime. Só leitura.
  */
-export function diagnosticsScript(pid) {
+export function diagnosticsScript(pid, port = 9333) {
   return [
     `$p = Get-Process -Id ${Number(pid)} -ErrorAction SilentlyContinue`,
     `if ($p) { Write-Output ("app process alive; window title: '" + $p.MainWindowTitle + "'") } else { Write-Output "app process gone" }`,
     `Write-Output ("msedgewebview2 processes: " + @(Get-Process -Name msedgewebview2 -ErrorAction SilentlyContinue).Count)`,
     `$pv = (Get-ItemProperty -Path "HKLM:\\${WEBVIEW2_CLIENT_KEY}" -Name pv -ErrorAction SilentlyContinue).pv`,
     `Write-Output ("WebView2 runtime: " + $(if ($pv) { $pv } else { "not installed" }))`,
+    // O processo principal do WebView2 (sem --type=) recebeu a porta de depuração? Ela escuta? Há política do Edge?
+    `$b = Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -notmatch '--type=' } | Select-Object -First 1`,
+    `if ($b) { Write-Output ("WebView2 browser process has remote-debugging-port: " + ($b.CommandLine -match 'remote-debugging-port')) } else { Write-Output "no WebView2 browser process" }`,
+    `Write-Output ("port ${Number(port)} listening: " + [bool](Get-NetTCPConnection -LocalPort ${Number(port)} -State Listen -ErrorAction SilentlyContinue))`,
+    `foreach ($k in "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge", "HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge\\WebView2", "HKCU:\\SOFTWARE\\Policies\\Microsoft\\Edge") { if (Test-Path $k) { Write-Output ("policy " + $k + ": " + (Get-ItemProperty $k | Select-Object * -ExcludeProperty PS* | ConvertTo-Json -Compress)) } }`,
   ].join("; ");
 }
 
-function printDiagnostics(pid) {
-  const r = spawnSync("powershell", ["-NoProfile", "-Command", diagnosticsScript(pid)], { encoding: "utf8", windowsHide: true });
+function printDiagnostics(pid, port) {
+  const r = spawnSync("powershell", ["-NoProfile", "-Command", diagnosticsScript(pid, port)], { encoding: "utf8", windowsHide: true });
   for (const line of `${r.stdout ?? ""}`.split(/\r?\n/).filter(Boolean)) console.error(`boot-check: ${line}`);
 }
 
@@ -202,7 +207,7 @@ export async function bootCheck({ exe, port, timeoutMs, settleMs }, { log = cons
     const page = await waitForPage(port, deadline, () => exitInfo !== undefined);
     if (exitInfo) return fail(`the app exited (code ${exitInfo.code}, ${exitInfo.signal ?? "no signal"}) before the WebView2 page came up (another instance already running?)`);
     if (!page) {
-      printDiagnostics(child.pid);
+      printDiagnostics(child.pid, port);
       return fail(`no WebView2 page on port ${port} after ${timeoutMs / 1000}s`);
     }
     log(`boot-check: CDP page ${page.url}`);
