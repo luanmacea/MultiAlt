@@ -145,6 +145,9 @@ describe("DiagnosticsDialog — the task list while it runs", () => {
   });
 
   it("stops the list on the running step when the check cannot run", async () => {
+    // Passo longo: com o PC ocupado, o de 30 ms avançava a lista antes de o erro chegar à tela,
+    // e o passo marcado era o segundo (29/11/2026). Aqui o erro tem que pegar o primeiro.
+    taskPacing.stepMs = 60_000;
     setInvokeHandler(() => {
       throw "boom";
     });

@@ -313,7 +313,10 @@ jobs:
           $v = "${{ steps.meta.outputs.app_version }}"
           $tag = $env:RELEASE_TAG
           $baseUrl = "https://github.com/${{ github.repository }}/releases/download/$tag"
-          $fullMsiName = "MultiAlt_${v}_Full-Setup.msi"
+          # Um arquivo só (dono, 29/11/2026): o link do README e o manifesto do updater usam o mesmo nome fixo,
+          # como a padrão (MultiAlt-Setup.msi). A assinatura leva a versão, como a da padrão.
+          $fullMsiName = "MultiAlt-Full-Setup.msi"
+          $fullSigName = "MultiAlt_${v}_Full-Setup.msi.sig"
 
           $msi = Get-ChildItem src-tauri/target/release/bundle/msi -Filter *.msi |
             Sort-Object LastWriteTime -Descending | Select-Object -First 1
@@ -321,8 +324,8 @@ jobs:
           if (-not (Test-Path "$($msi.FullName).sig")) { throw "The full MSI was not signed" }
           New-Item -ItemType Directory -Force release-assets | Out-Null
           Copy-Item $msi.FullName "release-assets/$fullMsiName"
-          Copy-Item "$($msi.FullName).sig" "release-assets/$fullMsiName.sig"
-          $fullMsiSignature = (Get-Content "release-assets/$fullMsiName.sig" -Raw).Trim()
+          Copy-Item "$($msi.FullName).sig" "release-assets/$fullSigName"
+          $fullMsiSignature = (Get-Content "release-assets/$fullSigName" -Raw).Trim()
 
           $standardPortableSrc = "release-assets/staging/standard-portable.exe"
           $fullPortableSrc = Join-Path "src-tauri/target/release" "roblox-account-manager.exe"
@@ -348,26 +351,16 @@ jobs:
           }
           $fullManifest | ConvertTo-Json -Depth 8 | Set-Content release-assets/latest-full.json -Encoding utf8
           "full_msi_name=$fullMsiName" >> $env:GITHUB_OUTPUT
+          "full_sig_name=$fullSigName" >> $env:GITHUB_OUTPUT
 
       - name: Upload full edition installer
         env:
           GH_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ steps.meta.outputs.tag }}
           FULL_MSI_NAME: ${{ steps.full_assets.outputs.full_msi_name }}
+          FULL_SIG_NAME: ${{ steps.full_assets.outputs.full_sig_name }}
         run: |
-          bun .github/scripts/release-draft.mjs upload "release-assets/$env:FULL_MSI_NAME" "release-assets/$env:FULL_MSI_NAME.sig"
-
-      # Mesmo arquivo da completa, com nome que não muda: o link do README
-      # (releases/latest/download/) não tem como citar o nome com a versão. O
-      # manifesto do updater segue apontando para o nome com a versão.
-      - name: Upload stable-named full MSI
-        env:
-          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
-          FULL_MSI_NAME: ${{ steps.full_assets.outputs.full_msi_name }}
-        run: |
-          Copy-Item "release-assets/$env:FULL_MSI_NAME" release-assets/MultiAlt-Full-Setup.msi
-          bun .github/scripts/release-draft.mjs upload release-assets/MultiAlt-Full-Setup.msi
+          bun .github/scripts/release-draft.mjs upload "release-assets/$env:FULL_MSI_NAME" "release-assets/$env:FULL_SIG_NAME"
 
       - name: Upload portable binaries
         if: env.PUBLISH_PORTABLE == 'true'
@@ -427,8 +420,7 @@ jobs:
               "<details>",
               "<summary>Other files</summary>",
               "",
-              `- \`MultiAlt_${version}_Full-Setup.msi\`: the full installer (below).`,
-              "- `MultiAlt-Full-Setup.msi`: the same file as the full installer, under a name that never changes.",
+              "- `MultiAlt-Full-Setup.msi`: the full installer (below).",
               "- `zz-…sig`: signatures for the auto-updater. You don't need them.",
             ];
             if (publishPortable) {
@@ -440,7 +432,7 @@ jobs:
               "",
               "### Full installer",
               "",
-              `\`MultiAlt_${version}_Full-Setup.msi\` has every feature, including extra Windows integrations (window and audio control, local Web API, Nexus). It updates itself to the next full version. For everyday use, most people should use \`MultiAlt-Setup.msi\`.`,
+              `\`MultiAlt-Full-Setup.msi\` has every feature, including extra Windows integrations (window and audio control, local Web API, Nexus). It updates itself to the next full version. For everyday use, most people should use \`MultiAlt-Setup.msi\`.`,
             ];
 
             const download = [

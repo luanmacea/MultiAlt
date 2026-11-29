@@ -49,26 +49,28 @@ export function parseArgs(argv) {
 }
 
 /** Ambiente do exe: pasta de dados isolada e porta de depuração do WebView2. */
-export function bootEnv(base, { dataDir, port, viaRegistry = false }) {
+export function bootEnv(base, { dataDir, port }) {
   const env = { ...base };
   env.RAM_DATA_DIR = dataDir;
-  if (viaRegistry) {
-    // O WebView2 só lê o registro quando nenhuma variável WEBVIEW2_* existe (documentação do
-    // CreateCoreWebView2EnvironmentWithOptions): no caminho do registro, nenhuma vai.
-    for (const k of Object.keys(env)) if (k.toUpperCase().startsWith("WEBVIEW2_")) delete env[k];
-  } else {
-    env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = `--remote-debugging-port=${port}`;
-  }
+  env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = `--remote-debugging-port=${port}`;
   return env;
 }
 
-/** A política por exe dos argumentos do WebView2 (HKCU), gravada (`on`) ou apagada. Só no runner do GitHub. */
-const ARGS_POLICY_KEY = "HKCU:\\Software\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments";
-export function registryArgsScript(exeName, port, on) {
-  const name = String(exeName).replace(/'/g, "");
-  return on
-    ? `New-Item -Path "${ARGS_POLICY_KEY}" -Force | Out-Null; New-ItemProperty -Path "${ARGS_POLICY_KEY}" -Name '${name}' -Value '--remote-debugging-port=${Number(port)}' -PropertyType String -Force | Out-Null`
-    : `Remove-ItemProperty -Path "${ARGS_POLICY_KEY}" -Name '${name}' -ErrorAction SilentlyContinue`;
+/**
+ * Prova de app vivo (29/11/2026), só para o runner do GitHub: lá o WebView2 ignora todo argumento vindo de fora e a
+ * porta de depuração nunca abre. Passa quando a janela aparece e o processo continua de pé com ela por `seconds`.
+ * `samples`: { at (s), alive, title }, em ordem.
+ */
+export function livenessVerdict(samples, seconds) {
+  const up = (x) => x.alive && typeof x.title === "string" && x.title.trim() !== "";
+  const first = samples.findIndex(up);
+  if (first < 0) return { ok: false, reason: "the window never showed up" };
+  const rest = samples.slice(first);
+  const broken = rest.find((x) => !up(x));
+  if (broken) return { ok: false, reason: broken.alive ? "the window went away" : "the app exited" };
+  const span = rest[rest.length - 1].at - rest[0].at;
+  if (span < seconds) return { ok: false, reason: `the window was up only ${span}s` };
+  return { ok: true, reason: `window up for ${seconds}s` };
 }
 
 /** A janela principal entre os alvos do CDP (as outras janelas têm `?view=`). */
@@ -198,15 +200,15 @@ function printDiagnostics(pid, port) {
   for (const line of `${r.stdout ?? ""}`.split(/\r?\n/).filter(Boolean)) console.error(`boot-check: ${line}`);
 }
 
-export function spawnApp({ exe, port, dataDir, viaRegistry = false }) {
-  return spawn(exe, [], { env: bootEnv(process.env, { dataDir, port, viaRegistry }), stdio: "ignore", windowsHide: true });
+export function spawnApp({ exe, port, dataDir }) {
+  return spawn(exe, [], { env: bootEnv(process.env, { dataDir, port }), stdio: "ignore", windowsHide: true });
 }
 
 /** `start` troca quem é aberto (os testes locais usam um navegador sem janela no lugar do app). */
-export async function bootCheck({ exe, port, timeoutMs, settleMs, viaRegistry = false }, { log = console.log, start = spawnApp } = {}) {
+export async function bootCheck({ exe, port, timeoutMs, settleMs }, { log = console.log, start = spawnApp } = {}) {
   const dataDir = mkdtempSync(path.join(tmpdir(), "multialt-boot-"));
   writeFileSync(path.join(dataDir, "RAMSettings.ini"), SEED_SETTINGS);
-  const child = start({ exe, port, dataDir, viaRegistry });
+  const child = start({ exe, port, dataDir });
   let exitInfo;
   child.on("exit", (code, signal) => (exitInfo = { code, signal }));
   child.on("error", (e) => (exitInfo = { code: null, signal: String(e.message) }));
@@ -226,7 +228,7 @@ export async function bootCheck({ exe, port, timeoutMs, settleMs, viaRegistry = 
     if (exitInfo) return fail(`the app exited (code ${exitInfo.code}, ${exitInfo.signal ?? "no signal"}) before the WebView2 page came up (another instance already running?)`);
     if (!page) {
       printDiagnostics(child.pid, port);
-      fail(`no WebView2 page on port ${port} after ${timeoutMs / 1000}s${viaRegistry ? " (registry route)" : ""}`);
+      fail(`no WebView2 page on port ${port} after ${timeoutMs / 1000}s`);
       return 2;
     }
     log(`boot-check: CDP page ${page.url}`);
@@ -269,21 +271,52 @@ export async function bootCheck({ exe, port, timeoutMs, settleMs, viaRegistry = 
   }
 }
 
+/** Abre o app com pasta de dados vazia e amostra a janela a cada 2 s (até 60 s para aparecer, depois `seconds`). */
+export async function livenessCheck({ exe, port }, seconds = 30) {
+  const dataDir = mkdtempSync(path.join(tmpdir(), "multialt-alive-"));
+  writeFileSync(path.join(dataDir, "RAMSettings.ini"), SEED_SETTINGS);
+  const child = spawnApp({ exe, port, dataDir });
+  const t0 = Date.now();
+  const samples = [];
+  try {
+    let shownAt;
+    while (Date.now() - t0 < (60 + seconds + 5) * 1000) {
+      const r = spawnSync("powershell", ["-NoProfile", "-Command", `$p = Get-Process -Id ${Number(child.pid)} -ErrorAction SilentlyContinue; if ($p) { $p.MainWindowTitle } else { "<gone>" }`], { encoding: "utf8", windowsHide: true });
+      const out = `${r.stdout ?? ""}`.trim();
+      const sample = { at: Math.round((Date.now() - t0) / 1000), alive: out !== "<gone>", title: out === "<gone>" ? "" : out };
+      samples.push(sample);
+      if (!sample.alive) break;
+      if (sample.title && shownAt === undefined) shownAt = sample.at;
+      if (shownAt !== undefined && sample.at - shownAt >= seconds) break;
+      if (shownAt === undefined && sample.at >= 60) break;
+      await sleep(2000);
+    }
+    const v = livenessVerdict(samples, seconds);
+    if (v.ok) console.log(`boot-check: OK (app alive, no page check on this runner): ${v.reason}`);
+    else console.error(`boot-check: FAILED: ${v.reason}`);
+    return v.ok ? 0 : 1;
+  } finally {
+    killTree(child);
+    for (let i = 0; i < 10; i++) {
+      try {
+        rmSync(dataDir, { recursive: true, force: true });
+        break;
+      } catch {
+        await sleep(500);
+      }
+    }
+  }
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const opts = parseArgs(process.argv.slice(2));
   bootCheck(opts)
     .then(async (code) => {
-      // Sem página pela variável de ambiente: no runner do GitHub (descartável) tenta pela política do registro.
-      // Nunca na máquina de ninguém: a política valeria para o MultiAlt instalado.
+      // Sem página porque a porta não abriu: no runner do GitHub, e só lá, vale a prova de app vivo. No PC do dono a
+      // prova é sempre a da tela inteira (CLAUDE.md: a grátis só sai depois de o exe abrir neste PC).
       if (code !== 2 || process.env.GITHUB_ACTIONS !== "true" || process.platform !== "win32") return code;
-      const exeName = path.basename(opts.exe);
-      console.error(`boot-check: trying again with the WebView2 arguments policy for ${exeName}`);
-      spawnSync("powershell", ["-NoProfile", "-Command", registryArgsScript(exeName, opts.port, true)], { stdio: "inherit", windowsHide: true });
-      try {
-        return await bootCheck({ ...opts, viaRegistry: true });
-      } finally {
-        spawnSync("powershell", ["-NoProfile", "-Command", registryArgsScript(exeName, opts.port, false)], { stdio: "inherit", windowsHide: true });
-      }
+      console.error("boot-check: the debugging port never opens on this runner; checking that the app stays up instead");
+      return livenessCheck(opts);
     })
     .then((code) => process.exit(code ? 1 : 0))
     .catch((e) => {

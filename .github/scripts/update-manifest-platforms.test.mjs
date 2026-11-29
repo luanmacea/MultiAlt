@@ -169,6 +169,6 @@ describe("manifest for a release that was a draft", () => {
     expect(std.platforms["windows-x86_64-msi"]).toEqual({ signature: "sig", url: `https://github.com/o/r/releases/download/${TAG}/MultiAlt-Setup.msi` });
     expect(std.pub_date).toBe("2026-11-27T12:00:00Z");
     const full = rebuildBaseManifest({ edition: "full", repository: "o/r", tag: TAG, signature: "f" });
-    expect(full.platforms["windows-x86_64-msi"].url).toBe(`https://github.com/o/r/releases/download/${TAG}/MultiAlt_3.0.1_Full-Setup.msi`);
+    expect(full.platforms["windows-x86_64-msi"].url).toBe(`https://github.com/o/r/releases/download/${TAG}/MultiAlt-Full-Setup.msi`);
   });
 });

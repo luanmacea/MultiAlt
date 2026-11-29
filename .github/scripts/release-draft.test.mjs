@@ -118,10 +118,9 @@ describe("downloads and file names", () => {
   it("requiredAssetNames lists the portable files only with the switch on", () => {
     expect(requiredAssetNames({ version: "3.0.1", publishPortable: false })).toEqual([
       "MultiAlt-Setup.msi",
-      "MultiAlt_3.0.1_Full-Setup.msi",
       "MultiAlt-Full-Setup.msi",
     ]);
-    expect(requiredAssetNames({ version: "3.0.1", publishPortable: true })).toHaveLength(5);
+    expect(requiredAssetNames({ version: "3.0.1", publishPortable: true })).toHaveLength(4);
   });
 });
 
@@ -188,7 +187,7 @@ describe("publishing", () => {
 
   it("verify fails when an asset is missing or does not answer", async () => {
     const names = requiredAssetNames({ version: "3.0.1", publishPortable: false });
-    const partial = fakeApi([published({ tag_name: TAG, assets: names.slice(0, 2).map((name, i) => ({ id: i, name })) })]);
+    const partial = fakeApi([published({ tag_name: TAG, assets: names.slice(0, -1).map((name, i) => ({ id: i, name })) })]);
     await expect(verifyPublished(partial.client, { repository: "o/r", tag: TAG, version: "3.0.1", publishPortable: false }, { delayMs: 0 })).rejects.toThrow(/lacks/);
 
     const dead = fakeApi([published({ tag_name: TAG, assets: names.map((name, i) => ({ id: i, name })) })]);

@@ -9,7 +9,7 @@ import {
   bootVerdict,
   describeCdpEvent,
   diagnosticsScript,
-  registryArgsScript,
+  livenessVerdict,
   WEBVIEW2_CLIENT_KEY,
   parseArgs,
   pickMainPage,
@@ -46,21 +46,15 @@ describe("boot-check failure diagnostics", () => {
     expect(script).toMatch(/app WebView2 flags/);
   });
 
-  it("the registry route clears every WEBVIEW2_ variable, so WebView2 reads the registry", () => {
-    const env = bootEnv({ PATH: "x", WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--a", WEBVIEW2_USER_DATA_FOLDER: "y" }, { dataDir: "d", port: 9333, viaRegistry: true });
-    expect(Object.keys(env).filter((k) => k.toUpperCase().startsWith("WEBVIEW2_"))).toEqual([]);
-    expect(env.RAM_DATA_DIR).toBe("d");
-    expect(env.PATH).toBe("x");
-  });
-
-  it("writes and removes the per-exe browser arguments policy", () => {
-    const set = registryArgsScript("roblox-account-manager.exe", 9333, true);
-    expect(set).toContain("Software\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments");
-    expect(set).toContain("roblox-account-manager.exe");
-    expect(set).toContain("--remote-debugging-port=9333");
-    const clear = registryArgsScript("roblox-account-manager.exe", 9333, false);
-    expect(clear).toContain("Remove-ItemProperty");
-    expect(clear).not.toContain("--remote-debugging-port");
+  // Quarta rodada (29/11/2026): no runner do GitHub o WebView2 ignora todo argumento vindo de fora (variável de
+  // ambiente, a que o próprio app define, registro): a porta nunca abre. Lá, e só lá, vale a prova de app vivo: a
+  // janela aparece e o processo fica de pé. A prova da tela inteira continua sendo a deste PC.
+  it("app alive: the window shows up and the process stays up for the whole window; anything else fails", () => {
+    const up = (t) => ({ at: t, alive: true, title: "MultiAlt" });
+    expect(livenessVerdict([up(0), up(10), up(20), up(30)], 30)).toEqual({ ok: true, reason: "window up for 30s" });
+    expect(livenessVerdict([up(0), up(10), { at: 20, alive: false, title: "" }], 30).ok).toBe(false);
+    expect(livenessVerdict([up(0), up(10), up(20)], 30).ok).toBe(false);
+    expect(livenessVerdict([{ at: 0, alive: true, title: "" }, { at: 30, alive: true, title: "" }], 30).ok).toBe(false);
   });
 });
 
