@@ -102,6 +102,15 @@ jobs:
           $missing = (@("package.json", "bun.lock") + $tauri + $scripts) | Where-Object { -not (Test-Path -LiteralPath $_) }
           if ($missing) { throw "Release needs these files: $(@($missing) -join ', ')" }
 
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      # Antes de gastar minutos de build: a suíte do frontend inteira, e antes de qualquer passo que edite arquivo do
+      # repositório (o prepare-release grava o endereço do canal no tauri.conf.json, e o teste de contrato do updater
+      # exige o arquivo sem endereço fixo: a release da 3.0.1 parou aí em 29/11/2026).
+      - name: Run the frontend tests
+        run: bun run test
+
       # Tipo (fix/feature/mixed/major), bump e canal pela regra de release-kind.mjs,
       # com a mensagem do commit e o PR que o levou para a `main`.
       - name: Resolve bump and channel
@@ -179,13 +188,6 @@ jobs:
             $tauriConf.plugins.updater.pubkey = $key
             ConvertTo-Json $tauriConf -Depth 32 | Set-Content -LiteralPath $file -Encoding utf8
           }
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
-
-      # Antes de gastar minutos de build: a suíte do frontend inteira.
-      - name: Run the frontend tests
-        run: bun run test
 
       - name: Build standard edition and create the draft release
         id: standard_build

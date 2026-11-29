@@ -9,7 +9,7 @@ crate-type = ["lib", "cdylib", "staticlib"]
 
 [build-dependencies]
 # Gera o contexto do Tauri (ícones, capabilities, config) na compilação.
-tauri-build = { version = "2", features = [] }
+tauri-build = "2"
 
 [features]
 # As duas edições publicadas (ver docs/development.md, "As duas edições"):
