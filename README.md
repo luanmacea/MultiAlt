@@ -17,7 +17,7 @@
 
 **The multi Roblox account manager built for the best user experience, and a maintained successor to the original Roblox Account Manager (RAM)**, not affiliated with or endorsed by its authors. Keep all your Roblox accounts in one place, open as many Roblox clients as you want at the same time and play on your alts without ever logging out — with Auto Rejoin, anti-AFK, server finder, friends join, encrypted storage and much more.
 
-*MultiAlt is a modified version of [Roblox Account Manager](https://github.com/ic3w0lf22/Roblox-Account-Manager) by ic3w0lf22 and of [its continuation](https://github.com/niccsprojects/Roblox-Account-Manager) by niccdevs, licensed under the GPL-3.0 and changed since June 2026. Not affiliated with or endorsed by them.*
+*MultiAlt began as a fork of [Roblox Account Manager](https://github.com/ic3w0lf22/Roblox-Account-Manager), originally created by ic3w0lf22, and has since been rewritten. Not affiliated with or endorsed by its authors.*
 
 Fast and lightweight: rewritten from scratch in **Rust + TypeScript** with [Tauri](https://tauri.app/). No .NET, no VC++ to install.
 

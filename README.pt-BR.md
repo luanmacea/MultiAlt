@@ -15,7 +15,7 @@
 
 **O gerenciador de várias contas Roblox feito para a melhor experiência de uso, e um sucessor mantido do Roblox Account Manager (RAM) original**, sem vínculo nem aval dos autores dele. Todas as suas contas Roblox num lugar só, quantos clientes do Roblox você quiser abertos ao mesmo tempo e suas alts sem nunca precisar deslogar — com Auto Rejoin, anti-AFK, busca de servidor, entrada no servidor de amigos, contas criptografadas e muito mais.
 
-*O MultiAlt é uma versão modificada do [Roblox Account Manager](https://github.com/ic3w0lf22/Roblox-Account-Manager) de ic3w0lf22 e da [continuação dele](https://github.com/niccsprojects/Roblox-Account-Manager) por niccdevs, sob a licença GPL-3.0 e alterada desde junho de 2026. Sem vínculo nem aval deles.*
+*O MultiAlt começou como um fork do [Roblox Account Manager](https://github.com/ic3w0lf22/Roblox-Account-Manager), criado por ic3w0lf22, e foi reescrito desde então. Sem vínculo nem aval dos autores dele.*
 
 Rápido e leve: reescrito do zero em **Rust + TypeScript** com [Tauri](https://tauri.app/). Não precisa instalar .NET nem VC++.
 
