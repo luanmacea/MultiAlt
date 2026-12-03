@@ -1,4 +1,2 @@
 User-agent: *
 Allow: /
-
-Sitemap: https://multialt.pages.dev/sitemap.xml
