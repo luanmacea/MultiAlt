@@ -12,8 +12,11 @@
 
 - 
 
+## Contributor License Agreement
+
+- [ ] I have read and agree to the [MultiAlt CLA](https://github.com/luanmacea/MultiAlt/blob/develop/CLA.md) / Li e aceito o [CLA do MultiAlt](https://github.com/luanmacea/MultiAlt/blob/develop/CLA.md) (required)
+
 ## Checklist
 
 - [ ] `bun run check` passes
-- [ ] New or fixed behavior has a test mapped in `scripts/test-suites.ts`
-- [ ] Docs in `docs/` updated if a business rule changed
+- [ ] New or fixed behavior has a test

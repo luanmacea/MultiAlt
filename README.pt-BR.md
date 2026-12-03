@@ -8,12 +8,14 @@
   &nbsp;
   <a href="https://github.com/luanmacea/MultiAlt/releases/latest/download/MultiAlt-Full-Setup.msi"><img src="Images/download-full-button-pt.svg" alt="Baixar versão completa (Nexus e web server)" width="380"></a>
   <br>
-  <sub>Windows 10/11 · <a href="https://multialt.com.br/pt/">🌐 site</a> · <a href="https://www.youtube.com/@MultiAltApp">▶ YouTube</a> · <a href="https://discord.gg/NPvyWgKbfH">💬 Discord</a></sub>
+  <sub>Windows 10/11 · <a href="https://multialt.com.br/pt/">🌐 site</a> · <a href="https://www.youtube.com/@MultiAltApp">▶ YouTube</a> · <a href="https://www.instagram.com/multialt.app/">📷 Instagram</a> · <a href="https://www.tiktok.com/@multialt.app">🎵 TikTok</a> · <a href="https://discord.gg/NPvyWgKbfH">💬 Discord</a></sub>
 </p>
 
 [![Total Downloads](https://img.shields.io/endpoint?url=https://api.multialt.net/badge/downloads.json&label=Total%20Downloads&color=2ea043)](https://github.com/luanmacea/MultiAlt/releases) [![Latest Release Downloads](https://img.shields.io/github/downloads/luanmacea/MultiAlt/latest/total?label=Latest%20Release%20Downloads&color=1f6feb)](https://github.com/luanmacea/MultiAlt/releases/latest) [![Latest Release](https://img.shields.io/github/v/release/luanmacea/MultiAlt?include_prereleases&label=Latest%20Release&color=e36209)](https://github.com/luanmacea/MultiAlt/releases/latest) [![GitHub stars](https://img.shields.io/github/stars/luanmacea/MultiAlt?style=social)](https://github.com/luanmacea/MultiAlt/stargazers)
 
-**O gerenciador de várias contas Roblox feito para a melhor experiência de uso.** Todas as suas contas Roblox num lugar só, quantos clientes do Roblox você quiser abertos ao mesmo tempo e suas alts sem nunca precisar deslogar — com Auto Rejoin, anti-AFK, busca de servidor, entrada no servidor de amigos, contas criptografadas e muito mais.
+**O gerenciador de várias contas Roblox feito para a melhor experiência de uso, e um sucessor mantido do Roblox Account Manager (RAM) original**, sem vínculo nem aval dos autores dele. Todas as suas contas Roblox num lugar só, quantos clientes do Roblox você quiser abertos ao mesmo tempo e suas alts sem nunca precisar deslogar — com Auto Rejoin, anti-AFK, busca de servidor, entrada no servidor de amigos, contas criptografadas e muito mais.
+
+*O MultiAlt é uma versão modificada do [Roblox Account Manager](https://github.com/ic3w0lf22/Roblox-Account-Manager) de ic3w0lf22 e da [continuação dele](https://github.com/niccsprojects/Roblox-Account-Manager) por niccdevs, sob a licença GPL-3.0 e alterada desde junho de 2026. Sem vínculo nem aval deles.*
 
 Rápido e leve: reescrito do zero em **Rust + TypeScript** com [Tauri](https://tauri.app/). Não precisa instalar .NET nem VC++.
 
@@ -98,10 +100,10 @@ A Byfron já declarou que múltiplos clientes podem ser vistos como comportament
 Não viola os Termos de Serviço do Roblox, mas alguns jogos proíbem alts — confira as regras do jogo antes.
 
 **Como faço backup das minhas contas?**
-Pelo app: Settings → `Backups` ([detalhes](docs/features/backups.md)). O zip leva o `AccountData.key` junto — sem ele o backup não restaura —, então, **sem senha no app, quem tiver o zip consegue abrir as contas**. Se você guarda backup em nuvem, ponha senha antes (Settings → `Privacy & security` → `Change Encryption Method` → `Open` → `Pass Lock`).
+Pelo app: Settings → `Backups`. O zip leva o `AccountData.key` junto — sem ele o backup não restaura —, então, **sem senha no app, quem tiver o zip consegue abrir as contas**. Se você guarda backup em nuvem, ponha senha antes (Settings → `Privacy & security` → `Change Encryption Method` → `Open` → `Pass Lock`).
 
 **O app abriu com a janela em branco (ou preta). E agora?**
-A interface é desenhada pelo Microsoft Edge WebView2 Runtime, então reinstalar o app não resolve. O app tenta se recuperar sozinho: se a interface não aparecer em 25 s, ele reabre com a aceleração de vídeo desligada. Para forçar esse modo, **segure Shift** enquanto o app abre (ou acrescente `--safe-mode` ao campo *Destino* do atalho). Se continuar em branco, repare o **Microsoft Edge WebView2 Runtime** em Configurações do Windows → Aplicativos → Aplicativos instalados → Modificar → Reparar, reinicie o Windows e atualize o driver de vídeo. [Detalhes](docs/features/webview-recovery.md).
+A interface é desenhada pelo Microsoft Edge WebView2 Runtime, então reinstalar o app não resolve. O app tenta se recuperar sozinho: se a interface não aparecer em 25 s, ele reabre com a aceleração de vídeo desligada. Para forçar esse modo, **segure Shift** enquanto o app abre (ou acrescente `--safe-mode` ao campo *Destino* do atalho). Se continuar em branco, repare o **Microsoft Edge WebView2 Runtime** em Configurações do Windows → Aplicativos → Aplicativos instalados → Modificar → Reparar, reinicie o Windows e atualize o driver de vídeo.
 
 **Como saio do modo de vídeo seguro?**
 Uma faixa amarela no topo do app tem o botão **Voltar ao modo normal**. Se ela não aparecer, apague o arquivo `webview.safemode` que fica junto do `RAMSettings.ini` (por padrão em `%LOCALAPPDATA%\Roblox Account Manager`) e abra o app de novo.
@@ -121,7 +123,7 @@ bun run tauri build      # build de produção (instalador)
 bun run check            # typecheck + todos os testes (vitest + cargo test)
 ```
 
-O primeiro `tauri dev`/`tauri build` compila todas as crates Rust do zero e pode levar alguns minutos; os seguintes são incrementais. A documentação de desenvolvimento fica em [docs/](docs/README.md).
+O primeiro `tauri dev`/`tauri build` compila todas as crates Rust do zero e pode levar alguns minutos; os seguintes são incrementais. Como contribuir: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 # Preview
 Fotos do app com contas de teste. Clique numa para ver em tamanho real.

@@ -8,14 +8,16 @@
   &nbsp;
   <a href="https://github.com/luanmacea/MultiAlt/releases/latest/download/MultiAlt-Full-Setup.msi"><img src="Images/download-full-button.svg" alt="Download full version (Nexus and web server)" width="380"></a>
   <br>
-  <sub>Windows 10/11 · <a href="https://multialt.net/">🌐 website</a> · <a href="https://www.youtube.com/@MultiAltApp">▶ YouTube</a> · <a href="https://discord.gg/NPvyWgKbfH">💬 Discord</a></sub>
+  <sub>Windows 10/11 · <a href="https://multialt.net/">🌐 website</a> · <a href="https://www.youtube.com/@MultiAltApp">▶ YouTube</a> · <a href="https://www.instagram.com/multialt.app/">📷 Instagram</a> · <a href="https://www.tiktok.com/@multialt.app">🎵 TikTok</a> · <a href="https://discord.gg/NPvyWgKbfH">💬 Discord</a></sub>
 </p>
 
 [![Total Downloads](https://img.shields.io/endpoint?url=https://api.multialt.net/badge/downloads.json&label=Total%20Downloads&color=2ea043)](https://github.com/luanmacea/MultiAlt/releases) [![Latest Release Downloads](https://img.shields.io/github/downloads/luanmacea/MultiAlt/latest/total?label=Latest%20Release%20Downloads&color=1f6feb)](https://github.com/luanmacea/MultiAlt/releases/latest) [![Latest Release](https://img.shields.io/github/v/release/luanmacea/MultiAlt?include_prereleases&label=Latest%20Release&color=e36209)](https://github.com/luanmacea/MultiAlt/releases/latest) [![GitHub stars](https://img.shields.io/github/stars/luanmacea/MultiAlt?style=social)](https://github.com/luanmacea/MultiAlt/stargazers)
 
 **⭐ Like MultiAlt? [Star the repo](https://github.com/luanmacea/MultiAlt)** (top right of this page). It's free and made by one person, and every star helps more people find it and keeps the updates coming.
 
-**The multi Roblox account manager built for the best user experience.** Keep all your Roblox accounts in one place, open as many Roblox clients as you want at the same time and play on your alts without ever logging out — with Auto Rejoin, anti-AFK, server finder, friends join, encrypted storage and much more.
+**The multi Roblox account manager built for the best user experience, and a maintained successor to the original Roblox Account Manager (RAM)**, not affiliated with or endorsed by its authors. Keep all your Roblox accounts in one place, open as many Roblox clients as you want at the same time and play on your alts without ever logging out — with Auto Rejoin, anti-AFK, server finder, friends join, encrypted storage and much more.
+
+*MultiAlt is a modified version of [Roblox Account Manager](https://github.com/ic3w0lf22/Roblox-Account-Manager) by ic3w0lf22 and of [its continuation](https://github.com/niccsprojects/Roblox-Account-Manager) by niccdevs, licensed under the GPL-3.0 and changed since June 2026. Not affiliated with or endorsed by them.*
 
 Fast and lightweight: rewritten from scratch in **Rust + TypeScript** with [Tauri](https://tauri.app/). No .NET, no VC++ to install.
 
@@ -100,10 +102,10 @@ Byfron has said multiple clients may be seen as suspicious behavior — turn it 
 It doesn't break Roblox's Terms of Service, but some games forbid alts — check the game's rules first.
 
 **How do I back up my accounts?**
-In the app: Settings → `Backups` ([details](docs/features/backups.md)). The zip includes `AccountData.key` — the backup can't be restored without it — so **if you have no password in the app, anyone with the zip can open your accounts**. If you keep backups in the cloud, set a password first (Settings → `Privacy & security` → `Change Encryption Method` → `Open` → `Pass Lock`).
+In the app: Settings → `Backups`. The zip includes `AccountData.key` — the backup can't be restored without it — so **if you have no password in the app, anyone with the zip can open your accounts**. If you keep backups in the cloud, set a password first (Settings → `Privacy & security` → `Change Encryption Method` → `Open` → `Pass Lock`).
 
 **The app opened with a blank (or black) window. What now?**
-The UI is drawn by Microsoft Edge WebView2 Runtime, so reinstalling the app doesn't help. The app tries to recover: if the UI doesn't show up in 25 s it reopens with video acceleration off. To force that mode, **hold Shift** while the app opens (or add `--safe-mode` to the shortcut's *Target*). If it's still blank, repair **Microsoft Edge WebView2 Runtime** in Windows Settings → Apps → Installed apps → Modify → Repair, restart Windows and update your graphics driver. [Details](docs/features/webview-recovery.md).
+The UI is drawn by Microsoft Edge WebView2 Runtime, so reinstalling the app doesn't help. The app tries to recover: if the UI doesn't show up in 25 s it reopens with video acceleration off. To force that mode, **hold Shift** while the app opens (or add `--safe-mode` to the shortcut's *Target*). If it's still blank, repair **Microsoft Edge WebView2 Runtime** in Windows Settings → Apps → Installed apps → Modify → Repair, restart Windows and update your graphics driver.
 
 **How do I leave safe video mode?**
 A yellow bar at the top of the app has a **Back to normal mode** button. If it doesn't show up, delete the `webview.safemode` file next to `RAMSettings.ini` (by default in `%LOCALAPPDATA%\Roblox Account Manager`) and open the app again.
@@ -135,7 +137,7 @@ bun run tauri build      # production build (installer)
 bun run check            # typecheck + all tests (vitest + cargo test)
 ```
 
-The first `tauri dev`/`tauri build` compiles every Rust crate from scratch and can take a few minutes; later builds are incremental. Developer documentation (in Portuguese) lives in [docs/](docs/README.md).
+The first `tauri dev`/`tauri build` compiles every Rust crate from scratch and can take a few minutes; later builds are incremental. How to contribute: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 # Preview
 Screenshots of the app with test accounts. Click one to see it full size.
