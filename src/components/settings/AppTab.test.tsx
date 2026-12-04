@@ -105,3 +105,33 @@ describe("Settings › App › Uninstall", () => {
     expect(screen.queryByRole("button", { name: "Uninstall MultiAlt…" })).toBeNull();
   });
 });
+
+// Jurídico (02/12/2026): as licenças das dependências pedem o aviso em toda cópia; o exe leva o
+// THIRD-PARTY-NOTICES.md e a tela mostra em Settings › App.
+describe("Settings › App › Open-source licenses", () => {
+  it("opens the notices the exe carries, as they are", async () => {
+    const text = "# Third-party notices\n\n## Rust crates (2)\n- `serde` 1.0.0 — MIT OR Apache-2.0";
+    setInvokeHandler((cmd) => {
+      if (cmd === "get_all_settings") return stored;
+      if (cmd === "get_third_party_notices") return text;
+      return undefined;
+    });
+    render(<Harness />);
+    await userEvent.click(await screen.findByRole("button", { name: "View licenses" }));
+    const box = (await screen.findByTestId("third-party-notices-text")) as HTMLTextAreaElement;
+    expect(box.value).toBe(text);
+    expect(box.readOnly).toBe(true);
+    expect(invokeMock).toHaveBeenCalledWith("get_third_party_notices");
+  });
+
+  it("says so when the notices cannot be read", async () => {
+    setInvokeHandler((cmd) => {
+      if (cmd === "get_all_settings") return stored;
+      if (cmd === "get_third_party_notices") throw new Error("boom");
+      return undefined;
+    });
+    render(<Harness />);
+    await userEvent.click(await screen.findByRole("button", { name: "View licenses" }));
+    expect(await screen.findByText(/Could not load the licenses/)).toBeInTheDocument();
+  });
+});

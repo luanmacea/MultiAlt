@@ -6,7 +6,8 @@
 
 export type CliCommand =
   | { kind: "launch"; account: string; placeId?: number | null }
-  | { kind: "preset"; name: string };
+  | { kind: "preset"; name: string }
+  | { kind: "join"; link: string; account?: string | null };
 
 interface NamedAccount {
   UserID: number;

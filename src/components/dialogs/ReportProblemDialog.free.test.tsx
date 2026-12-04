@@ -57,42 +57,82 @@ describe("Report a problem in the free build", () => {
     expect(within(button).queryByTestId(/pro-badge/)).toBeNull();
   });
 
-  it("one click saves the full report, copies the short one and says reconnect is a PRO feature", async () => {
+  it("one click saves one file with everything, shows exactly that file and copies nothing", async () => {
     renderFree();
     await userEvent.click(screen.getByTestId("report-problem-button"));
     const dialog = await screen.findByTestId("report-problem-dialog");
-    await waitFor(() => expect(within(dialog).getByTestId("report-problem-status")).toHaveTextContent(/^Copied\./));
+    await waitFor(() =>
+      expect(within(dialog).getByTestId("report-problem-status")).toHaveTextContent("Send this file in the MultiAlt Discord.")
+    );
 
-    const saved = invokeMock.mock.calls.find(([cmd]) => cmd === "save_problem_report");
-    const full = (saved?.[1] as { text: string }).text;
-    expect(full).toContain("free build (standard), no PRO");
-    expect(full).toContain("Not attempted: automatic reconnect is a MultiAlt PRO feature");
-    expect(full).toContain("Roblox log around the drop (redacted):");
+    const saves = invokeMock.mock.calls.filter(([cmd]) => cmd === "save_problem_report");
+    expect(saves).toHaveLength(1);
+    const file = (saves[0][1] as { text: string }).text;
+    // O resumo em cima, o relatório completo embaixo, no mesmo arquivo.
+    expect(file.startsWith("MultiAlt problem report - ")).toBe(true);
+    expect(file).toContain("Auto-reconnect: not available (PRO feature");
+    expect(file).toContain("free build (standard), no PRO");
+    expect(file).toContain("Not attempted: automatic reconnect is a MultiAlt PRO feature");
+    expect(file).toContain("Roblox log around the drop (redacted):");
+    expect(file).not.toContain("attach it");
 
-    expect(writeText).toHaveBeenCalledTimes(1);
-    const short = writeText.mock.calls[0][0] as string;
-    expect(short).toContain("Auto-reconnect: not available (PRO feature");
-    expect(short).toContain("multialt-report-2026-11-15_14-05-07.txt (attach it)");
-    expect(within(dialog).getByTestId("report-problem-preview")).toHaveValue(short);
+    // A prévia é o arquivo, caractere por caractere (limpeza inclusa).
+    const preview = within(dialog).getByTestId("report-problem-preview");
+    expect(preview).toHaveValue(file);
+    expect(preview).toHaveAttribute("readonly");
+    expect(preview.className).toMatch(/font-mono/);
     expect(within(dialog).getByTestId("report-problem-file")).toHaveTextContent("multialt-report-2026-11-15_14-05-07.txt");
+
+    // Nada vai para a área de transferência, e não há "copiar" para fazer.
+    expect(writeText).not.toHaveBeenCalled();
+    expect(within(dialog).queryByTestId("report-problem-copy")).toBeNull();
     // Nada de upgrade: não é função paga.
     expect(openUpgradeDialog).not.toHaveBeenCalled();
 
     await userEvent.click(within(dialog).getByTestId("report-problem-open-folder"));
     expect(invokeMock).toHaveBeenCalledWith("open_problem_report_folder", { path: SAVED });
+    await userEvent.click(within(dialog).getByTestId("report-problem-open-discord"));
+    expect(invokeMock.mock.calls.some(([cmd]) => cmd === "open_discord_invite")).toBe(true);
   });
 
-  it("when the clipboard refuses, it says to copy by hand and the text is still there", async () => {
-    writeText.mockRejectedValue(new Error("denied"));
+  it("the preview leaves out saved account names and ids, exactly as the file does", async () => {
+    const data = reportProblemFixture(undefined, true);
+    data.drops[0].message = "alpha (10) was kicked";
+    setInvokeMap({ get_nexus_accounts: [], get_problem_report: data, save_problem_report: SAVED });
+    renderFree();
+    await userEvent.click(screen.getByTestId("report-problem-button"));
+    const dialog = await screen.findByTestId("report-problem-dialog");
+    const preview = await within(dialog).findByTestId("report-problem-preview");
+    const file = (invokeMock.mock.calls.find(([cmd]) => cmd === "save_problem_report")?.[1] as { text: string }).text;
+    expect(preview).toHaveValue(file);
+    expect(file).not.toMatch(/\balpha\b/);
+  });
+
+  it("when saving fails, it says why and offers copying the same text as plan B", async () => {
+    setInvokeMap({
+      get_nexus_accounts: [],
+      get_problem_report: reportProblemFixture(undefined, true),
+      save_problem_report: () => {
+        throw "disk full";
+      },
+    });
     renderFree();
     await userEvent.click(screen.getByTestId("report-problem-button"));
     const dialog = await screen.findByTestId("report-problem-dialog");
     await waitFor(() =>
-      expect(within(dialog).getByTestId("report-problem-status")).toHaveTextContent("Could not copy automatically")
+      expect(within(dialog).getByTestId("report-problem-save-error")).toHaveTextContent("Could not save the file: disk full")
     );
-    expect((within(dialog).getByTestId("report-problem-preview") as HTMLTextAreaElement).value).toContain(
-      "MultiAlt problem report"
-    );
+    expect(writeText).not.toHaveBeenCalled();
+    expect(within(dialog).queryByTestId("report-problem-open-folder")).toBeNull();
+    // Sem arquivo, a tela não fala de mandar o arquivo.
+    expect(dialog).not.toHaveTextContent("you send the file yourself");
+    expect(dialog).toHaveTextContent("you paste it yourself");
+    const preview = within(dialog).getByTestId("report-problem-preview") as HTMLTextAreaElement;
+    expect(preview.value.startsWith("MultiAlt problem report - ")).toBe(true);
+
+    await userEvent.click(within(dialog).getByTestId("report-problem-copy"));
+    expect(writeText).toHaveBeenCalledWith(preview.value);
+    await waitFor(() => expect(within(dialog).getByTestId("report-problem-copy")).toHaveTextContent("Copied"));
   });
 
   it("the Drop report tab stays locked, but the button is still there", async () => {

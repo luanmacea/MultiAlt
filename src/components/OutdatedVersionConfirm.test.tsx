@@ -40,7 +40,7 @@ describe("OutdatedVersionConfirm", () => {
 
   it("switches to the current version with one click", async () => {
     await ask();
-    fireEvent.click(screen.getByRole("button", { name: "Switch to the current version" }));
+    fireEvent.click(screen.getByRole("button", { name: "Stop using this version (removes it as the default)" }));
     await waitFor(() =>
       expect(invokeMock).toHaveBeenCalledWith("answer_outdated_version_confirm", { choice: "switch" })
     );

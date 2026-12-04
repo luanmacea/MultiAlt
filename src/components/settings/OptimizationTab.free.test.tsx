@@ -41,8 +41,7 @@ beforeEach(() => {
       BottingUseSharedClientProfile: "false",
       RestoreRobloxSettingsOnExit: "false",
       UnlockFPS: "true",
-      // "Best size for each monitor" é PRO (13/11/2026): gravado ligado, não
-      // pode desabilitar nada na grátis.
+      // "Best size for each monitor" é grátis (03/12/2026).
       OverrideClientWindowSize: "true",
       GridAutoFit: "true",
     },

@@ -448,21 +448,60 @@ async fn closing_asks_the_browser_and_falls_back_to_closing_the_page() {
 
 #[tokio::test]
 async fn the_login_form_is_filled_with_json_escaped_credentials() {
-    let fake = fake_browser(|_| Reply::Result(json!({ "result": { "value": "clicked" } }))).await;
+    // Both fields already hold our values: two looks in a row, then one press
+    // (03/12/2026: the values have to stick before the button is pressed).
+    let fake = fake_browser(|req| {
+        let expr = req["params"]["expression"].as_str().unwrap_or("");
+        let value = if expr.contains("var look") { json!("ours,ours") } else { json!(true) };
+        Reply::Result(json!({ "result": { "value": value } }))
+    })
+    .await;
     let mut cdp = CdpClient::connect(fake.http_port).await.unwrap();
     let user = "b09_user";
     let pass = "p\"a\\ss');alert(1)//\n";
-    cdp.fill_login(user, pass).await.unwrap();
+    assert!(cdp.fill_login(user, pass).await.unwrap(), "the button was pressed");
 
     let evals: Vec<Value> = fake.sent().into_iter().filter(|f| f["method"] == "Runtime.evaluate").collect();
-    assert_eq!(evals.len(), 1);
+    assert_eq!(evals.len(), 3, "look, look, press");
     let expr = evals[0]["params"]["expression"].as_str().unwrap();
     assert!(expr.contains(&serde_json::to_string(user).unwrap()));
     assert!(expr.contains(&serde_json::to_string(pass).unwrap()), "the password goes in as a JSON string literal");
     assert!(!expr.contains("p\"a\\ss')"), "the raw password must never be pasted into the script");
-    for selector in ["#login-username", "#login-password", "#login-button"] {
+    for selector in ["#login-username", "#login-password"] {
         assert!(expr.contains(selector), "{selector}");
     }
+    let press = evals[2]["params"]["expression"].as_str().unwrap();
+    assert!(press.contains("#login-button") && press.contains("button[type=submit]"));
+    assert!(!press.contains("b09_user"), "the press carries no credential");
+}
+
+/// Auditoria N2 (03/12/2026): fechada a janela (ou o Cancelar) durante o
+/// preenchimento, o `fill_login` olhava 60 vezes (~18 s) antes de largar, e a
+/// fila só via a janela fechada depois disso.
+#[tokio::test]
+async fn the_fill_gives_up_at_once_when_the_browser_goes_away() {
+    let fake = fake_browser(|req| match req["method"].as_str().unwrap_or("") {
+        "Runtime.evaluate" => Reply::Close,
+        _ => Reply::Result(json!({})),
+    })
+    .await;
+    let mut cdp = CdpClient::connect(fake.http_port).await.unwrap();
+    let started = std::time::Instant::now();
+    assert!(cdp.fill_login("u", "p").await.is_err(), "the closed browser comes back as an error");
+    assert!(started.elapsed() < std::time::Duration::from_secs(2), "took {:?}", started.elapsed());
+}
+
+#[tokio::test]
+async fn waiting_for_the_form_stops_at_once_when_the_browser_goes_away() {
+    let fake = fake_browser(|req| match req["method"].as_str().unwrap_or("") {
+        "Runtime.evaluate" => Reply::Close,
+        _ => Reply::Result(json!({})),
+    })
+    .await;
+    let mut cdp = CdpClient::connect(fake.http_port).await.unwrap();
+    let started = std::time::Instant::now();
+    assert!(!cdp.wait_for_selector("#login-username", 40).await);
+    assert!(started.elapsed() < std::time::Duration::from_secs(2), "took {:?}", started.elapsed());
 }
 
 #[tokio::test]

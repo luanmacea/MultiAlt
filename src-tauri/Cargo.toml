@@ -22,7 +22,7 @@ tauri-build = "2"
 # para as duas edições, ou direto no `full` se for segurada por marcação de
 # scanner; o release-workflow.test.mjs falha se alguma ficar fora do `full`.
 default = ["full"]
-standard = ["avatar-batch", "window-snapshot"]
+standard = ["avatar-batch", "window-snapshot", "roblox-web"]
 full = ["standard", "nexus", "webserver"]
 # Só na edição completa.
 nexus = []
@@ -38,6 +38,15 @@ avatar-batch = []
 # Python. A cópia da tela (BitBlt) e a memória compartilhada continuam só no
 # `python-scripts`: a build grátis leva só o PrintWindow e o GetDIBits.
 window-snapshot = ["dep:png", "windows-sys/Win32_Storage_Xps"]
+# Aba Webview da Choose Game (docs/features/roblox-webview.md): as travas
+# nativas do WebView2 do roblox.com — cancelar todo protocolo externo
+# (`roblox-player:` nunca vai para o Windows), desligar o postMessage e recusar
+# logout/troca de senha que derrubariam a sessão guardada da conta. Os dois
+# crates já estão no Cargo.lock pelo wry, nas mesmas versões e features, mas o
+# código que os chama é novo no exe: o build de release tem que voltar ao
+# scan de antivírus (CLAUDE.md). Nas duas edições (via `standard`) desde
+# 03/12/2026, quando a aba ficou grátis; antes só na build PRO.
+roblox-web = ["dep:webview2-com", "dep:windows"]
 
 [dependencies]
 # --- Tauri e plugins ---
@@ -114,7 +123,7 @@ features = [
 ]
 
 [target.'cfg(windows)'.dependencies]
-# Feature `roblox-web` (só PRO): mesmas versões que o wry já usa.
+# Feature `roblox-web` (nas duas edições): mesmas versões que o wry já usa.
 webview2-com = { version = "0.38", optional = true }
 windows = { version = "0.61", optional = true, features = ["Win32_System_Com"] }
 

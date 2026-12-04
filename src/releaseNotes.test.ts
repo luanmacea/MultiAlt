@@ -91,6 +91,27 @@ describe("notesForUpdateDialog (compartilhada com a janela de atualização)", (
 });
 
 describe("changelogNotes — o que a página de novidades mostra de cada versão", () => {
+  // Dono, 29/11/2026: a v3.0.0 sumiu da página. O texto dela (escrito à mão, versão de série nova) abre com
+  // "## What is new in 3.0", e a página só lia "## What's Changed".
+  it("lê também o título das versões de série nova ('## What is new in 3.0' / '## What's new')", () => {
+    const v300 = [
+      "<!-- release-kind: major -->",
+      "**🚀 Major update**",
+      "",
+      "## What is new in 3.0",
+      "",
+      "- **Easy Setup**: tell MultiAlt how many accounts you want to run.",
+      "- **Lots of fixes** for the problems you reported.",
+      "",
+      "## Download",
+      "",
+      "**[Download MultiAlt-Setup.msi](https://example.test/x.msi)**",
+    ].join("\n");
+    expect(changelogNotes(v300)).toBe("- **Easy Setup**: tell MultiAlt how many accounts you want to run.\n- **Lots of fixes** for the problems you reported.");
+    expect(changelogNotes("## What's new\n\n- Fixed: x.\n")).toBe("- Fixed: x.");
+    expect(releaseKindOf(v300)).toBe("major");
+  });
+
   it("de uma release de hoje, fica só com a lista simples", () => {
     expect(changelogNotes(PLAIN_BODY)).toBe(
       "- New menu on the left, with every screen named.\n- New language: Spanish."
@@ -332,5 +353,30 @@ describe("fetchReleaseHistory", () => {
     resetReleaseHistoryCache();
     fetchMock.mockResolvedValue(jsonResponse({ weird: true }));
     await expect(fetchReleaseHistory()).rejects.toMatchObject({ kind: "unavailable" });
+  });
+});
+
+// "Now free" (03/12/2026): o bloco em destaque chega inteiro e primeiro ao What's new do app.
+describe("changelogNotes keeps the Now free block", () => {
+  it("returns the ### Now free block first, before the other items", () => {
+    const body = [
+      "<!-- release-kind: mixed -->",
+      "**📦 General update**",
+      "",
+      "## What's Changed",
+      "",
+      "### 🎁 Now free",
+      "- Avatars",
+      "",
+      "- Fixed: a",
+      "",
+      "<details>",
+      "<summary>Technical details</summary>",
+      "",
+      "list",
+      "",
+      "</details>",
+    ].join("\n");
+    expect(changelogNotes(body)).toBe("### 🎁 Now free\n- Avatars\n\n- Fixed: a");
   });
 });

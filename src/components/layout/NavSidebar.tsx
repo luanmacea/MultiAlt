@@ -12,6 +12,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   ScrollText,
+  Server,
   Settings,
   Shirt,
   Sparkles,
@@ -25,7 +26,8 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { useStore, type AppPage } from "../../store";
 import { useTr } from "../../i18n/text";
-import { ENABLE_GROUPS, ENABLE_HELP_BUTTON, ENABLE_NEXUS } from "../../featureFlags";
+import { ENABLE_GROUPS, ENABLE_HELP_BUTTON, ENABLE_NEXUS, ENABLE_WEBSERVER } from "../../featureFlags";
+import { FullEditionBadge } from "../edition/FullEditionBadge";
 import { Tooltip } from "../ui/Tooltip";
 import { IS_PRO_BUILD } from "../../pro/edition";
 import { ProBadge } from "../../pro/ProBadge";
@@ -86,6 +88,8 @@ interface NavItemDef {
   tour?: string;
   /** Função PRO: o item leva o selo PRO nas duas builds (na grátis abre a tela de bloqueio). */
   proFeature?: ProFeatureCode;
+  /** Função da versão completa (grátis) ausente desta build: leva o selo FULL e abre a explicação. */
+  fullEdition?: boolean;
   /** O convite para o PRO: destacado na cor da marca (tinted), não um item comum. */
   cta?: boolean;
 }
@@ -115,12 +119,16 @@ const navGroups = (): NavItemDef[][] => [
     { page: "live", label: "Live", icon: Radio, proFeature: "live" },
   ],
   [
-    { page: "avatars", label: "Avatars", icon: Shirt, proFeature: "avatars" },
+    // Avatares grátis (docs/features/avatars.md). Grátis desde 03/12/2026 (dono).
+    { page: "avatars", label: "Avatars", icon: Shirt },
     // Entrar em grupos com várias contas (docs/features/groups.md). PRO.
     ...(ENABLE_GROUPS ? [{ page: "groups" as const, label: "Groups", icon: UsersRound, proFeature: "groups" as const }] : []),
     { page: "scripts", label: "Scripts", icon: TerminalSquare },
     { page: "theme", label: "Theme", icon: Palette },
-    ...(ENABLE_NEXUS ? [{ page: "nexus" as const, label: "Nexus", icon: Layers }] : []),
+    // Nas duas edições (dono, 03/12/2026): na padrão leva o selo FULL e a página explica e oferece a troca.
+    { page: "nexus", label: "Nexus", icon: Layers, fullEdition: !ENABLE_NEXUS },
+    // A API HTTP local, ao lado do Nexus: setup guiado e depois as opções (dono, 01/12/2026).
+    { page: "webserver", label: "Web Server", icon: Server, fullEdition: !ENABLE_WEBSERVER },
     { page: "settings", label: "Settings", icon: Settings, tour: "nav-settings" },
   ],
 ];
@@ -169,6 +177,24 @@ export function NavSidebar() {
   }, []);
 
   const running = store.launchedByProgram.size;
+
+  // Console (dono, 29/11/2026): avisos e erros que chegaram desde a última vez que a pessoa abriu o Console viram um
+  // contador no botão, como notificação. Abrir o Console zera; o que chega com ele aberto não conta.
+  const logs = store.launchLogs;
+  const lastLogId = logs.length ? logs[logs.length - 1].id : -1;
+  const onConsole = store.activePage === "console";
+  const [consoleSeenId, setConsoleSeenId] = useState(-1);
+  useEffect(() => {
+    if (onConsole) setConsoleSeenId(lastLogId);
+  }, [onConsole, lastLogId]);
+  const seenId = onConsole ? lastLogId : consoleSeenId;
+  let consoleProblems = 0;
+  let consoleHasError = false;
+  for (const l of logs) {
+    if (l.id <= seenId || (l.level !== "warn" && l.level !== "error")) continue;
+    consoleProblems++;
+    if (l.level === "error") consoleHasError = true;
+  }
   const afkOn = store.afkStatus?.active === true || store.bottingStatus?.active === true;
 
   function trailing(page: AppPage): { visual: ReactNode; spoken: string | null } {
@@ -180,6 +206,28 @@ export function NavSidebar() {
           </span>
         ),
         spoken: null,
+      };
+    }
+    if (page === "console" && consoleProblems > 0) {
+      const tone = consoleHasError ? "error" : "warn";
+      const color = consoleHasError ? "var(--status-invalid)" : "var(--status-launching)";
+      return {
+        visual: (
+          <span
+            data-testid="nav-console-problems"
+            data-tone={tone}
+            aria-hidden="true"
+            style={{ backgroundColor: color }}
+            className={
+              collapsed
+                ? "absolute -top-1 -end-1 min-w-[16px] h-[16px] px-1 rounded-full text-[11px] font-bold leading-[16px] text-center text-white tabular-nums shadow-[0_0_0_2px_var(--surface-sidebar)]"
+                : "ms-auto min-w-[20px] rounded-full px-[6px] py-px text-center text-[11.5px] font-bold leading-[16px] text-white tabular-nums"
+            }
+          >
+            {consoleProblems > 99 ? "99+" : consoleProblems}
+          </span>
+        ),
+        spoken: t("{{count}} new problems", { count: consoleProblems }),
       };
     }
     if (page === "session" && running > 0) {
@@ -252,6 +300,12 @@ export function NavSidebar() {
             <span className="sr-only">{`, ${t("PRO feature")}`}</span>
           ) : (
             <ProBadge feature={item.proFeature} className="ms-auto" />
+          )
+        ) : item.fullEdition ? (
+          collapsed ? (
+            <span className="sr-only">{`, ${t("Free in the full version")}`}</span>
+          ) : (
+            <FullEditionBadge className="ms-auto" />
           )
         ) : null}
         {extra.spoken ? <span className="sr-only">{`, ${extra.spoken}`}</span> : null}

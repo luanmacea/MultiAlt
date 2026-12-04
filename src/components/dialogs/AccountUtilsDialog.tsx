@@ -1,12 +1,11 @@
-import { lazy, Suspense, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useStore } from "../../store";
 import { useTr } from "../../i18n/text";
 import { useModalClose } from "../../hooks/useModalClose";
-import { IS_PRO_BUILD } from "../../pro/edition";
-import { ProLockedRow } from "../../pro/ProLockedRow";
 import type { Account } from "../../types";
 import { Dialog, DialogSection } from "../ui/Dialog";
+import { CopyAvatarSection } from "./CopyAvatarSection";
 import { AccountProfileHero, type Loadable, type ProfileCounts, type RobloxUserInfo } from "./AccountProfileHero";
 import { AvatarTab } from "./accountUtils/AvatarTab";
 import { PlacesTab } from "./accountUtils/PlacesTab";
@@ -16,12 +15,6 @@ import { SocialTab } from "./accountUtils/SocialTab";
 import { ACCOUNT_UTILS_TABS, errorToastText, type AccountUtilsTab } from "./accountUtils/helpers";
 
 export { parseUniverseIdInput, validateAvatarJson, type AccountUtilsTab } from "./accountUtils/helpers";
-
-// Copiar o avatar para outras contas é do PRO: na build grátis o código nem
-// entra no pacote (a constante de build vira `false` e o import some).
-const CopyAvatarSection = IS_PRO_BUILD
-  ? lazy(() => Promise.resolve({} as Record<string, import("react").ComponentType<any> & ((...args: any[]) => any) & Record<string, any>>).then((m) => ({ default: m.CopyAvatarSection })))
-  : null;
 
 const TAB_LABEL: Record<AccountUtilsTab, string> = {
   profile: "Profile",
@@ -106,17 +99,15 @@ function AccountUtilsBody({ account, closing, onClose }: { account: Account; clo
       (v) => setInvitePrivacy(typeof v === "string" && INVITE_VALUES.includes(v) ? v : null),
       () => setInvitePrivacy(null)
     );
-    if (IS_PRO_BUILD) {
-      read(
-        "get_account_report",
-        { userId },
-        (v) => {
-          const value = asObject<{ premium?: { value?: unknown } }>(v)?.premium?.value;
-          setPremium(typeof value === "boolean" ? value : null);
-        },
-        () => setPremium(null)
-      );
-    }
+    read(
+      "get_account_report",
+      { userId },
+      (v) => {
+        const value = asObject<{ premium?: { value?: unknown } }>(v)?.premium?.value;
+        setPremium(typeof value === "boolean" ? value : null);
+      },
+      () => setPremium(null)
+    );
 
     return () => {
       alive = false;
@@ -191,14 +182,9 @@ function AccountUtilsBody({ account, closing, onClose }: { account: Account; clo
   const tabId = (id: AccountUtilsTab) => `${baseId}-tab-${id}`;
 
   const copyAvatar = (
-    <DialogSection title="Copy this avatar to other accounts" proFeature={CopyAvatarSection ? "avatars" : undefined}>
-      {CopyAvatarSection ? (
-        <Suspense fallback={null}>
-          <CopyAvatarSection sourceUserId={userId} />
-        </Suspense>
-      ) : (
-        <ProLockedRow feature="avatars" testId="pro-locked-copy-avatar" />
-      )}
+    // Grátis desde 03/12/2026 (dono), nas duas builds.
+    <DialogSection title="Copy this avatar to other accounts">
+      <CopyAvatarSection sourceUserId={userId} />
     </DialogSection>
   );
 

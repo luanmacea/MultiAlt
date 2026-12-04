@@ -1576,6 +1576,28 @@ mod backups_tests {
         assert!(resolve_entry_target(&layout, GAME_LISTS_FILE_NAME).is_some());
     }
 
+    /// Fork (03/12/2026): a soma do resumo do dia no Discord ficava fora do
+    /// backup, e restaurar zerava o tempo de jogo do dia. Volta sem reiniciar:
+    /// a restauração faz o laço do Discord esquecer a soma da memória e reler
+    /// o arquivo (`forget_discord_stats_if_restored`, só na PRO).
+    #[test]
+    fn restoring_a_backup_brings_the_discord_daily_summary_back() {
+        const STATS: &str = "RAMDiscordStats.json";
+        let layout = temp_layout("discord-stats");
+        let saved = r#"{"sinceMs":1,"accounts":{"7":{"secs":3600,"drops":2}},"games":{"606849621":3600}}"#;
+        std::fs::write(layout.data_dir.join(STATS), saved).unwrap();
+
+        let entry = create_backup_in(&layout, None, false, chrono::Utc::now()).unwrap();
+        assert!(entry.files.iter().any(|f| f == STATS), "{:?}", entry.files);
+
+        std::fs::write(layout.data_dir.join(STATS), "{}").unwrap();
+        let zip_path = resolve_backup_path(&layout.backups_dir(), &entry.id).unwrap();
+        let outcome = restore_backup_archive(&layout, &zip_path).unwrap();
+        assert!(outcome.restored.iter().any(|f| f == STATS));
+        assert_eq!(std::fs::read_to_string(layout.data_dir.join(STATS)).unwrap(), saved);
+        assert!(restart_reasons_for(&outcome.restored).is_empty());
+    }
+
     /// Presets de launch (ideia 13): entram no zip e voltam sem reiniciar (o
     /// store relê o disco a cada leitura).
     #[test]

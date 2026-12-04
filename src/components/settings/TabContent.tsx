@@ -17,7 +17,7 @@ import { TAB_ORDER, type TabId } from "./tabs";
 import { UpdatesTab } from "./UpdatesTab";
 import { VersionsTab } from "./VersionsTab";
 import { WatcherTab } from "./WatcherTab";
-import { WebServerTab } from "./WebServerTab";
+import { WebServerMoved } from "./WebServerTab";
 
 type TabContentProps = {
   /** The section on screen; the others stay mounted, hidden. */
@@ -73,7 +73,7 @@ export function TabContent({ activeTab, s, loaded, onRequestEncryptionSetup }: T
       case "developer":
         return <DeveloperTab s={s} />;
       case "webserver":
-        return <WebServerTab s={s} />;
+        return <WebServerMoved />;
       case "watcher":
         return <WatcherTab s={s} />;
       case "generator":

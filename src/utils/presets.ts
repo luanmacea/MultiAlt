@@ -3,7 +3,7 @@
  * o rascunho de um preset novo e o texto do próximo horário. Ver
  * docs/features/presets.md.
  */
-import type { LaunchPreset, PresetSchedule } from "../types";
+import type { CurrentSession, LaunchPreset, PresetSchedule } from "../types";
 import type { FavoriteGame } from "../components/server-list/types";
 import { parsePrivateServerCode } from "./privateServerCode";
 
@@ -28,6 +28,31 @@ export function newPresetDraft(userIds: number[], placeId = 0, jobId = ""): Laun
     arrangeGrid: false,
     schedule: null,
   };
+}
+
+/**
+ * "Salvar o que está rodando como preset" (ideia 81, 02/12/2026): as contas que estão num jogo agora, com o jogo. Um
+ * preset tem um jogo só, então vale o jogo com mais contas (empate: o que aparece primeiro); as outras ficam de fora
+ * e são contadas em `elsewhere`, para a tela avisar. O servidor não vai junto: o de agora some quando esvazia.
+ */
+export function presetDraftFromRunning(sessions: Iterable<Pick<CurrentSession, "userId" | "placeId">>): {
+  draft: LaunchPreset | null;
+  elsewhere: number;
+} {
+  const byPlace = new Map<number, number[]>();
+  for (const s of sessions) {
+    if (!(s.placeId > 0)) continue;
+    const ids = byPlace.get(s.placeId) ?? [];
+    if (!ids.includes(s.userId)) ids.push(s.userId);
+    byPlace.set(s.placeId, ids);
+  }
+  let best: [number, number[]] | null = null;
+  for (const entry of byPlace) {
+    if (!best || entry[1].length > best[1].length) best = entry;
+  }
+  if (!best) return { draft: null, elsewhere: 0 };
+  const total = [...byPlace.values()].reduce((sum, ids) => sum + ids.length, 0);
+  return { draft: newPresetDraft(best[1], best[0]), elsewhere: total - best[1].length };
 }
 
 /**

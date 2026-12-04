@@ -373,7 +373,15 @@ async fn launch_account_for_cycle(
         .map(|raw| raw.trim().to_owned())
         .filter(|v| !v.is_empty());
     let (base_path, version_id) =
-        resolve_launch_install(app, user_id, wanted_version.as_deref(), &settings, &catalog, false).await;
+        resolve_launch_install(
+            app,
+            user_id,
+            wanted_version.as_deref(),
+            &settings,
+            &catalog,
+            OutdatedPrompt::Unattended { can_ask: false, attempt: 1 },
+        )
+        .await;
     // The cycle never runs isolation, so the install is never wiped under it.
     let old_join = resolve_use_old_join(false, old_join_setting, version_id.as_deref());
     let job = resolve_launch_job(job_id, false, "");

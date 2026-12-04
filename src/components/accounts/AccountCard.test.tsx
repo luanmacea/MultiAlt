@@ -414,3 +414,32 @@ describe("Accounts list view — columns", () => {
     await waitFor(() => expect(within(card(1)).getByText("****")).toBeInTheDocument());
   });
 });
+
+// Relato do dono (03/12/2026): depois de reabrir o app, "Account locked" voltava como "Offline". O resultado gravado
+// da conferência volta para a lista (o store junta o gravado com o desta sessão) e diz de quando ele é.
+describe("Accounts grid — the saved check result", () => {
+  it("a locked account says when it was checked", async () => {
+    const at = new Date(Date.now() - 2 * 3_600_000).toISOString();
+    const locked = { state: "locked" as const, until: null, note: null, punishment: null };
+    setInvokeMap({ get_current_sessions: () => [], get_last_places: () => [] });
+    setStore({
+      accounts: [makeAccount({ UserID: 1, Username: "alpha", LastCheck: { At: at, Moderation: locked } })],
+      settings: defaultSettings(),
+      moderationByUserId: new Map([[1, locked]]),
+    });
+    render(<AccountList />);
+    const line = card(1).querySelector(".acct-card-status") as HTMLElement;
+    await waitFor(() => expect(line).toHaveTextContent("Account locked"));
+    expect(line).toHaveTextContent("checked 2h ago");
+  });
+
+  it("without a saved check there is no 'checked' line", async () => {
+    const locked = { state: "locked" as const, until: null, note: null, punishment: null };
+    setInvokeMap({ get_current_sessions: () => [], get_last_places: () => [] });
+    setStore({ accounts: [makeAccount({ UserID: 1, Username: "alpha" })], settings: defaultSettings(), moderationByUserId: new Map([[1, locked]]) });
+    render(<AccountList />);
+    const line = card(1).querySelector(".acct-card-status") as HTMLElement;
+    await waitFor(() => expect(line).toHaveTextContent("Account locked"));
+    expect(line).not.toHaveTextContent("checked");
+  });
+});

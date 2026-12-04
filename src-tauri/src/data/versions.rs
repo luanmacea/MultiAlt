@@ -95,6 +95,10 @@ pub struct VersionEntry {
     pub last_launched_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub user_label: Option<String>,
+    /// A pessoa mantém esta versão de propósito, mesmo velha (o executor dela só roda nela; cliente PRO com o Volt,
+    /// 01/12/2026): o launch e o Auto Rejoin abrem sem perguntar. Só vai para o arquivo quando ligado.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_outdated: bool,
 }
 
 impl VersionEntry {
@@ -272,6 +276,17 @@ impl VersionsCatalogStore {
         self.commit(&mut state, next)
     }
 
+    /// Liga ou desliga o "manter esta versão" (`keep_outdated`) da versão `version_id` (`"<canal>:<hash>"`).
+    pub fn set_keep_outdated(&self, version_id: &str, keep: bool) -> Result<(), String> {
+        let mut state = self.lock();
+        let mut next = state.file.clone();
+        let Some(entry) = next.installed.iter_mut().find(|e| e.version_id() == version_id) else {
+            return Err("Version not found in catalog".to_string());
+        };
+        entry.keep_outdated = keep;
+        self.commit(&mut state, next)
+    }
+
     /// Anota que a versão acabou de abrir (o launch chama quando o PID
     /// aparece). Versão desconhecida ou falha de gravação: nada acontece.
     pub fn touch_launched(&self, channel: &str, version_hash: &str) {
@@ -422,6 +437,7 @@ mod versions_atomic_tests {
             installed_at: None,
             last_launched_at: None,
             user_label: None,
+            keep_outdated: false,
         };
         assert_eq!(entry.version_id(), "LIVE:version-abc123");
     }
@@ -472,6 +488,7 @@ mod versions_catalog_tests {
             installed_at: Some(Utc::now()),
             last_launched_at: None,
             user_label: None,
+            keep_outdated: false,
         }
     }
 
@@ -687,6 +704,14 @@ mod versions_catalog_tests {
 
         let reloaded = VersionsCatalogStore::new(s.file_path.clone());
         assert_eq!(reloaded.find("LIVE:hash1").unwrap().user_label, None);
+
+        // "Manter esta versão" (01/12/2026): grava, relê e só vai para o arquivo quando ligado.
+        s.set_keep_outdated("LIVE:hash1", true).unwrap();
+        assert!(s.find("LIVE:hash1").unwrap().keep_outdated);
+        assert!(std::fs::read_to_string(&s.file_path).unwrap().contains("\"keepOutdated\": true"));
+        s.set_keep_outdated("LIVE:hash1", false).unwrap();
+        assert!(!std::fs::read_to_string(&s.file_path).unwrap().contains("keepOutdated"));
+        assert!(s.set_keep_outdated("LIVE:ghost", true).is_err());
     }
 
     #[test]

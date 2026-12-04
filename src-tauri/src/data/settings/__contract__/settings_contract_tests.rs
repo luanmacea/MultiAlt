@@ -883,6 +883,7 @@ fn the_data_files_and_folders_keep_their_names() {
             "RAMRecordings.json",
             "RAMSessionHistory.jsonl",
             "AccountControlData.json",
+            "RAMDiscordStats.json",
         ]
     );
     assert_eq!(DATA_DIRS, &["RAMThemeFonts", "python", "javascript"]);

@@ -183,6 +183,23 @@ async fn versions_list_remote() -> Result<serde_json::Value, String> {
     }
 }
 
+/// Os executores do weao.xyz com a build do Roblox de cada um (ideia 75,
+/// 02/12/2026): a tela "My executor needs a specific version" deixa escolher
+/// o executor em vez de colar o hash. Fora do ar, erro: a tela fica com o
+/// campo de colar.
+#[tauri::command]
+async fn versions_executor_list() -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let list = platform::windows::fetch_executor_list().await?;
+        serde_json::to_value(list).map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("Available on Windows only".to_string())
+    }
+}
+
 /// "Check for updates" de Settings › Versions: cada versão do catálogo contra
 /// a build atual do canal dela. Só lê.
 #[tauri::command]
@@ -312,6 +329,20 @@ fn versions_set_label(
     Ok(())
 }
 
+/// "Manter esta versão": abre mesmo velha, sem perguntar, no launch e no Auto Rejoin (executor que só roda nela;
+/// 01/12/2026). `keep = false` desfaz (Settings › Versions).
+#[tauri::command]
+fn versions_set_keep_outdated(
+    app: tauri::AppHandle,
+    catalog: tauri::State<'_, VersionsCatalogStore>,
+    version_id: String,
+    keep: bool,
+) -> Result<(), String> {
+    catalog.set_keep_outdated(version_id.trim(), keep)?;
+    announce_versions_changed(&app);
+    Ok(())
+}
+
 #[tauri::command]
 fn versions_open_folder(
     catalog: tauri::State<'_, VersionsCatalogStore>,
@@ -352,7 +383,12 @@ mod versions_command_tests {
     fn every_change_to_the_catalog_or_the_default_announces_versions_changed() {
         assert_eq!(VERSIONS_CHANGED_EVENT, "versions-changed");
         let src = include_str!("versions.rs").replace("\r\n", "\n");
-        for signature in ["fn versions_uninstall(", "fn versions_set_default(", "fn versions_set_label("] {
+        for signature in [
+            "fn versions_uninstall(",
+            "fn versions_set_default(",
+            "fn versions_set_label(",
+            "fn versions_set_keep_outdated(",
+        ] {
             assert!(
                 fn_body(&src, signature).contains("announce_versions_changed(&app)"),
                 "{signature} must announce versions-changed"
@@ -460,6 +496,7 @@ mod versions_command_tests {
             installed_at: None,
             last_launched_at: None,
             user_label: None,
+            keep_outdated: false,
         }
     }
 
@@ -540,6 +577,7 @@ mod b04_decision_versions_tests {
             installed_at: None,
             last_launched_at: None,
             user_label: None,
+            keep_outdated: false,
         }
     }
 

@@ -92,3 +92,25 @@ describe("release notes — contributor avatars only from GitHub", () => {
     expect(renderLine(line)).toEqual({ imgs: [], links: [], text: "@who" });
   });
 });
+
+// Pedido do dono (03/12/2026): o bloco "Now free" das notas sai em destaque.
+describe("release notes — the 'Now free' block stands out", () => {
+  it("renders the heading and its list inside a highlighted box", () => {
+    render(<div>{renderReleaseNotes(joinLines("### 🎁 Now free", "- Avatars", "- WebView", "", "- Fixed: a bug"))}</div>);
+    const box = screen.getByTestId("now-free-block");
+    expect(box).toHaveTextContent("Now free");
+    expect(box).toHaveTextContent("Avatars");
+    expect(box).toHaveTextContent("WebView");
+    expect(box).not.toHaveTextContent("Fixed: a bug");
+  });
+
+  it("the PRO wording is highlighted too", () => {
+    render(<div>{renderReleaseNotes(joinLines("### 🎁 Now also in the free version", "- Avatars"))}</div>);
+    expect(screen.getByTestId("now-free-block")).toHaveTextContent("Avatars");
+  });
+
+  it("any other heading stays a plain heading", () => {
+    render(<div>{renderReleaseNotes(joinLines("### Other changes", "- Fixed: a bug"))}</div>);
+    expect(screen.queryByTestId("now-free-block")).toBeNull();
+  });
+});

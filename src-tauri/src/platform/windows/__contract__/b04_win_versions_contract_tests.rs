@@ -77,6 +77,8 @@ fn b04_builds_come_only_from_the_roblox_setup_cdn() {
     for url in lit.iter().filter(|l| l.contains("://")) {
         let ok = url.starts_with("https://setup-aws.rbxcdn.com")
             || url.starts_with("https://weao.xyz/api/versions/")
+            // The executor list (ideia 75, 02/12/2026): same host, version fields only.
+            || url == "https://weao.xyz/api/status/exploits"
             || url.contains("<BaseUrl>http://www.roblox.com</BaseUrl>");
         assert!(ok, "unexpected URL literal {url:?}");
     }
@@ -340,6 +342,7 @@ fn b04_the_launch_folder_falls_through_with_a_notice_and_never_refuses() {
         installed_at: None,
         last_launched_at: None,
         user_label: None,
+        keep_outdated: false,
     };
     catalog.upsert(mk("version-good", &good_dir)).unwrap();
     catalog.upsert(mk("version-nofiles", &empty_dir)).unwrap();

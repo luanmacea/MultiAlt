@@ -3,7 +3,6 @@ import { tr } from "../i18n/text";
 import { useConfirmWithOptOut } from "./usePrompt";
 import { invoke } from "@tauri-apps/api/core";
 import { accountLabel } from "../utils/accountName";
-import { IS_PRO_BUILD } from "../pro/edition";
 import { useStore } from "../store";
 
 /**
@@ -38,7 +37,7 @@ export function presenceLabelKey(type: number): string {
 }
 
 /**
- * The Webview tab (PRO) keeps its account signed in on roblox.com, which Roblox
+ * The Webview tab keeps its account signed in on roblox.com, which Roblox
  * reports as "Online". That is not a game session, so it is not a reason to
  * warn: drops the website presence (type 1) of those ids. Mutates `presence`.
  */
@@ -93,7 +92,7 @@ export function useJoinOnlineWarning() {
         if (ids.includes(id) && (presence.get(id) ?? 0) < 2) presence.set(id, 2);
       }
 
-      if (IS_PRO_BUILD && ids.some((id) => presence.get(id) === 1)) {
+      if (ids.some((id) => presence.get(id) === 1)) {
         let webviewIds: number[] = [];
         try {
           webviewIds = (await invoke<number[] | null>("roblox_web_site_presence")) ?? [];

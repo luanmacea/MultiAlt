@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import type { FavoriteGame } from "./types";
+import { isPlausibleVipLink } from "./vipLinkFormat";
 
 /**
  * O estado da conferência dos links VIP salvos (PRO, `vip_link_check`;
@@ -101,7 +102,8 @@ export function savedVipLinks(favorites: FavoriteGame[]): string[] {
   for (const game of favorites) {
     for (const vip of game.vipServers ?? []) {
       const link = vip.link.trim();
-      if (link && !seen.has(link)) {
+      // Texto que não é link VIP nem vai ao Roblox: a linha dele já mostra o aviso de formato.
+      if (link && !seen.has(link) && isPlausibleVipLink(link)) {
         seen.add(link);
         links.push(link);
       }

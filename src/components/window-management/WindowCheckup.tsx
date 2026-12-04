@@ -3,9 +3,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { Check, ClipboardCopy, RotateCw, Stethoscope } from "lucide-react";
 import { useStore } from "../../store";
 import { useTr } from "../../i18n/text";
-import { IS_PRO_BUILD } from "../../pro/edition";
-import { ProBadge } from "../../pro/ProBadge";
-import { openUpgradeDialog } from "../../pro/upgradeDialogState";
 import { Button } from "../ui/Button";
 import { TaskChecklist } from "../ui/TaskChecklist";
 import { useTaskPacing } from "../ui/useTaskPacing";
@@ -93,13 +90,7 @@ export function WindowCheckup() {
           await store.updateSetting("General", "AutoArrangeGrid", "true");
           break;
         case "enableBestSize":
-          // PRO: na build grátis a chave nem existe no código (pro-canary).
-          if (IS_PRO_BUILD) {
-            await store.updateSetting("General", "GridAutoFit", "true");
-          } else {
-            openUpgradeDialog("best_window_size");
-            done = false;
-          }
+          await store.updateSetting("General", "GridAutoFit", "true");
           break;
       }
       if (done) setApplied((prev) => new Set(prev).add(key));
@@ -191,8 +182,6 @@ export function WindowCheckup() {
                         {f.fixes.map((fix) => {
                           const key = fixKey(f.code, fix);
                           const isDone = applied.has(key);
-                          // "Best size" é PRO: o selo fica no botão nas duas builds.
-                          const isPro = fix.kind === "enableBestSize";
                           return (
                             <Button
                               key={key}
@@ -203,7 +192,6 @@ export function WindowCheckup() {
                             >
                               {isDone ? <Check size={13} strokeWidth={2.4} aria-hidden="true" /> : null}
                               {isDone ? t("Done") : fixLabel(t, fix, monitorLabel)}
-                              {isPro ? <ProBadge feature="best_window_size" /> : null}
                             </Button>
                           );
                         })}

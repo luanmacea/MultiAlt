@@ -185,6 +185,16 @@ fn join_link_is_server_type(link_type: Option<&str>) -> bool {
 
 /// Follows one redirect for `ro.blox.com`-style short links.
 async fn join_link_follow_short_link(url: &str) -> Option<String> {
+    // Portão de dab5bbdb: só se segue link curto de host do Roblox. Um link de
+    // qualquer outro site (vindo do `--join`, por exemplo) não é buscado: o app
+    // não revela o IP nem que está aberto a um endereço arbitrário.
+    // O host das APIs (`endpoints::host`) também vale: é o próprio Roblox em
+    // produção e o servidor de mentira nos testes. Com a barra, para
+    // `www.roblox.com.outro.site` não passar.
+    let api_host = format!("{}/", crate::api::endpoints::host("www"));
+    if !join_link_short_host_allowed(url) && !url.trim().starts_with(&api_host) {
+        return None;
+    }
     let response = no_redirect_client().get(url).send_noting().await.ok()?;
     let location = response.headers().get(reqwest::header::LOCATION)?;
     location.to_str().ok().map(|v| v.to_string())
@@ -211,6 +221,22 @@ fn join_link_target_from_invite(data: &serde_json::Value) -> Option<JoinTarget> 
         inviter_id: data["inviterId"].as_i64(),
         note: (!status.is_empty() && !status.eq_ignore_ascii_case("Valid")).then_some(status),
     })
+}
+
+/// O link curto pode ser seguido? Só `http(s)` para `ro.blox.com`, `roblox.com`
+/// ou um subdomínio dele (nunca `roblox.com.outro.site`).
+fn join_link_short_host_allowed(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url.trim()) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let host = host.to_ascii_lowercase();
+    host == "ro.blox.com" || host == "roblox.com" || host.ends_with(".roblox.com")
 }
 
 /// Resolves a pasted link into a launch target, calling Roblox only when the
@@ -967,5 +993,28 @@ mod share_link_csrf_tests {
         assert_eq!(target.kind, "invite");
         assert_eq!(target.place_id, 606_849_621);
         assert_eq!(target.job_id, "job-after-retry");
+    }
+}
+
+// Portão de dab5bbdb (02/12/2026): o link curto só é seguido para host do Roblox.
+#[cfg(test)]
+mod join_link_short_host_tests {
+    use super::*;
+
+    #[test]
+    fn only_roblox_hosts_are_followed() {
+        for ok in ["https://ro.blox.com/Ebh5", "https://www.roblox.com/x", "http://roblox.com/x", "https://web.roblox.com/a"] {
+            assert!(join_link_short_host_allowed(ok), "{ok}");
+        }
+        for no in [
+            "https://evil.example/x",
+            "https://roblox.com.evil.example/x",
+            "https://notroblox.com/x",
+            "ftp://ro.blox.com/x",
+            "javascript:alert(1)",
+            "not a url",
+        ] {
+            assert!(!join_link_short_host_allowed(no), "{no}");
+        }
     }
 }

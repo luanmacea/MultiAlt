@@ -1,3 +1,6 @@
+/// Resultado de conferência mais novo que isto é o da consulta do próprio launch: o `mark_used` o mantém.
+const LAUNCH_CHECK_FRESH: chrono::Duration = chrono::Duration::minutes(10);
+
 /// Material de criptografia derivado uma única vez por unlock.
 ///
 /// Por quê: `crypto::encrypt` sorteia um salt novo e chama `derive_key`
@@ -1197,6 +1200,16 @@ impl AccountStore {
         Ok(self.lock_accounts()?.clone())
     }
 
+    /// O user id de uma conta pelo nome de usuário (sem diferenciar maiúsculas),
+    /// sem clonar conta nenhuma: o diagnóstico do Nexus pergunta a cada 2 s.
+    pub fn user_id_by_username(&self, username: &str) -> Result<Option<i64>, String> {
+        Ok(self
+            .lock_accounts()?
+            .iter()
+            .find(|a| a.username.eq_ignore_ascii_case(username))
+            .map(|a| a.user_id))
+    }
+
     /// Cópia de uma conta só (sem clonar a lista inteira).
     pub fn account_by_id(&self, user_id: i64) -> Result<Option<Account>, String> {
         Ok(self
@@ -1380,6 +1393,8 @@ impl AccountStore {
         let changed = self.update_with(user_id, move |stored| {
             let mut next = edited;
             next.keep_credentials_from(stored);
+            // O resultado da conferência é do backend (conferir, launch), não da tela.
+            next.last_check = stored.last_check.clone();
             *stored = next;
         })?;
         Ok(changed.is_some())
@@ -1495,7 +1510,63 @@ impl AccountStore {
             return Ok(false);
         };
         account.last_use = Utc::now();
+        // Abriu: o resultado guardado de ANTES deste launch deixa de valer (dono, 03/12/2026). O lido pela
+        // consulta deste mesmo launch (há menos de `LAUNCH_CHECK_FRESH`) fica: apagar faria o próximo launch
+        // gravar de novo o mesmo resultado (auditoria, 03/12/2026). Esta gravação já acontece pelo `last_use`.
+        let fresh = account.last_check.as_ref().and_then(|c| DateTime::parse_from_rfc3339(&c.at).ok()).is_some_and(|at| {
+            Utc::now().signed_duration_since(at.with_timezone(&Utc)) < LAUNCH_CHECK_FRESH
+        });
+        if !fresh {
+            account.last_check = None;
+        }
 
+        self.save_locked(&accounts)?;
+        Ok(true)
+    }
+
+    /// Guarda a moderação lida agora como o último resultado da conferência da
+    /// conta (com a hora), para a lista mostrá-lo depois de fechar e abrir o app.
+    /// Só mostra: nada do launch lê isto (regra nº 1). `false` = conta não existe.
+    pub fn save_check_moderation(&self, user_id: i64, moderation: serde_json::Value) -> Result<bool, String> {
+        let clean = moderation.get("state").and_then(|v| v.as_str()) == Some("clean");
+        self.save_check(user_id, clean, |check| &mut check.moderation, moderation)
+    }
+
+    /// Como `save_check_moderation`, para a situação da conta ("Account status").
+    pub fn save_check_standing(&self, user_id: i64, standing: serde_json::Value) -> Result<bool, String> {
+        let good = standing.get("status").and_then(|v| v.as_str()) == Some("all_good");
+        self.save_check(user_id, good, |check| &mut check.standing, standing)
+    }
+
+    fn save_check(
+        &self,
+        user_id: i64,
+        all_good: bool,
+        field: fn(&mut SavedCheck) -> &mut Option<serde_json::Value>,
+        value: serde_json::Value,
+    ) -> Result<bool, String> {
+        let mut accounts = self.lock_accounts()?;
+        let Some(account) = accounts.iter_mut().find(|a| a.user_id == user_id) else {
+            return Ok(false);
+        };
+        // Tudo certo e nada guardado: não há o que mostrar, e a consulta de antes do launch
+        // passa por aqui — sem gravação a mais no launch.
+        if all_good && account.last_check.is_none() {
+            return Ok(false);
+        }
+        // O mesmo resultado de novo (conta advertida, conferida a cada launch): não regrava.
+        if let Some(saved) = account.last_check.as_mut() {
+            if field(saved).as_ref() == Some(&value) {
+                // Só a hora, em memória: o `mark_used` do launch grava logo depois (e assim não apaga
+                // o resultado como "de antes deste launch" quando os launches estão a mais de 10 min).
+                saved.at = Utc::now().to_rfc3339();
+                return Ok(false);
+            }
+        }
+        let mut check = account.last_check.take().unwrap_or_default();
+        check.at = Utc::now().to_rfc3339();
+        *field(&mut check) = Some(value);
+        account.last_check = Some(check);
         self.save_locked(&accounts)?;
         Ok(true)
     }
@@ -2265,6 +2336,131 @@ mod account_store_tests {
         let reloaded = AccountStore::new(store.file_path.clone());
         reloaded.load().unwrap();
         assert_eq!(reloaded.get_all().unwrap()[0].last_use, after);
+    }
+
+    #[test]
+    fn a_clean_result_with_nothing_saved_writes_nothing() {
+        // Revisão (03/12/2026): a consulta de antes do launch passa por aqui. Conta limpa sem resultado
+        // guardado não grava o arquivo (o launch não pode ganhar uma gravação a mais); com um "locked"
+        // guardado, o "clean" novo troca o guardado.
+        let store = store("last-check-clean");
+        store.add(account(7, "ann")).unwrap();
+        let clean = serde_json::json!({ "state": "clean", "until": null, "note": null, "punishment": null });
+        let before = std::fs::metadata(&store.file_path).unwrap().modified().unwrap();
+        assert!(!store.save_check_moderation(7, clean.clone()).unwrap());
+        assert!(!store.save_check_standing(7, serde_json::json!({ "status": "all_good", "description": null })).unwrap());
+        assert!(store.get_all().unwrap()[0].last_check.is_none());
+        assert_eq!(std::fs::metadata(&store.file_path).unwrap().modified().unwrap(), before, "no write");
+        store.save_check_moderation(7, serde_json::json!({ "state": "locked", "until": null, "note": null, "punishment": null })).unwrap();
+        assert!(store.save_check_moderation(7, clean.clone()).unwrap());
+        assert_eq!(store.get_all().unwrap()[0].last_check.as_ref().and_then(|c| c.moderation.clone()), Some(clean));
+    }
+
+    /// Auditoria (03/12/2026): conta advertida com "conferir moderação antes do launch" e o cache
+    /// vencido regravava o mesmo resultado a cada launch. Igual ao guardado = nenhuma gravação.
+    #[test]
+    fn a_warned_account_launched_again_and_again_writes_its_check_once() {
+        // Auditoria (03/12/2026): a consulta de antes do launch grava o resultado, o launch (`mark_used`)
+        // apagava, e o próximo launch gravava de novo. O resultado lido por ESTE launch fica; o próximo
+        // launch acha o mesmo e não grava. O mais velho que isso continua sumindo no launch.
+        let store = store("last-check-relaunch");
+        store.add(account(7, "ann")).unwrap();
+        let warned = serde_json::json!({ "state": "warned", "until": null, "note": null, "punishment": "Warn" });
+        assert!(store.save_check_moderation(7, warned.clone()).unwrap(), "first pre-launch check");
+        assert!(store.mark_used(7).unwrap());
+        assert!(store.get_all().unwrap()[0].last_check.is_some(), "the check of this launch stays");
+        assert!(!store.save_check_moderation(7, warned.clone()).unwrap(), "next launch: same result, no write");
+        assert!(store.mark_used(7).unwrap());
+        assert!(!store.save_check_moderation(7, warned).unwrap());
+        // Um resultado velho (de outra sessão) some no launch.
+        store.lock_accounts().unwrap()[0].last_check.as_mut().unwrap().at = (chrono::Utc::now() - chrono::Duration::minutes(30)).to_rfc3339();
+        assert!(store.mark_used(7).unwrap());
+        assert!(store.get_all().unwrap()[0].last_check.is_none());
+    }
+
+    #[test]
+    fn launches_more_than_ten_minutes_apart_do_not_write_the_same_check_again() {
+        // Auditoria (03/12/2026): o cache da moderação dura 10 min, como LAUNCH_CHECK_FRESH. Sem renovar a
+        // hora no atalho "igual", o 2º launch (15 min depois) apagava e o 3º gravava de novo.
+        let store = store("last-check-apart");
+        store.add(account(7, "ann")).unwrap();
+        let warned = serde_json::json!({ "state": "warned", "until": null, "note": null, "punishment": "Warn" });
+        let age = |store: &AccountStore| {
+            store.lock_accounts().unwrap()[0].last_check.as_mut().unwrap().at = (chrono::Utc::now() - chrono::Duration::minutes(15)).to_rfc3339();
+        };
+        assert!(store.save_check_moderation(7, warned.clone()).unwrap());
+        assert!(store.mark_used(7).unwrap());
+        for launch in 2..5 {
+            age(&store);
+            let before = std::fs::metadata(&store.file_path).unwrap().modified().unwrap();
+            assert!(!store.save_check_moderation(7, warned.clone()).unwrap(), "launch {launch}: same result, no write");
+            assert_eq!(std::fs::metadata(&store.file_path).unwrap().modified().unwrap(), before, "launch {launch}: no write");
+            assert!(store.mark_used(7).unwrap());
+            assert!(store.get_all().unwrap()[0].last_check.is_some(), "launch {launch}: the check read now stays");
+        }
+    }
+
+    #[test]
+    fn the_same_result_again_writes_nothing() {
+        let store = store("last-check-same");
+        store.add(account(7, "ann")).unwrap();
+        let warned = serde_json::json!({ "state": "warned", "until": null, "note": "x", "punishment": "Warn" });
+        assert!(store.save_check_moderation(7, warned.clone()).unwrap());
+        let before = std::fs::metadata(&store.file_path).unwrap().modified().unwrap();
+        assert!(!store.save_check_moderation(7, warned.clone()).unwrap());
+        assert_eq!(std::fs::metadata(&store.file_path).unwrap().modified().unwrap(), before, "no write");
+        let standing = serde_json::json!({ "status": "critical", "description": null });
+        assert!(store.save_check_standing(7, standing.clone()).unwrap());
+        assert!(!store.save_check_standing(7, standing).unwrap());
+        // A hora renovada fica só em memória (vai para o disco na próxima gravação, a do launch).
+        let reloaded = AccountStore::new(store.file_path.clone());
+        reloaded.load().unwrap();
+        assert_eq!(reloaded.get_all().unwrap()[0].last_check.as_ref().and_then(|c| c.moderation.clone()), Some(warned));
+    }
+
+    /// Relato do dono (03/12/2026): "Account locked" e "human check" voltavam como
+    /// "Offline" depois de fechar e abrir o app; só a sessão inválida (`Valid`)
+    /// era gravada. O último resultado da conferência fica na conta, no disco,
+    /// com a hora; a edição pela tela não mexe nele; o launch (`mark_used`) limpa.
+    #[test]
+    fn the_last_check_result_survives_a_restart_and_a_launch_clears_it() {
+        let store = store("last-check");
+        store.add(account(7, "ann")).unwrap();
+        store.add(account(8, "bob")).unwrap();
+        let locked = serde_json::json!({ "state": "locked", "until": null, "note": null, "punishment": null });
+        let standing = serde_json::json!({ "status": "critical", "description": "Locked" });
+        assert!(store.save_check_moderation(7, locked.clone()).unwrap());
+        assert!(store.save_check_standing(7, standing.clone()).unwrap());
+        assert!(!store.save_check_moderation(999, serde_json::json!({})).unwrap(), "unknown account");
+
+        // A tela manda a conta sem o resultado (ou com um velho): o guardado fica.
+        let mut edited = store.get_all().unwrap()[0].clone();
+        edited.alias = "Main".into();
+        edited.last_check = None;
+        assert!(store.update_keeping_credentials(edited).unwrap());
+
+        // Para a tela: vai junto da conta, como `LastCheck`.
+        let screen = serde_json::to_value(ScreenAccount::from(&store.get_all().unwrap()[0])).unwrap();
+        assert_eq!(screen["LastCheck"]["Moderation"]["state"], "locked");
+        assert!(screen["LastCheck"]["At"].is_string());
+
+        // Fechar e abrir o app: o resultado está no disco, com a hora.
+        let reloaded = AccountStore::new(store.file_path.clone());
+        reloaded.load().unwrap();
+        let saved = reloaded.get_all().unwrap()[0].last_check.clone().expect("the check is on disk");
+        assert_eq!(saved.moderation, Some(locked));
+        assert_eq!(saved.standing, Some(standing));
+        let at = chrono::DateTime::parse_from_rfc3339(&saved.at).expect("the time of the check");
+        assert!(chrono::Utc::now().signed_duration_since(at) < chrono::Duration::seconds(30));
+        assert!(reloaded.get_all().unwrap()[1].last_check.is_none(), "only the checked account");
+
+        // Uma conferência nova troca o resultado; o launch limpa.
+        reloaded.save_check_moderation(7, serde_json::json!({ "state": "clean", "until": null, "note": null, "punishment": null })).unwrap();
+        assert_eq!(reloaded.get_all().unwrap()[0].last_check.as_ref().and_then(|c| c.moderation.clone()).unwrap()["state"], "clean");
+        // O resultado de antes deste launch (velho) some no launch.
+        reloaded.lock_accounts().unwrap()[0].last_check.as_mut().unwrap().at = (chrono::Utc::now() - chrono::Duration::minutes(30)).to_rfc3339();
+        assert!(reloaded.mark_used(7).unwrap());
+        assert!(reloaded.get_all().unwrap()[0].last_check.is_none(), "a launch clears the saved check");
     }
 
     /// "Fazer login de novo" (25/10/2026): o cookie morto e trocado pelo do login

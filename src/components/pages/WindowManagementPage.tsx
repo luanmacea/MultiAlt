@@ -21,7 +21,7 @@ import { PageShell } from "./PageShell";
  * Watcher. Só a interface mudou de lugar: as chaves do INI são as mesmas.
  *
  * A página é grátis (o tamanho por perfil do Auto Rejoin também, desde
- * 14/11/2026); "Best size for each monitor" continua PRO. No topo, o checkup das janelas. Ver
+ * 14/11/2026; "Best size for each monitor" também, desde 03/12/2026). No topo, o checkup das janelas. Ver
  * docs/features/window-management.md.
  */
 export function WindowManagementPage({ active, onLeave }: { active: boolean; onLeave: () => void }) {

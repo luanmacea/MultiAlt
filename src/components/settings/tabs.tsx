@@ -16,7 +16,7 @@ import {
   Stethoscope,
   Users,
 } from "lucide-react";
-import { ENABLE_ACCOUNT_GENERATOR, ENABLE_WEBSERVER } from "../../featureFlags";
+import { ENABLE_ACCOUNT_GENERATOR } from "../../featureFlags";
 
 /**
  * Seções da página Settings (eram as abas do antigo SettingsDialog).
@@ -58,13 +58,11 @@ const ALL_TABS: TabId[] = [
 
 /**
  * Seções montadas pela página, na ordem. As desligadas por build ficam de fora
- * (nem montam escondidas): o WebServer sem `ENABLE_WEBSERVER` e o gerador pago
- * sem `ENABLE_ACCOUNT_GENERATOR`.
+ * (nem montam escondidas): o gerador pago sem `ENABLE_ACCOUNT_GENERATOR`. O Web
+ * Server aparece nas duas edições desde 03/12/2026: a seção só leva à página,
+ * que na padrão explica a função e oferece a versão completa.
  */
-export const TAB_ORDER: TabId[] = ALL_TABS.filter(
-  (tab) =>
-    (tab !== "webserver" || ENABLE_WEBSERVER) && (tab !== "generator" || ENABLE_ACCOUNT_GENERATOR)
-);
+export const TAB_ORDER: TabId[] = ALL_TABS.filter((tab) => tab !== "generator" || ENABLE_ACCOUNT_GENERATOR);
 
 export interface TabDef {
   id: TabId;
@@ -105,8 +103,8 @@ export const SETTINGS_TABS: TabDef[] = [
     advanced: true,
     // A seção fica visível mesmo trancada: escondê-la fazia a API HTTP local
     // depender do usuário descobrir sozinho o Developer Mode. Quem guarda o
-    // acesso é o conteúdo (WebServerTab), não a ausência da seção.
-    hidden: !ENABLE_WEBSERVER,
+    // acesso é o conteúdo (WebServerTab), não a ausência da seção. Na edição
+    // padrão também (03/12/2026): leva à página que explica a versão completa.
   },
   { id: "watcher", label: "Watcher", icon: <Eye {...ICON} />, advanced: true },
   { id: "generator",

@@ -3,8 +3,6 @@ import { useTr } from "../../i18n/text";
 import { SectionLabel } from "../ui/SectionLabel";
 import { NumberField } from "../ui/NumberField";
 import { Toggle } from "../ui/Toggle";
-import { IS_PRO_BUILD } from "../../pro/edition";
-import { ProLockedSetting } from "../../pro/ProLockedSetting";
 import { SettingsChip } from "../settings/settingsLayout";
 import { generalKey, type OptimizationProfileId, type ProfileOption } from "../settings/optimization/profileKeys";
 import type { SettingsAccess } from "./settingsAccess";
@@ -18,9 +16,8 @@ import type { SettingsAccess } from "./settingsAccess";
  * Perfis: com o Auto Rejoin ligado e main/alts separados (grátis, vieram do
  * projeto original), o tamanho é de cada perfil — o seletor aqui escolhe qual
  * se edita. "Best size for each
- * monitor" é **PRO** (`best_window_size`) e uma chave só para todos; na build
- * grátis a linha fica travada e um `GridAutoFit=true` gravado não desabilita
- * nada (o backend também o ignora sem a licença), mas continua gravado.
+ * monitor" é grátis nas duas edições (desde 03/12/2026) e uma chave só para
+ * todos os perfis.
  */
 export function WindowSizeSection({ s, isWindows }: { s: SettingsAccess; isWindows: boolean }) {
   const t = useTr();
@@ -44,7 +41,7 @@ export function WindowSizeSection({ s, isWindows }: { s: SettingsAccess; isWindo
   const profile = profiles.find((p) => p.id === selected)?.id ?? "Normal";
 
   const overrideOn = s.getBool("General", generalKey(profile, "OverrideClientWindowSize"));
-  const autoFit = IS_PRO_BUILD && isWindows && s.getBool("General", "GridAutoFit");
+  const autoFit = isWindows && s.getBool("General", "GridAutoFit");
   const sizeDisabledReason = autoFit
     ? "Set automatically by Best size for each monitor"
     : !overrideOn
@@ -90,22 +87,12 @@ export function WindowSizeSection({ s, isWindows }: { s: SettingsAccess; isWindo
         description="Roblox opens in a window of the width and height below."
       />
       {isWindows ? (
-        IS_PRO_BUILD ? (
-          <Toggle
-            proFeature="best_window_size"
-            checked={autoFit}
-            onChange={(v) => s.setBool("General", "GridAutoFit", v)}
-            label="Best size for each monitor"
-            description="When the grid arranges the windows, each one gets the largest landscape size that still fits every window on the grid monitors, with the gap. Turns off the width, height and smaller-windows options below."
-          />
-        ) : (
-          // Regra B (14/11/2026): a opção no lugar, travada, com o selo.
-          <ProLockedSetting
-            feature="best_window_size"
-            label="Best size for each monitor"
-            description="When the grid arranges the windows, each one gets the largest landscape size that still fits every window on the grid monitors, with the gap. Turns off the width, height and smaller-windows options below."
-          />
-        )
+        <Toggle
+          checked={autoFit}
+          onChange={(v) => s.setBool("General", "GridAutoFit", v)}
+          label="Best size for each monitor"
+          description="When the grid arranges the windows, each one gets the largest landscape size that still fits every window on the grid monitors, with the gap. Turns off the width, height and smaller-windows options below."
+        />
       ) : null}
       <NumberField
         label="Window Width"

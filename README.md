@@ -48,7 +48,9 @@ Only download from this repository. The `zz-…sig` files on the [releases page]
 | Groups & ordering | Drag & drop, groups, manual ordering that survives restarts, aliases up to 240 characters, descriptions, custom fields |
 | Live status | See who is online, in game or in Studio, whose session expired and which accounts have been idle for 20+ days |
 | Account utilities | Display name, privacy, change password/e-mail, PIN, sign out of other sessions, blocks, outfits, avatar JSON, Quick Login code |
+| Account check | One click shows whether an account has a ban or warning, its session and its terms. Check accounts and Check terms run on a whole selection |
 | Make Friends | Friend all your accounts with each other (mesh) or with one account (star), with a configurable delay |
+| Avatars | Build outfits from free official Roblox items and dress many accounts in them. Never spends Robux |
 | Streamer mode | Hide usernames in the list to record or stream |
 | Backups | Create, list and restore backups of accounts, settings, scripts and themes from inside the app |
 
@@ -60,9 +62,10 @@ Only download from this repository. The `zz-…sig` files on the [releases page]
 | Server finder | Scans the game's servers and picks the best one for your group: *Best fit* (fullest server where everyone still fits), fullest, emptiest or random. Region filter and "no permission" check |
 | Join links | Paste any link — game, private/VIP server, share link, invite, deep link — and everyone joins |
 | Friends | See each account's online friends and send the whole group to a friend's server. Follow a player by username |
+| Roblox website | Browse roblox.com inside the app, signed in as the selected account |
 | Favorites & recent | Save games with several VIP links each; recent games and servers |
 | Roblox version manager | Install Roblox builds side by side and choose the one to launch. Finds Bloxstrap, Fishstrap and Voidstrap installs |
-| Window grid | Arrange every Roblox window in a grid across the monitors you choose |
+| Window grid | Arrange every Roblox window in a grid across the monitors you choose, with the best window size for each monitor |
 | Session panel | Launch queue (cancel anytime), open clients (focus, close), **why an account dropped** (lost connection, kicked — with Roblox's message —, game closed by itself or server shut down) and a live console explaining every launch, rejoin and watcher action |
 | Named windows | Each Roblox window is named after its account ("account - Roblox"), so you can tell them apart in the taskbar |
 

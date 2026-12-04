@@ -46,7 +46,9 @@ Baixe só deste repositório. Os arquivos `zz-…sig` da [página da release](ht
 | Grupos e ordem | Arrastar e soltar, grupos, ordem manual que sobrevive a fechar o app, alias de até 240 caracteres, descrição, campos livres |
 | Status ao vivo | Quem está online, em jogo ou no Studio, qual sessão expirou e quais contas estão paradas há 20+ dias |
 | Utilitários da conta | Display name, privacidade, trocar senha/e-mail, PIN, encerrar outras sessões, bloqueios, outfits, avatar por JSON, código do Quick Login |
+| Checagem da conta | Um clique mostra se a conta tem banimento ou advertência, a sessão e os termos. Check accounts e Check terms rodam numa seleção inteira |
 | Make Friends | Faz todas as contas virarem amigas entre si (mesh) ou de uma conta (star), com intervalo configurável |
+| Avatares | Monte roupas com itens oficiais gratuitos do Roblox e vista várias contas com elas. Nunca gasta Robux |
 | Modo streamer | Esconde os nomes de usuário na lista para gravar ou fazer live |
 | Backups | Cria, lista e restaura backups de contas, settings, scripts e temas de dentro do app |
 
@@ -58,9 +60,10 @@ Baixe só deste repositório. Os arquivos `zz-…sig` da [página da release](ht
 | Busca de servidor | Varre os servidores do jogo e escolhe o melhor para o seu grupo: *Best fit* (o mais cheio em que todos ainda cabem), mais cheio, mais vazio ou aleatório. Filtro de região e checagem de "sem permissão" |
 | Links de entrada | Cole qualquer link — jogo, servidor privado/VIP, link de compartilhamento, convite, deep link — e todos entram |
 | Amigos | Amigos online de cada conta e o grupo inteiro no servidor de um amigo. Seguir um jogador pelo nome |
+| Site do Roblox | Navegue no roblox.com dentro do app, logado na conta selecionada |
 | Favoritos e recentes | Jogos salvos com vários links VIP cada; jogos e servidores recentes |
 | Versões do Roblox | Instala builds do Roblox lado a lado e escolhe qual abrir. Acha instalações do Bloxstrap, Fishstrap e Voidstrap |
-| Grade de janelas | Organiza todas as janelas do Roblox em grade nos monitores escolhidos |
+| Grade de janelas | Organiza todas as janelas do Roblox em grade nos monitores escolhidos, com o melhor tamanho de janela para cada monitor |
 | Painel de sessão | Fila de launch (cancelável), clientes abertos (focar, fechar), **por que uma conta caiu** (perdeu a conexão, foi expulsa — com a mensagem do Roblox —, o jogo fechou sozinho ou o servidor foi desligado) e um console ao vivo explicando cada launch, rejoin e ação do Watcher |
 | Janelas com nome | Cada janela do Roblox leva o nome da conta ("conta - Roblox"), para distinguir na barra de tarefas |
 

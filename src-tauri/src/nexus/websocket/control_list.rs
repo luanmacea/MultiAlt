@@ -33,6 +33,10 @@ pub(super) struct SavedAccount {
     pub auto_relaunch: bool,
     #[serde(default)]
     pub is_checked: bool,
+    /// Scripts of the library (`NexusScripts.json`, by id) that run when this account connects, in order
+    /// (01/12/2026). Written only when there is one, so a file without them reads as before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auto_scripts: Vec<String>,
 }
 
 impl SavedAccount {
@@ -45,6 +49,7 @@ impl SavedAccount {
             relaunch_delay: DEFAULT_RELAUNCH_DELAY,
             auto_relaunch: false,
             is_checked: false,
+            auto_scripts: Vec::new(),
         }
     }
 }
@@ -65,6 +70,9 @@ pub struct AccountView {
     pub auto_relaunch: bool,
     #[serde(default)]
     pub is_checked: bool,
+    /// The library scripts (ids) that run when the account connects.
+    #[serde(default)]
+    pub auto_scripts: Vec<String>,
     /// `Online` / `Offline`. Ignored when it comes back from the page.
     #[serde(default)]
     pub status: String,
@@ -94,6 +102,7 @@ impl Entry {
             relaunch_delay: s.relaunch_delay,
             auto_relaunch: s.auto_relaunch,
             is_checked: s.is_checked,
+            auto_scripts: s.auto_scripts.clone(),
             status: if self.online { "Online" } else { "Offline" }.to_string(),
             in_game_job_id: self.in_game_job_id.clone(),
         }
@@ -241,12 +250,97 @@ impl ControlList {
         self.entries.iter().any(|e| e.saved.username == username)
     }
 
-    pub fn auto_execute_of(&self, username: &str) -> String {
+    /// The name on the list that `username` stands for. Roblox usernames ignore case (`alice` is `Alice`), so a
+    /// client that sends its name in another case is still that account (ideia 70, 02/12/2026). An exact match wins
+    /// over one that only differs in case.
+    pub fn listed_name(&self, username: &str) -> Option<String> {
         self.entries
             .iter()
             .find(|e| e.saved.username == username)
-            .map(|e| e.saved.auto_execute.clone())
-            .unwrap_or_default()
+            .or_else(|| self.entries.iter().find(|e| e.saved.username.eq_ignore_ascii_case(username)))
+            .map(|e| e.saved.username.clone())
+    }
+
+    /// What runs when `username` connects: the old free text (kept until it is migrated, or forever while the
+    /// library cannot be read) and the library scripts it uses.
+    pub fn auto_parts(&self, username: &str) -> Option<(String, Vec<String>)> {
+        self.entries
+            .iter()
+            .find(|e| e.saved.username == username)
+            .map(|e| (e.saved.auto_execute.clone(), e.saved.auto_scripts.clone()))
+    }
+
+    /// Accounts that still have Auto execute as free text (the format before the script library).
+    pub fn legacy_auto_executes(&self) -> Vec<(String, String)> {
+        self.entries
+            .iter()
+            .filter(|e| !e.saved.auto_execute.trim().is_empty())
+            .map(|e| (e.saved.username.clone(), e.saved.auto_execute.clone()))
+            .collect()
+    }
+
+    /// The free text of `username` became the library script `id`: the account uses the script and the text goes,
+    /// in one save. Only when the text is still exactly `text` (nothing typed in between is lost), and running it
+    /// twice changes nothing.
+    pub fn adopt_migrated(&mut self, username: &str, id: &str, text: &str) -> Result<(), String> {
+        self.change(|entries| {
+            if let Some(entry) = entries.iter_mut().find(|e| e.saved.username == username) {
+                let s = &mut entry.saved;
+                if s.auto_execute == text {
+                    if !s.auto_scripts.iter().any(|known| known == id) {
+                        s.auto_scripts.push(id.to_string());
+                    }
+                    s.auto_execute.clear();
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// The scripts (ids, in order) that `username` runs on connect, seen from the account's side.
+    pub fn set_account_scripts(&mut self, username: &str, ids: &[String]) -> Result<(), String> {
+        self.change(|entries| {
+            if let Some(entry) = entries.iter_mut().find(|e| e.saved.username == username) {
+                let mut unique: Vec<String> = Vec::new();
+                for id in ids {
+                    if !unique.contains(id) {
+                        unique.push(id.clone());
+                    }
+                }
+                entry.saved.auto_scripts = unique;
+            }
+            Ok(())
+        })
+    }
+
+    /// The script `id` runs on connect for exactly `usernames` (the list seen from the script's side).
+    pub fn set_script_accounts(&mut self, id: &str, usernames: &[String]) -> Result<(), String> {
+        self.change(|entries| {
+            for entry in entries.iter_mut() {
+                let s = &mut entry.saved;
+                let wanted = usernames.contains(&s.username);
+                let has = s.auto_scripts.iter().any(|known| known == id);
+                if wanted && !has {
+                    s.auto_scripts.push(id.to_string());
+                } else if !wanted && has {
+                    s.auto_scripts.retain(|known| known != id);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// A deleted script stops running on every account.
+    pub fn drop_script(&mut self, id: &str) -> Result<(), String> {
+        if !self.entries.iter().any(|e| e.saved.auto_scripts.iter().any(|known| known == id)) {
+            return Ok(());
+        }
+        self.change(|entries| {
+            for entry in entries.iter_mut() {
+                entry.saved.auto_scripts.retain(|known| known != id);
+            }
+            Ok(())
+        })
     }
 
     /// Names that are ticked and have a client connected.
@@ -281,7 +375,7 @@ impl ControlList {
 
     pub fn add(&mut self, username: &str) -> Result<(), String> {
         self.change(|entries| {
-            if entries.iter().any(|e| e.saved.username == username) {
+            if entries.iter().any(|e| e.saved.username.eq_ignore_ascii_case(username)) {
                 return Err(format!("{username} is already in the control list"));
             }
             entries.push(Entry::offline(SavedAccount::named(username)));
@@ -296,7 +390,10 @@ impl ControlList {
         })
     }
 
-    /// Takes only the options the user edits; status and JobId are ours.
+    /// Takes only the options the user edits in the account panel; status and JobId are ours. The tick
+    /// (`set_ticked`) and the scripts that run on connect (`set_account_scripts`, `set_script_accounts`) have their
+    /// own writes since 02/12/2026: a panel save with a stale copy of the account undid a tick or a script choice
+    /// made just before (audit B3/R2).
     pub fn update(&mut self, view: &AccountView) -> Result<(), String> {
         self.change(|entries| {
             if let Some(entry) = entries.iter_mut().find(|e| e.saved.username == view.username) {
@@ -306,7 +403,17 @@ impl ControlList {
                 s.job_id = view.job_id.clone();
                 s.relaunch_delay = view.relaunch_delay;
                 s.auto_relaunch = view.auto_relaunch;
-                s.is_checked = view.is_checked;
+            }
+            Ok(())
+        })
+    }
+
+    /// Exactly `usernames` end up ticked (the accounts commands go to); every other one is unticked. One save for the
+    /// whole list: the Control tab ticks ranges and "all" in one go (01/12/2026), and one call per account was slow.
+    pub fn set_ticked(&mut self, usernames: &[String]) -> Result<(), String> {
+        self.change(|entries| {
+            for entry in entries.iter_mut() {
+                entry.saved.is_checked = usernames.contains(&entry.saved.username);
             }
             Ok(())
         })
@@ -363,6 +470,7 @@ mod nexus_control_file_tests {
             relaunch_delay: 30.0,
             auto_relaunch: false,
             is_checked: false,
+            auto_scripts: Vec::new(),
             status: String::new(),
             in_game_job_id: String::new(),
         })
@@ -371,6 +479,25 @@ mod nexus_control_file_tests {
         assert!(list.views().is_empty(), "a refused change does not apply in memory either");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "[{\"Username\": \"keep_me\", ");
         assert!(list.problem().is_some());
+        cleanup(&path);
+    }
+
+    #[test]
+    fn set_ticked_leaves_exactly_the_given_accounts_ticked_in_one_save() {
+        let path = temp("ticked");
+        let mut list = ControlList::load(path.clone());
+        for name in ["ana", "bia", "caio"] {
+            list.add(name).unwrap();
+        }
+        list.set_ticked(&["ana".to_string(), "caio".to_string()]).unwrap();
+        let ticked: Vec<_> = list.views().into_iter().filter(|v| v.is_checked).map(|v| v.username).collect();
+        assert_eq!(ticked, vec!["ana".to_string(), "caio".to_string()]);
+        let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved[1]["IsChecked"], serde_json::json!(false));
+        assert_eq!(saved[2]["IsChecked"], serde_json::json!(true));
+
+        list.set_ticked(&[]).unwrap();
+        assert!(list.views().iter().all(|v| !v.is_checked));
         cleanup(&path);
     }
 

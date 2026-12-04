@@ -5,7 +5,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { Check } from "lucide-react";
 import { useStore } from "../../store";
 import { useTr } from "../../i18n/text";
-import { IS_PRO_BUILD } from "../../pro/edition";
 import { SessionCache } from "../../utils/sessionCache";
 import { GridPreview } from "./GridPreview";
 import { WINDOWS_ARRANGED_EVENT, gridSelection, parseGap } from "./arrange";
@@ -93,7 +92,7 @@ export function WindowGridSection() {
   const [arrangedAt, setArrangedAt] = useState(0);
   const gapId = useId();
   const autoArrange = general?.AutoArrangeGrid !== "false";
-  const autoFit = IS_PRO_BUILD && general?.GridAutoFit === "true";
+  const autoFit = general?.GridAutoFit === "true";
   const align = gridAlign(general?.GridAlign);
 
   useEffect(() => {

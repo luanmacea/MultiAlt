@@ -361,8 +361,9 @@ mod settings_reset_tests {
         let store = store_with("free", CUSTOMIZED);
         store.reset_settings_page(false).unwrap();
         assert_eq!(get(&store, "General", "AccountJoinDelay").as_deref(), Some("8"));
+        // "Best size for each monitor" é grátis (03/12/2026): volta ao padrão.
+        assert_eq!(get(&store, "General", "GridAutoFit").as_deref(), Some("false"));
         for (section, key, value) in [
-            ("General", "GridAutoFit", "true"),
             ("Optimization", "MemoryLimit", "4096"),
         ] {
             assert_eq!(get(&store, section, key).as_deref(), Some(value), "{section}.{key}");

@@ -117,7 +117,9 @@ export function changelogNotes(body: string): string {
  */
 function whatsChangedLines(body: string): string[] | null {
   const lines = body.split(/\r?\n/);
-  const start = lines.findIndex((l) => /^##\s+What['’]s Changed\b/i.test(l));
+  // "What's Changed" é o que o workflow escreve; "What is new in 3.0" / "What's new" vêm de texto escrito à mão
+  // (a v3.0.0 sumia da página por isso, 29/11/2026).
+  const start = lines.findIndex((l) => /^##\s+What(?:['’]s| is) (?:Changed|new)\b/i.test(l));
   if (start < 0) return null;
   const end = lines.findIndex((l, i) => i > start && /^##\s+\S/.test(l));
   return withoutDetails(lines.slice(start + 1, end < 0 ? undefined : end)).filter((l) => !KIND_LINE.test(l));

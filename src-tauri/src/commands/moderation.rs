@@ -9,6 +9,7 @@
 // - Banida (ban ainda valendo) ou encerrada → a conta vai para o grupo
 //   `moderadas` (o mesmo de `mark_account_moderated`) e o launch dela é pulado.
 
+use api::roblox::AccountStanding;
 use api::roblox::{ModerationFailure, ModerationState, ModerationStatus};
 
 /// Quanto tempo um resultado vale. Curto: um ban de 1 dia acaba, e a pessoa
@@ -126,6 +127,10 @@ async fn fetch_moderation(
     .map_err(ModerationFailure::Other)?;
     if let Ok(status) = &result {
         remember_moderation(user_id, status, std::time::Instant::now());
+        // O último resultado fica na conta, para a lista depois de reabrir o app (só mostra).
+        if let Ok(value) = serde_json::to_value(status) {
+            let _ = state.save_check_moderation(user_id, value);
+        }
         if let Some(app) = app {
             let _ = app.emit(
                 "account-moderation",
@@ -168,6 +173,67 @@ async fn check_account_moderation(
         forget_moderation(user_id);
     }
     fetch_moderation(state.inner(), Some(&app), user_id, api::http_client::client())
+        .await
+        .map_err(|f| moderation_failure_message(&f))
+}
+
+static STANDING_CACHE: LazyLock<Mutex<HashMap<i64, (std::time::Instant, AccountStanding)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn cached_standing(user_id: i64, now: std::time::Instant) -> Option<AccountStanding> {
+    let cache = STANDING_CACHE.lock().ok()?;
+    let (at, standing) = cache.get(&user_id)?;
+    (now.saturating_duration_since(*at) < MODERATION_TTL).then(|| standing.clone())
+}
+
+fn remember_standing(user_id: i64, standing: &AccountStanding, now: std::time::Instant) {
+    if let Ok(mut cache) = STANDING_CACHE.lock() {
+        cache.insert(user_id, (now, standing.clone()));
+    }
+}
+
+/// Lê a situação da conta ("Account status") sem refresh, guarda e avisa a tela
+/// (`account-standing`). Fica fora do caminho do launch: só informa.
+async fn fetch_standing(
+    state: &AccountStore,
+    app: Option<&tauri::AppHandle>,
+    user_id: i64,
+    client: reqwest::Client,
+) -> Result<AccountStanding, ModerationFailure> {
+    let result = read_without_refresh(state, user_id, |cookie| async move {
+        Ok(api::roblox::get_account_standing(&cookie, &client).await)
+    })
+    .await
+    .map_err(ModerationFailure::Other)?;
+    if let Ok(standing) = &result {
+        remember_standing(user_id, standing, std::time::Instant::now());
+        if let Ok(value) = serde_json::to_value(standing) {
+            let _ = state.save_check_standing(user_id, value);
+        }
+        if let Some(app) = app {
+            let _ = app.emit(
+                "account-standing",
+                serde_json::json!({ "userId": user_id, "standing": standing }),
+            );
+        }
+    }
+    result
+}
+
+/// Situação da conta para o painel. `force` ignora o cache.
+#[tauri::command]
+async fn check_account_standing(
+    app: tauri::AppHandle<tauri::Wry>,
+    state: tauri::State<'_, crate::data::accounts::AccountStore>,
+    user_id: i64,
+    force: Option<bool>,
+) -> Result<AccountStanding, String> {
+    if !force.unwrap_or(false) {
+        if let Some(standing) = cached_standing(user_id, std::time::Instant::now()) {
+            return Ok(standing);
+        }
+    }
+    fetch_standing(state.inner(), Some(&app), user_id, api::http_client::client())
         .await
         .map_err(|f| moderation_failure_message(&f))
 }
@@ -308,6 +374,39 @@ mod moderation_command_tests {
             .map(|elapsed| elapsed.as_nanos())
             .unwrap_or(0);
         AccountStore::new(std::env::temp_dir().join(format!("ram-moderation-{tag}-{nanos}.json")))
+    }
+
+        #[tokio::test]
+    async fn the_standing_check_never_signs_the_account_out_and_is_remembered() {
+        let server = mock_server().await;
+        Mock::given(method("GET"))
+            .and(path(mock_path("usermoderation", "/v1/account-standing")))
+            .and(header("cookie", cookie_of("standing-cmd")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "statusInfo": { "status": "all_good" }
+            })))
+            .mount(server)
+            .await;
+        let store = temp_store("standing");
+        store
+            .add(crate::data::accounts::Account::new("standing-cmd".into(), "u".into(), 7301))
+            .unwrap();
+
+        let standing = fetch_standing(&store, None, 7301, api::http_client::client()).await.unwrap();
+        assert_eq!(standing.status, "all_good");
+        assert_eq!(cached_standing(7301, std::time::Instant::now()), Some(standing));
+        assert_eq!(cached_standing(7301, std::time::Instant::now() + MODERATION_TTL), None);
+        let signouts = server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .iter()
+            .filter(|r| {
+                r.url.path().contains("logoutfromallsessions")
+                    && r.headers.get("cookie").is_some_and(|c| c.as_bytes() == cookie_of("standing-cmd").as_bytes())
+            })
+            .count();
+        assert_eq!(signouts, 0);
     }
 
     /// A consulta vai pelo caminho sem refresh: um 401 vira "sessão inválida"

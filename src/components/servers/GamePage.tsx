@@ -601,7 +601,7 @@ export function GamePage(props: GamePageProps) {
                   onRandomServer={() => onRandomServer(playPlace)}
                 />
                 {parts.privateServers}
-                <SavedVipLinks placeId={placeId} name={name} iconUrl={icon} onJoinVip={onJoinVip} validateLink={validateLink} />
+                <SavedVipLinks placeId={placeId} name={name} iconUrl={icon} onJoinVip={onJoinVip} validateLink={validateLink} checkUserId={userId} />
                 <section className="srv-section" aria-labelledby="srv-public-title">
                   <div className="srv-section-head">
                     <h4 id="srv-public-title" className="srv-section-title">

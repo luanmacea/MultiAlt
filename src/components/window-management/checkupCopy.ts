@@ -127,11 +127,6 @@ export function findingCopy(t: T, f: CheckupFinding): { title: string; body: str
         title: t("New windows are not arranged"),
         body: t("Arrange in grid on launch is off, so each new window opens where Roblox puts it."),
       };
-    case "best_size_needs_pro":
-      return {
-        title: t("Best size is saved but needs PRO"),
-        body: t("The grid uses your window size until PRO is active again."),
-      };
     case "remember_positions_needs_watcher":
       return {
         title: t("Remember window positions needs the Watcher"),

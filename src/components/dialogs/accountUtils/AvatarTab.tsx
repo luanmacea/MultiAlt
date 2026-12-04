@@ -16,7 +16,7 @@ interface Outfit {
 
 /**
  * A aba Avatar: vestir um outfit (de qualquer usuário) e aplicar um JSON de
- * avatar escrito à mão. `children` é o bloco "copiar para outras contas" (PRO),
+ * avatar escrito à mão. `children` é o bloco "copiar para outras contas" (grátis desde 03/12/2026),
  * que o diálogo monta.
  */
 export function AvatarTab({ account, children }: { account: Account; children?: ReactNode }) {

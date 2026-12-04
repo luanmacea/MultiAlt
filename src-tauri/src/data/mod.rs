@@ -12,3 +12,6 @@ pub mod settings;
 pub mod vault_key;
 pub mod versions;
 
+// Avatares salvos (as duas builds desde 03/12/2026).
+pub mod avatars;
+

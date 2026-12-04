@@ -2280,11 +2280,8 @@ pub fn place_in_grid(
     let gap = GridGap { gap: request.gap, frame: grid_frame(request.style, probe), align: request.style.align };
     let own = own_frame(hwnd, gap.frame);
     let occupant_wins: Vec<RobloxWin> = occupant_wins.into_iter().map(|w| cell_of_window(w, gap.frame)).collect();
-    // "Melhor tamanho" (PRO, `ProFeature::BestWindowSize`): o ramo que põe a
-    // janela na célula calculada só existe na build PRO (e nos testes) — na
-    // grátis ele nem é compilado, então não há o que ligar no exe (auditoria
-    // de 19/11/2026, A-06; `best_size_branches_only_compile_into_the_pro_build`).
-    #[cfg(test)]
+    // "Melhor tamanho" (`General.GridAutoFit`, grátis nas duas edições desde
+    // 03/12/2026): o ramo que põe a janela na célula calculada.
     {
         if request.style.auto_fit {
             let monitors = selected_monitors(&list_monitors(), &request.monitor_indices);
@@ -2501,15 +2498,11 @@ fn arrange_roblox_grid_locked(
     let wins: Vec<RobloxWin> = wins.into_iter().map(|w| cell_of_window(w, gap.frame)).collect();
     let blockers = visible_blockers(&blockers, gap.frame);
     // "Melhor tamanho": a célula sai da conta, não do tamanho configurado.
-    // PRO: na build grátis este ramo não é compilado (ver `place_in_grid`).
-    #[cfg(test)]
     let auto_cell = if style.auto_fit {
         best_fit_cell(&monitors, gap, wins.len(), &blockers)
     } else {
         None
     };
-    #[cfg(not(test))]
-    let auto_cell: Option<(i32, i32)> = None;
     let (cell_w, cell_h) = match (auto_cell, size) {
         (Some(best), _) => best,
         (None, Some((tw, th))) => {

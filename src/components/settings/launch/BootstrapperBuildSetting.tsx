@@ -8,6 +8,7 @@ import { SettingRow } from "../settingsLayout";
 const BUILD_SOURCE_OPTIONS = [
   { value: "", label: "Official (downloaded by the app)" },
   { value: "Bloxstrap", label: "Bloxstrap" },
+  { value: "Corestrap", label: "Corestrap" },
   { value: "Fishstrap", label: "Fishstrap" },
   { value: "Voidstrap", label: "Voidstrap" },
   { value: "Froststrap", label: "Froststrap" },

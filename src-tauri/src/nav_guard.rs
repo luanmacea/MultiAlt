@@ -11,7 +11,7 @@
 //! - [`plugin`] liga a regra ao gancho de navegação do Tauri, que vale para
 //!   **todo** webview: a janela principal, a Live, o overlay e qualquer janela
 //!   do app criada depois. Navegação para fora é cancelada antes de começar;
-//! - os webviews de site de fora (aba Webview da PRO, rótulo `rbxweb-…`) ficam
+//! - os webviews de site de fora (aba Webview, rótulo `rbxweb-…`) ficam
 //!   de fora desta trava: eles têm a cerca deles (`commands/roblox_web.rs`) e
 //!   nunca chegam a um comando do app (`ipc_guard::guarded`).
 //!
@@ -216,8 +216,8 @@ mod nav_guard_tests {
         assert!(is_app_url(&url("about:blank"), None));
     }
 
-    /// A janela principal, a Live e o overlay ficam no app; a aba Webview da
-    /// PRO (`rbxweb-…`) segue a cerca dela e não é tocada por esta.
+    /// A janela principal, a Live e o overlay ficam no app; a aba Webview
+    /// (`rbxweb-…`) segue a cerca dela e não é tocada por esta.
     #[test]
     fn app_windows_stay_in_the_app_and_remote_webviews_are_left_alone() {
         let outside = url("https://www.roblox.com/home");
@@ -249,4 +249,32 @@ mod nav_guard_tests {
         assert!(plugin.contains("tauri::is_dev()"), "{plugin}");
     }
 
+    /// Toda janela do app carrega a tela do app (`WebviewUrl::App`). Endereço
+    /// de fora só no arquivo da aba Webview, cujas janelas têm o rótulo
+    /// `rbxweb-…` — uma janela nova com endereço de fora e outro rótulo seria
+    /// barrada pela trava, e este teste avisa antes.
+    #[test]
+    fn only_the_remote_webview_file_opens_outside_addresses() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut stack = vec![root.clone()];
+        let mut external: Vec<String> = Vec::new();
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                let code = text.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
+                if code.contains(&["WebviewUrl::", "External("].concat()) {
+                    external.push(path.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+        assert_eq!(external, ["commands/roblox_web.rs"]);
+    }
 }

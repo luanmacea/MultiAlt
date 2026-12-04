@@ -3,7 +3,6 @@ import { useEffect, useRef, useState } from "react";
 import { useStore } from "../../store";
 import { invoke } from "@tauri-apps/api/core";
 import { Minus, Plus } from "lucide-react";
-import { IS_PRO_BUILD } from "../../pro/edition";
 import { monitorLabelNumber, type GridPreviewData } from "./windowTypes";
 
 /** As configurações que mudam a grade: qualquer uma mudou, a prévia refaz. */
@@ -15,8 +14,7 @@ const PLAN_KEYS: readonly string[] = [
   "OverrideClientWindowSize",
   "ClientWindowWidth",
   "ClientWindowHeight",
-  // "Best size" é PRO: a chave não vai para a build grátis (pro-canary).
-  ...(IS_PRO_BUILD ? ["GridAutoFit"] : []),
+  "GridAutoFit",
 ];
 
 /** Células desenhadas no máximo: além disso a prévia vira poeira. */

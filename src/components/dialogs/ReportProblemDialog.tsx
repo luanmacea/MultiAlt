@@ -8,8 +8,7 @@ import { Button } from "../ui/Button";
 import { useModalClose, type ModalCloseState } from "../../hooks/useModalClose";
 import { Dialog } from "../ui/Dialog";
 import {
-  reportProblemFullText,
-  reportProblemShortText,
+  reportProblemFileText,
   type ProblemReportData,
   type ReportProblemOptions,
 } from "../../utils/reportProblem";
@@ -19,7 +18,7 @@ const GAME_NAME_WAIT_MS = 2_500;
 
 type Phase =
   | { kind: "working" }
-  | { kind: "ready"; short: string; path: string | null; copied: boolean; saveError: string | null }
+  | { kind: "ready"; text: string; path: string | null; saveError: string | null; copied: boolean }
   | { kind: "error"; message: string };
 
 function fileNameOf(path: string | null): string | null {
@@ -131,10 +130,13 @@ async function gameNames(data: ProblemReportData): Promise<Map<number, string | 
 
 /**
  * "Report a problem" (pedido do dono, 15/11/2026): um clique monta o relatório
- * das quedas das últimas 24 h, grava o completo em `<pasta de dados>/logs` e
- * copia a versão curta para colar no Discord. **As duas builds** (suporte não
- * é função paga): na grátis o relatório diz que a reconexão automática é PRO.
- * Nada sai do PC sozinho — a pessoa cola e envia.
+ * das quedas das últimas 24 h e grava **um arquivo só** (`.txt`, resumo em cima
+ * e completo embaixo) em `<pasta de dados>/problem-reports`. A tela mostra a
+ * prévia desse mesmo texto e diz uma coisa só: mande este arquivo no Discord
+ * (dono, 02/12/2026: copiar um texto E anexar um arquivo confundia). Copiar só
+ * aparece como plano B, quando gravar falha. **As duas builds** (suporte não é
+ * função paga): na grátis o relatório diz que a reconexão automática é PRO.
+ * Nada sai do PC sozinho — a pessoa manda o arquivo.
  */
 export function ReportProblemDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const store = useStore();
@@ -158,22 +160,16 @@ export function ReportProblemDialog({ open, onClose }: { open: boolean; onClose:
           userIds: accounts.map((a) => a.UserID),
         },
       };
+      // O texto da prévia é o do arquivo, o mesmo valor: o que a pessoa vê é o que vai.
+      const text = reportProblemFileText(data, options);
       let path: string | null = null;
       let saveError: string | null = null;
       try {
-        path = await invoke<string>("save_problem_report", { text: reportProblemFullText(data, options) });
+        path = await invoke<string>("save_problem_report", { text });
       } catch (e) {
         saveError = String(e);
       }
-      const short = reportProblemShortText(data, { ...options, fileName: fileNameOf(path) });
-      let copied = false;
-      try {
-        await navigator.clipboard.writeText(short);
-        copied = true;
-      } catch {
-        copied = false;
-      }
-      if (runId.current === id) setPhase({ kind: "ready", short, path, copied, saveError });
+      if (runId.current === id) setPhase({ kind: "ready", text, path, saveError, copied: false });
     } catch (e) {
       if (runId.current === id) setPhase({ kind: "error", message: String(e) });
     }
@@ -186,10 +182,11 @@ export function ReportProblemDialog({ open, onClose }: { open: boolean; onClose:
 
   if (!visible) return null;
 
-  const copyAgain = async () => {
+  // Plano B, só quando o arquivo não pôde ser gravado: copiar o mesmo texto.
+  const copyText = async () => {
     if (phase.kind !== "ready") return;
     try {
-      await navigator.clipboard.writeText(phase.short);
+      await navigator.clipboard.writeText(phase.text);
       setPhase({ ...phase, copied: true });
     } catch {
       setPhase({ ...phase, copied: false });
@@ -209,7 +206,7 @@ export function ReportProblemDialog({ open, onClose }: { open: boolean; onClose:
       testId="report-problem-dialog"
       trapFocus
       footerStart={
-        phase.kind === "ready" ? (
+        phase.kind === "ready" && phase.path ? (
           <Button
             size="sm"
             variant="ghost"
@@ -223,17 +220,22 @@ export function ReportProblemDialog({ open, onClose }: { open: boolean; onClose:
       }
       footer={
         <>
-          {phase.kind === "ready" && (
-            <Button size="sm" variant="ghost" data-testid="report-problem-copy" onClick={() => void copyAgain()}>
+          {phase.kind === "ready" && !phase.path && (
+            <Button size="sm" variant="ghost" data-testid="report-problem-copy" onClick={() => void copyText()}>
               {phase.copied ? (
                 <Check size={14} strokeWidth={2} aria-hidden="true" />
               ) : (
                 <ClipboardCopy size={14} strokeWidth={1.75} aria-hidden="true" />
               )}
-              {phase.copied ? t("Copied") : t("Copy again")}
+              {phase.copied ? t("Copied") : t("Copy text")}
             </Button>
           )}
-          <Button size="sm" variant="tinted" onClick={() => void invoke("open_discord_invite").catch(() => {})}>
+          <Button
+            size="sm"
+            variant="tinted"
+            data-testid="report-problem-open-discord"
+            onClick={() => void invoke("open_discord_invite").catch(() => {})}
+          >
             <MessageCircle size={14} strokeWidth={1.8} aria-hidden="true" />
             {t("Open Discord")}
           </Button>
@@ -256,31 +258,41 @@ export function ReportProblemDialog({ open, onClose }: { open: boolean; onClose:
         )}
         {phase.kind === "ready" && (
           <>
-            <p className="text-[13px] text-[var(--panel-fg)]" role="status" data-testid="report-problem-status">
-              {phase.copied
-                ? t("Copied. Paste it in the MultiAlt Discord and attach the file below, so the developer sees what happened without asking.")
-                : t("Could not copy automatically. Select the text below, copy it and paste it in the MultiAlt Discord.")}
-            </p>
             {fileName ? (
-              <p className="text-[12px] theme-muted" data-testid="report-problem-file">
-                {t("Full report (with the Roblox log lines): {{file}}", { file: fileName })}
-              </p>
+              <div className="space-y-1" role="status" data-testid="report-problem-status">
+                <p className="text-[13px] font-medium text-[var(--panel-fg)]">
+                  {t("Send this file in the MultiAlt Discord.")}
+                </p>
+                <p className="text-[12px] theme-muted break-all" data-testid="report-problem-file">
+                  {t("File: {{file}}", { file: fileName })}
+                </p>
+              </div>
             ) : (
-              <p className="text-[12px] text-amber-400">
-                {t("The full report could not be saved: {{error}}", { error: phase.saveError ?? "" })}
-              </p>
+              <div className="space-y-1" role="alert">
+                <p className="text-[12.5px] text-amber-400" data-testid="report-problem-save-error">
+                  {t("Could not save the file: {{error}}", { error: phase.saveError ?? "" })}
+                </p>
+                <p className="text-[12px] theme-muted">
+                  {t("Copy the text below and paste it in the MultiAlt Discord instead.")}
+                </p>
+              </div>
             )}
             <textarea
               readOnly
+              spellCheck={false}
               aria-label={t("Report preview")}
-              value={phase.short}
+              value={phase.text}
               data-testid="report-problem-preview"
-              className="theme-input w-full h-56 rounded-lg p-2.5 font-mono text-[11.5px] leading-relaxed resize-y"
+              className="theme-input w-full h-64 rounded-lg p-2.5 font-mono text-[11px] leading-relaxed resize-none overflow-auto"
             />
             <p className="text-[11.5px] leading-relaxed theme-muted">
-              {t(
-                "Accounts appear as Account 1, 2... Names, user IDs, cookies, passwords, IP addresses and your Windows user name are removed. Nothing is sent by MultiAlt: you paste it yourself."
-              )}
+              {fileName
+                ? t(
+                    "This is exactly what the file has. Accounts appear as Account 1, 2... Names, user IDs, cookies, passwords, IP addresses and your Windows user name are removed. Nothing is sent by MultiAlt: you send the file yourself."
+                  )
+                : t(
+                    "Accounts appear as Account 1, 2... Names, user IDs, cookies, passwords, IP addresses and your Windows user name are removed. Nothing is sent by MultiAlt: you paste it yourself."
+                  )}
             </p>
           </>
         )}

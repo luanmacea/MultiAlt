@@ -31,12 +31,12 @@ describe("ProLockedPage", () => {
   it("opens the Plans page pointing at this feature", async () => {
     render(
       <>
-        <ProLockedPage feature="avatars" />
+        <ProLockedPage feature="groups" />
         <DialogProbe />
       </>,
     );
     expect(screen.getByTestId("probe")).toHaveTextContent("closed");
     await userEvent.click(screen.getByRole("button", { name: "Unlock with PRO" }));
-    expect(screen.getByTestId("probe")).toHaveTextContent("open:avatars");
+    expect(screen.getByTestId("probe")).toHaveTextContent("open:groups");
   });
 });

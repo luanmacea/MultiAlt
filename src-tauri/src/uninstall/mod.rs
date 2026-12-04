@@ -180,7 +180,6 @@ pub const LEGACY_ACCOUNT_FILES: &[&str] = &["AccountData.json", "AccountData.key
 pub const OTHER_DATA_NAMES: &[&str] = &[
     "license.dat",
     "RAMVersions.json",
-    "RAMDiscordStats.json",
     "RAMDiscordStats.json.tmp",
     "RAMReconnect.json",
     "RAMReconnect.json.tmp",

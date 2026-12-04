@@ -28,6 +28,7 @@ fn the_roblox_pages_the_browser_opens() {
     assert_eq!(ROBLOX_HOME_URL, "https://www.roblox.com/home");
     assert_eq!(ROBLOX_COMMUNITIES_URL, "https://www.roblox.com/communities");
     assert_eq!(ROBLOX_NOT_APPROVED_URL, "https://www.roblox.com/not-approved");
+    assert_eq!(ROBLOX_APPEALS_URL, "https://www.roblox.com/report-appeals");
 }
 
 #[test]

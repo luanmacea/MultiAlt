@@ -1,7 +1,9 @@
 import { useTr } from "../../i18n/text";
 import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useStore } from "../../store";
-import { Activity, ChartColumn, History, Keyboard, WandSparkles } from "lucide-react";
+import { Activity, Bookmark, ChartColumn, History, Keyboard, WandSparkles } from "lucide-react";
+import { useCurrentSessions } from "../../hooks/useCurrentSessions";
+import { presetDraftFromRunning } from "../../utils/presets";
 import { SessionPanel } from "../session/SessionPanel";
 import { PageShell } from "./PageShell";
 import { Toggle } from "../ui/Toggle";
@@ -21,6 +23,38 @@ type CpuControlCard = any; const CpuControlCard: any = undefined;
 import { SessionHistorySection } from "../session/SessionHistorySection";
 import { DropReasonsView } from "../session/DropReasonsView";
 import { ReportProblemButton } from "../dialogs/ReportProblemDialog";
+
+/**
+ * "Save running as preset" (ideia 81, 02/12/2026): remonta a sessão de agora num clique depois. Abre o diálogo de
+ * presets já preenchido com as contas que estão no jogo com mais contas e com esse jogo; a pessoa confere e salva.
+ */
+function SaveRunningAsPreset() {
+  const t = useTr();
+  const store = useStore();
+  const sessions = useCurrentSessions(true);
+  return (
+    <Button
+      size="sm"
+      variant="ghost"
+      data-testid="session-save-running-preset"
+      title={t("Save the accounts in game now, with their game, as a preset")}
+      onClick={() => {
+        const { draft, elsewhere } = presetDraftFromRunning(sessions.values());
+        if (!draft) {
+          store.addToast(t("No account is in a game right now."), "info");
+          return;
+        }
+        store.openPresetsDialog(draft);
+        if (elsewhere > 0) {
+          store.addToast(t("{{count}} accounts in other games were left out. Save them as another preset.", { count: elsewhere }), "info");
+        }
+      }}
+    >
+      <Bookmark size={14} strokeWidth={1.8} aria-hidden="true" />
+      {t("Save running as preset")}
+    </Button>
+  );
+}
 
 /**
  * As abas da página (pedido do dono, 14/11/2026): "Now" é o que roda agora
@@ -105,6 +139,7 @@ export function SessionPage({ active, onLeave }: { active: boolean; onLeave: () 
           {/* Report a problem (15/11/2026): a conta caiu e não voltou? Um clique
               monta o relatório para o dono. As duas builds, sem trava. */}
           <ReportProblemButton />
+          <SaveRunningAsPreset />
           {/* Atalho para o Easy setup: "quantas contas este PC aguenta?" nasce aqui. */}
           <Button size="sm" variant="ghost" onClick={() => store.setActivePage("easySetup")} data-testid="session-easy-setup-link">
             <WandSparkles size={14} strokeWidth={1.8} aria-hidden="true" />

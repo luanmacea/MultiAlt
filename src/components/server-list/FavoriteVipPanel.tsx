@@ -1,5 +1,5 @@
 import { lazy, Suspense, useState } from "react";
-import { Loader2, Pencil, Play, Plus, X } from "lucide-react";
+import { AlertTriangle, Loader2, Pencil, Play, Plus, X } from "lucide-react";
 import { useTr } from "../../i18n/text";
 import { useConfirm } from "../../hooks/usePrompt";
 import { IS_PRO_BUILD } from "../../pro/edition";
@@ -8,6 +8,7 @@ import { openUpgradeDialog } from "../../pro/upgradeDialogState";
 import { Button } from "../ui/Button";
 import type { FavoriteGame, VipServer } from "./types";
 import { loadFavorites, makeVipId } from "./types";
+import { isPlausibleVipLink } from "./vipLinkFormat";
 import type { PersistFavorites } from "./useFavorites";
 
 // Conferir os links VIP (PRO): só a build PRO carrega estas peças.
@@ -18,35 +19,7 @@ const VipCheckNowButton = IS_PRO_BUILD
   ? lazy(() => Promise.resolve({} as Record<string, import("react").ComponentType<any> & ((...args: any[]) => any) & Record<string, any>>).then((m) => ({ default: m.VipCheckNowButton })))
   : null;
 
-/**
- * O texto colado em "Private server link or VIP code" parece plausível?
- *
- * O Rust (`extract_private_server_link_code` em
- * `src-tauri/src/commands/launch_shared.rs`, e `normalize_private_server_link_code`
- * em `api/roblox/private_links.rs`) aceita quase qualquer string não-vazia como
- * código literal — inclusive um código puro sem prefixo `vip:` e sem formato de
- * URL (ver o teste `normalize_private_server_link_code("  plain-code  ")`).
- * Então não dá para inventar uma regra de formato nova aqui sem brigar com o
- * que o Rust já aceita: a validação do front só rejeita o que é claramente
- * OUTRA coisa — vazio, texto com espaço no meio (link/código nunca tem) ou sem
- * nenhum caractere alfanumérico.
- *
- * O prefixo `vip:` (convenção de Job ID VIP do projeto) é descontado antes do
- * teste de espaço, porque o próprio Rust aceita espaço logo depois dele
- * (`extract_private_server_link_code("VIP:  ABC%20123 ")`).
- */
-export function isPlausibleVipLink(text: string): boolean {
-  let value = text.trim();
-  if (!value) return false;
-
-  const vipPrefix = value.match(/^vip:\s*/i);
-  if (vipPrefix) value = value.slice(vipPrefix[0].length);
-  if (!value) return false;
-
-  if (/\s/.test(value)) return false;
-  if (!/[a-z0-9]/i.test(value)) return false;
-  return true;
-}
+export { isPlausibleVipLink } from "./vipLinkFormat";
 
 export interface FavoriteVipPanelProps {
   game: FavoriteGame;
@@ -292,7 +265,23 @@ export function FavoriteVipPanel({ game, persist, addToast, onJoinGame, onJoinVi
                   <div className="gl-vip-text">
                     <div className="gl-vip-name">{vip.name}</div>
                     <div className="gl-vip-link">{vip.link}</div>
-                    {VipLinkStatusLine ? (
+                    {!isPlausibleVipLink(vip.link) ? (
+                      <div className="gl-vip-status gl-vip-status-broken" data-testid="vip-status-format">
+                        <span className="gl-vip-status-label">
+                          <AlertTriangle size={11} strokeWidth={2.2} aria-hidden="true" />
+                          {t("Not a private server link or VIP code")}
+                        </span>
+                        <span className="gl-vip-status-actions">
+                          <button
+                            type="button"
+                            className="gl-vip-status-action"
+                            onClick={() => openDraft({ mode: "edit", vipId: vip.id }, vip.link, vip.name)}
+                          >
+                            {t("Edit link")}
+                          </button>
+                        </span>
+                      </div>
+                    ) : VipLinkStatusLine ? (
                       <Suspense fallback={null}>
                         <VipLinkStatusLine
                           link={vip.link}

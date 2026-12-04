@@ -15,12 +15,17 @@
 	yourself (`Nexus:Connect(host)`); set `NoShutdown` to keep a disconnected
 	client open.
 
+	Port (Nexus page > Settings): the file exported by MultiAlt connects to
+	the port the app uses; save it again after changing the port.
+
 	Connection password (Nexus page > Settings): the file exported by MultiAlt
 	already carries it below; a script can also set the global
 	`Nexus_Password` before running this file.
 ]]
 
 local NEXUS_PASSWORD = ""
+-- Filled by MultiAlt when you save this file with a port other than 5242.
+local NEXUS_HOST = ""
 
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
@@ -318,11 +323,18 @@ function Nexus:Connect(Host, Bypass)
 		end
 
 		local address = ("ws://%s/Nexus?name=%s&id=%s&jobId=%s"):format(
-			Host or "localhost:5242",
+			Host or (NEXUS_HOST ~= "" and NEXUS_HOST) or "localhost:5242",
 			HttpService:UrlEncode(LocalPlayer.Name),
 			tostring(LocalPlayer.UserId),
 			HttpService:UrlEncode(game.JobId)
 		)
+		-- The executor's own name, for MultiAlt's "why does it not connect" (optional).
+		local okName, executorName = pcall(function()
+			return identifyexecutor and identifyexecutor()
+		end)
+		if okName and type(executorName) == "string" and executorName ~= "" then
+			address = address .. ("&executor=%s"):format(HttpService:UrlEncode(executorName))
+		end
 		local password = env.Nexus_Password or NEXUS_PASSWORD
 		if type(password) == "string" and password ~= "" then
 			address = address .. ("&password=%s"):format(HttpService:UrlEncode(password))
@@ -347,6 +359,13 @@ function Nexus:Connect(Host, Bypass)
 			end
 			task.wait(1)
 		end
+
+		-- MultiAlt said why it turned this client away (see the "refused"
+		-- command): wait before asking again instead of retrying at once.
+		if self.Refused then
+			self.Refused = nil
+			task.wait(30)
+		end
 	end
 end
 
@@ -362,6 +381,13 @@ function Nexus:Stop()
 end
 
 -- Default commands ------------------------------------------------------------
+
+-- Sent by MultiAlt right before it closes a connection it does not accept
+-- (account not on the Nexus list, or no name in the address).
+Nexus:AddCommand("refused", function(reason)
+	Nexus.Refused = true
+	warn("[Nexus] MultiAlt refused this connection: " .. tostring(reason))
+end)
 
 Nexus:AddCommand("execute", function(source)
 	local chunk, problem = loadstring(source)

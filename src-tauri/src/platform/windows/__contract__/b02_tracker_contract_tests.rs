@@ -151,6 +151,7 @@ fn b02_tracked_process_json_and_the_shared_tracker() {
         browser_tracker_id: "30".into(),
         version_id: None,
         adopted: true,
+        started_ms: Some(123),
     })
     .unwrap();
     assert_eq!(

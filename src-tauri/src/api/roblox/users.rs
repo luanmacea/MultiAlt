@@ -190,7 +190,6 @@ pub async fn send_friend_request_with_csrf(security_token: &str, csrf: &str, tar
 }
 
 /// Ids of the friends of `user_id`, read as the account.
-#[cfg(test)]
 pub async fn get_friend_ids(security_token: &str, user_id: i64) -> Result<Vec<i64>, String> {
     let request = http_client::client()
         .get(format!("{}/v1/users/{}/friends", endpoints::host("friends"), user_id))

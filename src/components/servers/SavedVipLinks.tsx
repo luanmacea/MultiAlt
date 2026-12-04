@@ -1,10 +1,16 @@
 import { Link2 } from "lucide-react";
-import { useEffect } from "react";
+import { lazy, Suspense, useEffect } from "react";
 import { useTr } from "../../i18n/text";
 import { useStore } from "../../store";
 import { FavoriteVipPanel } from "../server-list/FavoriteVipPanel";
 import type { FavoriteGame, VipServer } from "../server-list/types";
 import { useFavorites } from "../server-list/useFavorites";
+import { IS_PRO_BUILD } from "../../pro/edition";
+
+// Conferir os links VIP (PRO): só a build PRO carrega o conferidor.
+const VipLinkChecker = IS_PRO_BUILD
+  ? lazy(() => Promise.resolve({} as Record<string, import("react").ComponentType<any> & ((...args: any[]) => any) & Record<string, any>>).then((m) => ({ default: m.VipLinkChecker })))
+  : null;
 
 /**
  * "Saved VIP links" na página do jogo (dono, 28/11/2026: "não tem como eu cadastrar os links dos vip servers aqui,
@@ -18,12 +24,18 @@ export function SavedVipLinks({
   iconUrl,
   onJoinVip,
   validateLink,
+  checkUserId = null,
 }: {
   placeId: number;
   name: string;
   iconUrl: string | null;
   onJoinVip?: (game: FavoriteGame, vip: VipServer) => void;
   validateLink?: (link: string) => Promise<string | null>;
+  /**
+   * A conta que confere os links (PRO). Até 03/12/2026 só a fileira Favorites da aba Games montava o conferidor, e
+   * nesta página os links apareciam sem dizer se ainda funcionam.
+   */
+  checkUserId?: number | null;
 }) {
   const t = useTr();
   const store = useStore();
@@ -49,6 +61,11 @@ export function SavedVipLinks({
         </h4>
       </div>
       {!favorite ? <p className="srv-hint">{t("Saving a link here also adds this game to your Favorites.")}</p> : null}
+      {VipLinkChecker && favorite ? (
+        <Suspense fallback={null}>
+          <VipLinkChecker favorites={[favorite]} userId={checkUserId} />
+        </Suspense>
+      ) : null}
       <div className="gp-vip-links">
         <FavoriteVipPanel
           game={game}

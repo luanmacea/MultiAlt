@@ -63,7 +63,6 @@ const CHECKUP_STEP_OF: Record<string, string> = {
   smaller_than_cell: "windows",
   own_size_windows: "windows",
   auto_arrange_off: "settings",
-  best_size_needs_pro: "settings",
   remember_positions_needs_watcher: "settings",
   grid_too_small: "grid",
   cell_shrunk_to_fit: "grid",

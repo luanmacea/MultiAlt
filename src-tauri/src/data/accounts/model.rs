@@ -57,6 +57,24 @@ pub struct Account {
     /// Quando o Roblox pediu "confirme que é humano" (RFC 3339), se pediu.
     #[serde(rename = "HumanCheckAt", default, skip_serializing_if = "Option::is_none")]
     pub human_check_at: Option<String>,
+    /// O último resultado da conferência da conta (moderação e situação), com a
+    /// hora (dono, 03/12/2026). Só para a tela; some no launch (`mark_used`).
+    #[serde(rename = "LastCheck", default, skip_serializing_if = "Option::is_none")]
+    pub last_check: Option<SavedCheck>,
+}
+
+/// O que a conferência leu da conta, como o backend mandou para a tela
+/// (`ModerationStatus`, `AccountStanding`). Guardado como JSON: o modelo da
+/// conta não depende dos tipos da API, e a build grátis nem tem a situação.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SavedCheck {
+    /// Quando (RFC 3339).
+    #[serde(rename = "At", default)]
+    pub at: String,
+    #[serde(rename = "Moderation", default, skip_serializing_if = "Option::is_none")]
+    pub moderation: Option<serde_json::Value>,
+    #[serde(rename = "Standing", default, skip_serializing_if = "Option::is_none")]
+    pub standing: Option<serde_json::Value>,
 }
 
 /// Leitura e gravação dos campos que o formato antigo complica.
@@ -152,6 +170,7 @@ impl Default for Account {
             last_attempted_refresh: now,
             browser_tracker_id: String::new(),
             human_check_at: None,
+            last_check: None,
         }
     }
 }
@@ -191,6 +210,8 @@ pub struct ScreenAccount {
     pub browser_tracker_id: String,
     #[serde(rename = "HumanCheckAt", skip_serializing_if = "Option::is_none")]
     pub human_check_at: Option<String>,
+    #[serde(rename = "LastCheck", skip_serializing_if = "Option::is_none")]
+    pub last_check: Option<SavedCheck>,
     /// Há um cookie guardado (só espaços não conta).
     #[serde(rename = "HasCookie")]
     pub has_cookie: bool,
@@ -216,6 +237,7 @@ impl From<&Account> for ScreenAccount {
             last_attempted_refresh: account.last_attempted_refresh,
             browser_tracker_id: account.browser_tracker_id.clone(),
             human_check_at: account.human_check_at.clone(),
+            last_check: account.last_check.clone(),
             has_cookie: !account.security_token.trim().is_empty(),
             has_password: !account.password.trim().is_empty(),
             password_history_count: account.password_history.len(),

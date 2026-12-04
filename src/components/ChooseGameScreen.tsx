@@ -56,17 +56,12 @@ import type { LaunchTarget } from "../store";
 import type { JoinTarget, PickedServer, ServerPreference } from "../types";
 import { isLaunchAlreadyActiveError, launchErrorText } from "../utils/robloxErrors";
 import { TourButton } from "./tour/TourButton";
-import { IS_PRO_BUILD } from "../pro/edition";
-import { ProBadge } from "../pro/ProBadge";
-import { ProLockedPage } from "../pro/ProLockedPage";
 
 /**
- * Aba Webview (PRO): o roblox.com logado na primeira conta selecionada. Só a
- * build PRO carrega o código; a grátis mostra a aba travada com o selo.
+ * Aba Webview: o roblox.com logado na primeira conta selecionada. Grátis nas
+ * duas builds desde 03/12/2026 (dono); nasceu PRO.
  */
-const RobloxWebviewTab = IS_PRO_BUILD
-  ? lazy(() => Promise.resolve({} as Record<string, import("react").ComponentType<any> & ((...args: any[]) => any) & Record<string, any>>).then((m) => ({ default: m.RobloxWebviewTab })))
-  : null;
+const RobloxWebviewTab = lazy(() => import("./webview/RobloxWebviewTab").then((m) => ({ default: m.RobloxWebviewTab })));
 
 /**
  * Aba Servers: a página do jogo (arte, descrição, links, game passes) com os
@@ -818,11 +813,11 @@ export function ChooseGameScreen() {
   // o primeiro listener de `window`, então um Escape fechava o diálogo de cima
   // **e** a tela de trás no mesmo evento. `ignoreFromFields` deixa o Escape
   // digitado num campo (o link da aba Follow, por exemplo) passar direto.
-  // `closesOnNavigate: false`: indo para a página Plans (a aba Webview travada),
+  // `closesOnNavigate: false`: indo para a página Plans (um recurso PRO travado),
   // ela só sai de vista com a página de contas e continua aberta na volta.
   useEscapeStack(true, () => store.setChooseGameOpen(false), { ignoreFromFields: true, closesOnNavigate: false });
 
-  // PRO: carrega escondido o roblox.com da primeira conta (aba Webview), para
+  // Carrega escondido o roblox.com da primeira conta (aba Webview), para
   // ela abrir na hora; trocar a primeira conta troca (depois de 0,8 s parada).
   // Com o "Preload" desligado o backend só sobe o processo do navegador. Tudo
   // some quando a Choose Game fecha. Ver docs/features/roblox-webview.md.
@@ -832,14 +827,12 @@ export function ChooseGameScreen() {
   const webviewAccount = accounts.find((a) => a.UserID === webviewPick) ?? accounts[0];
   const webviewUserId = webviewAccount?.UserID ?? 0;
   useEffect(() => {
-    if (!IS_PRO_BUILD) return;
     const timer = window.setTimeout(() => {
       void invoke("roblox_web_preload", { userId: webviewUserId }).catch(() => {});
     }, 800);
     return () => window.clearTimeout(timer);
   }, [webviewUserId]);
   useEffect(() => {
-    if (!IS_PRO_BUILD) return;
     return () => {
       void invoke("roblox_web_cool").catch(() => {});
     };
@@ -983,8 +976,7 @@ export function ChooseGameScreen() {
   /**
    * Perfil de alguém (clique na pessoa do cartão do amigo): o app não tem tela
    * de perfil de terceiros, então abre o do roblox.com na aba Webview, logada
-   * na primeira conta selecionada — como clicar num perfil no site. Na grátis
-   * a aba mostra o PRO travado.
+   * na primeira conta selecionada — como clicar num perfil no site.
    */
   function handleOpenProfile(userId: number) {
     setWebviewGoTo({ url: `https://www.roblox.com/users/${userId}/profile` });
@@ -1123,8 +1115,8 @@ export function ChooseGameScreen() {
           <SelectedAccountsPreview
             accounts={accounts}
             onRemove={handleRemoveAccount}
-            webviewUserId={IS_PRO_BUILD ? webviewUserId : undefined}
-            onPickWebview={IS_PRO_BUILD ? setWebviewPick : undefined}
+            webviewUserId={webviewUserId}
+            onPickWebview={setWebviewPick}
           />
         </div>
 
@@ -1140,7 +1132,6 @@ export function ChooseGameScreen() {
               className="cg-tab"
             >
               {tab.label}
-              {tab.id === "webview" ? <ProBadge feature="webview" className="ms-1.5" /> : null}
             </button>
           ))}
         </div>
@@ -1254,20 +1245,17 @@ export function ChooseGameScreen() {
         {activeTab === "follow" && (
           <FollowTab userIds={userIds} onLaunchStarted={backToAccounts} onOpenSession={goToSession} />
         )}
-        {activeTab === "webview" &&
-          (RobloxWebviewTab ? (
-            <Suspense fallback={null}>
-              <RobloxWebviewTab
-                account={webviewAccount}
-                launchAll={launchAll}
-                onLaunchStarted={backToAccounts}
-                goTo={webviewGoTo}
-                onGoToDone={() => setWebviewGoTo(null)}
-              />
-            </Suspense>
-          ) : (
-            <ProLockedPage feature="webview" />
-          ))}
+        {activeTab === "webview" && (
+          <Suspense fallback={null}>
+            <RobloxWebviewTab
+              account={webviewAccount}
+              launchAll={launchAll}
+              onLaunchStarted={backToAccounts}
+              goTo={webviewGoTo}
+              onGoToDone={() => setWebviewGoTo(null)}
+            />
+          </Suspense>
+        )}
       </div>
       </div>
 

@@ -49,8 +49,10 @@ afterEach(() => cleanup());
 describe("Nexus page: connection password", () => {
   it("shows the saved password and saves a new one in [AccountControl] NexusPassword", async () => {
     await openSettings({ NexusPassword: "old-pass" });
-    const field = screen.getByRole("textbox", { name: "Connection password" });
+    const field = screen.getByLabelText("Connection password");
     expect(field).toHaveValue("old-pass");
+    // Portão de 35712ce1: a senha não aparece na tela (modo transmitir/gravar).
+    expect(field).toHaveAttribute("type", "password");
     fireEvent.change(field, { target: { value: "n3w pass" } });
     await waitFor(() =>
       expect(updates()).toContainEqual({ section: "AccountControl", key: "NexusPassword", value: "n3w pass" }),
@@ -61,7 +63,7 @@ describe("Nexus page: connection password", () => {
     await openSettings({ AllowExternalConnections: "true" });
     expect(screen.getByText(OPEN_WARNING)).toBeInTheDocument();
 
-    fireEvent.change(screen.getByRole("textbox", { name: "Connection password" }), { target: { value: "s3cret" } });
+    fireEvent.change(screen.getByLabelText("Connection password"), { target: { value: "s3cret" } });
     await waitFor(() => expect(screen.queryByText(OPEN_WARNING)).toBeNull());
   });
 
@@ -73,5 +75,18 @@ describe("Nexus page: connection password", () => {
   it("does not warn with a password set", async () => {
     await openSettings({ AllowExternalConnections: "true", NexusPassword: "s3cret" });
     expect(screen.queryByText(OPEN_WARNING)).toBeNull();
+  });
+});
+
+/** Teste no exe (02/12/2026): as senhas de Settings apareciam em texto claro; agora bolinhas, com o olho para mostrar. */
+describe("Nexus page: the connection password is masked with a show button", () => {
+  it("shows dots until the eye is pressed", async () => {
+    await openSettings({ NexusPassword: "old-pass" });
+    const field = screen.getByLabelText("Connection password");
+    expect(field).toHaveAttribute("type", "password");
+    fireEvent.click(screen.getByRole("button", { name: "Show password" }));
+    expect(field).toHaveAttribute("type", "text");
+    fireEvent.click(screen.getByRole("button", { name: "Hide password" }));
+    expect(field).toHaveAttribute("type", "password");
   });
 });

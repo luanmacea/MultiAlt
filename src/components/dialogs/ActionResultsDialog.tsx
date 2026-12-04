@@ -74,13 +74,14 @@ export function ActionResultsDialog({ open, onClose }: { open: boolean; onClose:
 
   const loginDetail = t("Roblox ended this session. Sign in again to use the account.");
   // Make Friends e Follow: as linhas vêm ao vivo do backend enquanto rodam.
-  // Os dois são PRO (`batch_actions`): na build grátis não existem.
+  // O Make Friends é grátis desde 03/12/2026; o Follow é PRO (`batch_actions`)
+  // e na build grátis não existe.
   const liveRows = useMemo(() => {
-    if (!IS_PRO_BUILD || !report?.running) return null;
+    if (!report?.running) return null;
     if (report.kind === "make-friends" && store.friendLinkState?.accounts.length) {
       return rowsFromFriendLink(store.friendLinkState, loginDetail);
     }
-    if (report.kind === "follow" && store.followUserState?.accounts.length) {
+    if (IS_PRO_BUILD && report.kind === "follow" && store.followUserState?.accounts.length) {
       return rowsFromFollow(store.followUserState, loginDetail, t("Waiting for you in the browser window"));
     }
     return null;
@@ -125,6 +126,11 @@ export function ActionResultsDialog({ open, onClose }: { open: boolean; onClose:
 
   const footerActions = (
     <>
+      {store.reloginRunning && (
+        <Button size="sm" variant="ghost" onClick={() => store.cancelRelogin()}>
+          {t("Cancel sign-ins")}
+        </Button>
+      )}
       {!report.running && loginIds.length > 0 && (
         <Button size="sm" variant="ghost" onClick={() => void signInAgain()}>
           {t("Sign in again ({{count}})", { count: loginIds.length })}

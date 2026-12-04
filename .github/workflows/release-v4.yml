@@ -108,6 +108,11 @@ jobs:
       # Antes de gastar minutos de build: a suíte do frontend inteira, e antes de qualquer passo que edite arquivo do
       # repositório (o prepare-release grava o endereço do canal no tauri.conf.json, e o teste de contrato do updater
       # exige o arquivo sem endereço fixo: a release da 3.0.1 parou aí em 29/11/2026).
+      # O teste dos avisos de licença lê o fonte de cada crate (scripts/notices.test.ts): com CI=true, falha sem o cache.
+      - name: Fetch the Rust crates
+        working-directory: src-tauri
+        run: cargo fetch --locked
+
       - name: Run the frontend tests
         run: bun run test
 
@@ -402,7 +407,7 @@ jobs:
             const path = require("node:path");
             const { pathToFileURL } = require("node:url");
             const rules = path.join(process.env.GITHUB_WORKSPACE, ".github", "scripts", "release-kind.mjs");
-            const { releaseKindHeader, whatsNewSection } = await import(pathToFileURL(rules).href);
+            const { releaseKindHeader, whatsNewSection, formatWhatsNew } = await import(pathToFileURL(rules).href);
 
             const { owner, repo } = context.repo;
             const { RELEASE_TAG: tag } = process.env;
@@ -453,7 +458,8 @@ jobs:
             try {
               const { data: prs } = await github.rest.repos.listPullRequestsAssociatedWithCommit({ owner, repo, commit_sha: context.sha });
               const pr = prs.find((p) => p.merged_at) ?? prs[0];
-              whatsNew = whatsNewSection(pr?.body ?? "");
+              // "Now free:" sobe para um bloco em destaque no topo (release-kind.mjs).
+              whatsNew = formatWhatsNew(whatsNewSection(pr?.body ?? ""));
             } catch (error) {
               core.warning(`Could not read the release PR: ${error.message}`);
             }

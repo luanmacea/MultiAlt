@@ -200,22 +200,6 @@ fn parse_ipwhois(ip: &str, body: &serde_json::Value) -> Option<IpRegion> {
     })
 }
 
-/// `ip-api.com` — reserva, só HTTP no plano grátis. Usado quando o primeiro
-/// serviço sai do ar (já aconteceu: o `ipapi.co` que o app usava antes passou a
-/// responder com desafio do Cloudflare e a coluna Region parou de funcionar).
-fn parse_ipapi(ip: &str, body: &serde_json::Value) -> Option<IpRegion> {
-    if body["status"].as_str() != Some("success") {
-        return None;
-    }
-    Some(IpRegion {
-        ip: ip.to_string(),
-        city: body["city"].as_str().unwrap_or_default().to_string(),
-        region: body["regionName"].as_str().unwrap_or_default().to_string(),
-        country: body["country"].as_str().unwrap_or_default().to_string(),
-        country_code: body["countryCode"].as_str().unwrap_or_default().to_string(),
-    })
-}
-
 async fn fetch_json(url: &str) -> Option<serde_json::Value> {
     let client = reqwest::ClientBuilder::new()
         .timeout(std::time::Duration::from_secs(10))
@@ -243,20 +227,11 @@ pub async fn lookup_ip_region(ip: &str) -> IpRegion {
         return hit;
     }
 
-    let primary = fetch_json(&format!("{}/{}", endpoints::external_host("ipwhois"), ip))
+    // Só o `ipwho.is` (HTTPS). O `ip-api.com` de reserva saiu em 02/12/2026 (correções jurídicas, item 5.6): o
+    // grátis dele é só HTTP e não permite uso comercial. Sem resposta, a região sai como o IP cru.
+    let resolved = fetch_json(&format!("{}/{}", endpoints::external_host("ipwhois"), ip))
         .await
         .and_then(|body| parse_ipwhois(ip, &body));
-
-    let resolved = match primary {
-        Some(region) => Some(region),
-        None => fetch_json(&format!(
-            "{}/json/{}?fields=status,country,countryCode,regionName,city",
-            endpoints::external_host("ipapi"),
-            ip
-        ))
-        .await
-        .and_then(|body| parse_ipapi(ip, &body)),
-    };
 
     match resolved {
         Some(region) => {
@@ -552,22 +527,6 @@ mod server_region_payload_tests {
     }
 
     #[test]
-    fn ipapi_payloads_are_read_and_the_failure_status_is_rejected() {
-        let body = serde_json::json!({
-            "status": "success",
-            "city": "Ashburn",
-            "regionName": "Virginia",
-            "country": "United States",
-            "countryCode": "US"
-        });
-        let region = parse_ipapi("8.8.8.8", &body).expect("region");
-        assert_eq!(region.country_code, "US");
-        assert_eq!(region.region, "Virginia");
-
-        assert!(parse_ipapi("8.8.8.8", &serde_json::json!({ "status": "fail" })).is_none());
-    }
-
-    #[test]
     fn only_public_ips_are_geolocatable() {
         for ip in ["128.116.86.33", "200.10.0.1", " 8.8.8.8 ", "2606:4700::1111"] {
             assert!(is_public_ip(ip), "{} é público", ip);
@@ -708,10 +667,12 @@ mod server_region_http_tests {
         assert_eq!(calls, 1, "o segundo pedido tinha que sair do cache");
     }
 
-    /// O serviço principal fora do ar não pode derrubar a coluna Region — foi
-    /// exatamente o que aconteceu quando o `ipapi.co` passou a exigir desafio.
+    /// Com o `ipwho.is` fora, a região sai como o IP cru e nenhum outro serviço é
+    /// consultado. O `ip-api.com` de reserva saiu (correções jurídicas de
+    /// 02/12/2026, item 5.6): o plano grátis dele é só HTTP e não permite uso
+    /// comercial, e a Política de Privacidade só cita o `ipwho.is`.
     #[tokio::test]
-    async fn the_backup_service_answers_when_the_first_one_fails() {
+    async fn no_other_service_is_asked_when_ipwhois_fails() {
         Mock::given(method("GET"))
             .and(path("/ipwhois/200.10.0.3"))
             .respond_with(ResponseTemplate::new(403).set_body_string("challenge"))
@@ -730,20 +691,24 @@ mod server_region_http_tests {
             .await;
 
         let region = lookup_ip_region("200.10.0.3").await;
-        assert_eq!(region.country_code, "US");
-        assert_eq!(region.city, "Ashburn");
+        assert_eq!(region.country_code, "");
+        assert_eq!(format_region(&region, TEMPLATE), "200.10.0.3");
+        let elsewhere = mock_server()
+            .await
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .iter()
+            .filter(|r| r.url.path().contains("200.10.0.3") && !r.url.path().starts_with("/ipwhois/"))
+            .count();
+        assert_eq!(elsewhere, 0, "só o ipwho.is pode ser consultado");
     }
 
-    /// Os dois serviços fora: mostra o IP, não um erro.
+    /// O serviço fora: mostra o IP, não um erro.
     #[tokio::test]
     async fn without_geolocation_the_ip_itself_is_the_region() {
         Mock::given(method("GET"))
             .and(path("/ipwhois/200.10.0.4"))
-            .respond_with(ResponseTemplate::new(500))
-            .mount(mock_server().await)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/ipapi/json/200.10.0.4"))
             .respond_with(ResponseTemplate::new(500))
             .mount(mock_server().await)
             .await;
@@ -753,7 +718,7 @@ mod server_region_http_tests {
         assert_eq!(format_region(&region, TEMPLATE), "200.10.0.4");
     }
 
-    /// Pedidos que chegaram aos dois serviços de geolocalização para aquele IP.
+    /// Pedidos que chegaram ao serviço de geolocalização para aquele IP.
     async fn geolocation_requests_for(ip: &str) -> usize {
         mock_server()
             .await
@@ -763,7 +728,6 @@ mod server_region_http_tests {
             .iter()
             .filter(|r| {
                 r.url.path() == format!("/ipwhois/{}", ip)
-                    || r.url.path() == format!("/ipapi/json/{}", ip)
             })
             .count()
     }

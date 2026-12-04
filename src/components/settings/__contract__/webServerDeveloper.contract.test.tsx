@@ -219,7 +219,9 @@ describe("Settings › Web Server", () => {
     renderWebServer({ Developer: { DevMode: "true" } });
     const warning = "Too short: the server answers 401 to everything until it has 6 characters.";
     expect(await screen.findByText(warning)).toBeInTheDocument();
-    const field = screen.getByRole("textbox", { name: "Password" });
+    // Mascarado desde 02/12/2026 (teste no exe): bolinhas, com o olho para mostrar.
+    const field = screen.getByLabelText("Password");
+    expect(field).toHaveAttribute("type", "password");
     expect(field).toHaveAttribute("placeholder", "alphanumeric only");
     await userEvent.type(field, "ab-c!1 2&x");
     expect(field).toHaveValue("abc1 2x");

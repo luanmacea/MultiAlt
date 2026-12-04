@@ -1,5 +1,6 @@
 import { enable as enableAutostart, disable as disableAutostart } from "@tauri-apps/plugin-autostart";
 import { invoke } from "@tauri-apps/api/core";
+import { useState } from "react";
 import type { UseSettingsReturn } from "../../hooks/useSettings.ts";
 import { announceUiScale, useAppliedUiScale } from "../../hooks/useUiScale";
 import i18n, { LANGUAGE_OPTIONS, normalizeLanguage } from "../../i18n";
@@ -17,6 +18,7 @@ import { Select } from "../ui/Select";
 import { TextField } from "../ui/TextField";
 import { Toggle } from "../ui/Toggle";
 type OverlaySettingsSection = any; const OverlaySettingsSection: any = undefined;
+import { ThirdPartyNoticesDialog } from "./ThirdPartyNoticesDialog";
 import { ActionCard, isWindowsUserAgent } from "./settingsParts";
 import { SettingRow, SettingsNote, SettingsPane } from "./settingsLayout";
 
@@ -24,11 +26,12 @@ const REGION_TEMPLATE = "<city>, <countryCode>";
 
 /**
  * Settings › App: language, interface size, the app window, the overlay, the
- * recent lists and the walkthrough.
+ * recent lists, the walkthrough and the open-source licenses.
  */
 export function AppTab({ s }: { s: UseSettingsReturn }) {
   const t = useTr();
   const store = useStore();
+  const [noticesOpen, setNoticesOpen] = useState(false);
   const appliedScale = useAppliedUiScale();
 
   const scaleSetting = normalizeUiScaleSetting(s.get("General", "InterfaceScale"));
@@ -196,6 +199,13 @@ export function AppTab({ s }: { s: UseSettingsReturn }) {
         action={t("Open Walkthrough")}
         onAction={() => store.openFirstRunWalkthroughFromSettings()}
       />
+      <ActionCard
+        title={t("Open-source licenses")}
+        description={t("The licenses of the open-source components included in MultiAlt")}
+        action={t("View licenses")}
+        onAction={() => setNoticesOpen(true)}
+      />
+      <ThirdPartyNoticesDialog open={noticesOpen} onClose={() => setNoticesOpen(false)} />
 
       {/* uninstall/app.rs: abre a tela de desinstalação e fecha o app
           (docs/features/uninstall.md). Só no Windows: é o MSI que sai. */}

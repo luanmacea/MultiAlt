@@ -46,6 +46,8 @@ fn b02_launch_commands_keep_their_ipc_signatures() {
                 p("launch_data", "String"),
                 p("shuffle_job", "Option<bool>"),
                 p("follow_user_id", "Option<i64>"),
+                // Só o preset agendado manda `true` (versão velha: vale a última resposta); a tela não manda.
+                p("unattended", "Option<bool>"),
             ],
             "->Result<LaunchOutcome,String>",
             true,

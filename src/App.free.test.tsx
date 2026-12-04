@@ -62,6 +62,20 @@ describe("App in the free build — Groups", () => {
   });
 });
 
+// Grátis desde 03/12/2026 (dono): a página Avatars abre na build grátis, sem trava nem selo.
+describe("App in the free build — Avatars", () => {
+  it("opens the Avatars page itself, not the locked page", async () => {
+    setStore({ accounts: [A], activePage: "avatars" });
+    render(<App />);
+    const heading = await screen.findByRole("heading", { level: 1, name: "Avatars" });
+    expect(screen.queryByTestId("pro-locked-avatars")).toBeNull();
+    const header = heading.closest("header") as HTMLElement;
+    expect(within(header).queryByTestId("pro-badge")).toBeNull();
+    const item = document.querySelector('[data-nav="avatars"]') as HTMLElement;
+    expect(within(item).queryByTestId("pro-badge")).toBeNull();
+  });
+});
+
 describe("App in the free build — PRO key expiry", () => {
   it("never shows the renewal notice or the expiry screen, whatever the stored key says", async () => {
     const now = Math.floor(Date.now() / 1000);
@@ -138,8 +152,9 @@ describe("App in the free build — loyalty streak", () => {
 });
 
 describe("App in the free build — batch actions", () => {
-  it("never mounts the bulk password/email dialog nor the Check accounts results", async () => {
-    // Mesmo que algo marcasse os dois como abertos, a build grátis não os tem.
+  it("never mounts the bulk password/email dialog, but shows the Check accounts results (free since 03/12/2026)", async () => {
+    // Mesmo que algo marcasse a troca em massa como aberta, a build grátis não a
+    // tem. O resultado do "Check accounts" em lote é grátis e aparece.
     setStore({
       accounts: [A],
       selectedIds: new Set([1]),
@@ -150,9 +165,9 @@ describe("App in the free build — batch actions", () => {
     render(<App />);
     await screen.findByRole("button", { name: /^Actions/ });
     expect(screen.queryByTestId("bulk-credentials-dialog")).toBeNull();
-    expect(screen.queryByTestId("account-check-results-dialog")).toBeNull();
+    expect(await screen.findByTestId("account-check-results-dialog")).toBeInTheDocument();
     const commands = invokeMock.mock.calls.map((call) => call[0]);
-    for (const command of ["get_friend_link_state", "get_follow_user_state", "check_accounts", "begin_bulk_credentials"]) {
+    for (const command of ["get_follow_user_state", "begin_bulk_credentials"]) {
       expect(commands).not.toContain(command);
     }
   });
