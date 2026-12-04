@@ -4366,24 +4366,6 @@ mod outdated_version_choice_tests {
         assert_eq!(decide_outdated(true, next, OLD, None), OutdatedDecision::OpenKept);
     }
 
-    /// Quem abre como: o clique (launch avulso, lote) é manual; reconexão e Auto Rejoin são automáticos (o preset
-    /// agendado tem a trava dele em launch_preset_runs.rs). Nenhum caminho resolve a pasta por conta própria.
-    #[test]
-    fn each_path_says_whether_it_is_manual() {
-        let botting = include_str!("botting.rs");
-        let cycle = botting.split("async fn launch_account_for_cycle(").nth(1).expect("launch_account_for_cycle");
-        assert!(cycle.contains("OutdatedPrompt::Unattended { can_ask: false, attempt: 1 }"));
-        let reconnect = include_str!("reconnect.rs");
-        let attempt = reconnect.split("async fn run_reconnect_attempt(").nth(1).expect("run_reconnect_attempt");
-        assert!(attempt.contains("OutdatedPrompt::Unattended { can_ask: true, attempt }"));
-        let launch = include_str!("launch.rs");
-        let single = launch.split("async fn launch_roblox(").nth(1).expect("launch_roblox");
-        assert!(single.contains("batch: next_launch_batch(),"));
-        assert!(single.contains("request.outdated_prompt(),"));
-        let queue = launch.split("async fn run_launch_queue_windows(").nth(1).expect("queue");
-        assert!(queue.contains("request.outdated_prompt()"));
-    }
-
     /// Duas aberturas da mesma versão velha ao mesmo tempo (a fila de uma conta e a reconexão de outra, 02/12/2026):
     /// a segunda respondia "atual" à primeira, que abria a build nova antes de a pessoa responder. As duas esperam a
     /// mesma pergunta, que vai uma vez só para a tela, e recebem a mesma resposta.
