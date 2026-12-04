@@ -75,11 +75,9 @@ pub const PRO_BUILD: bool = false;
 pub enum ProFeature {
     Live,
     PythonScripts,
-    Avatars,
     AccountCreator,
     Recordings,
     DiscordWebhook,
-    AccountStatus,
     Groups,
     /// Teto de memória por cliente (commands/memory_ceiling.rs).
     MemoryLimit,
@@ -89,10 +87,6 @@ pub enum ProFeature {
     /// Settings › Optimization, "While you play": as janelas fora de uso
     /// devolvem memória e ficam mudas (focus_follow.rs, live_audio.rs).
     BackgroundWindows,
-    /// Settings › Optimization › Window size, "Best size for each monitor"
-    /// (`General.GridAutoFit`): a grade calcula a maior célula em que todas as
-    /// janelas cabem (launch_shared.rs, `grid_window_style`).
-    BestWindowSize,
     /// Exceções de launch por conta: FPS, volume, qualidade, tela, janela e
     /// "On open" de uma conta só (launch_shared.rs, `account_client_overrides`).
     AccountOverrides,
@@ -100,16 +94,14 @@ pub enum ProFeature {
     /// biblioteca de blocos. É só tela (nenhum comando exige licença para ele):
     /// o código existe apenas no pacote PRO do frontend.
     JsEditor,
-    /// Ações em lote do menu Actions: conferir contas (`check_accounts`),
-    /// fazer amizades, seguir um usuário e trocar senha/e-mail de várias
-    /// contas. A troca de senha de uma conta só continua grátis.
+    /// Ações em lote do menu Actions que continuam PRO: seguir um usuário e
+    /// trocar senha/e-mail de várias contas. A troca de senha de uma conta só
+    /// é grátis, e "Check accounts", "Make Friends" e "Check terms" em lote
+    /// são grátis desde 03/12/2026 (decisão do dono).
     BatchActions,
     /// Rodar presets de launch: abrir, fechar as janelas que ele abriu e o
     /// agendador (commands/launch_preset_runs.rs). Configurar é grátis.
     LaunchPresets,
-    /// Choose Game › Webview: o roblox.com dentro do MultiAlt, logado na
-    /// primeira conta selecionada (commands/roblox_web.rs).
-    Webview,
     /// Página Easy setup: aplicar o plano com um clique (FPS, gráficos, teto
     /// de memória, prioridade de CPU, a conta principal fora dos cortes) e
     /// desfazer. É só tela, como o `JsEditor`: o diagnóstico é grátis e o que
@@ -178,21 +170,17 @@ impl ProFeature {
         match self {
             ProFeature::Live => "live",
             ProFeature::PythonScripts => "python_scripts",
-            ProFeature::Avatars => "avatars",
             ProFeature::AccountCreator => "account_creator",
             ProFeature::Recordings => "recordings",
             ProFeature::DiscordWebhook => "discord_webhook",
-            ProFeature::AccountStatus => "account_status",
             ProFeature::Groups => "groups",
             ProFeature::MemoryLimit => "memory_limit",
             ProFeature::CpuControl => "cpu_control",
             ProFeature::BackgroundWindows => "background_windows",
-            ProFeature::BestWindowSize => "best_window_size",
             ProFeature::AccountOverrides => "account_overrides",
             ProFeature::JsEditor => "js_editor",
             ProFeature::BatchActions => "batch_actions",
             ProFeature::LaunchPresets => "launch_presets",
-            ProFeature::Webview => "webview",
             ProFeature::EasySetup => "easy_setup",
             ProFeature::VipLinkCheck => "vip_link_check",
             ProFeature::EasySetupMax => "easy_setup_max",

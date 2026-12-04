@@ -7,21 +7,17 @@
 export type ProFeatureCode =
   | "live"
   | "python_scripts"
-  | "avatars"
   | "account_creator"
   | "recordings"
   | "discord_webhook"
-  | "account_status"
   | "groups"
   | "memory_limit"
   | "cpu_control"
   | "background_windows"
-  | "best_window_size"
   | "account_overrides"
   | "js_editor"
   | "batch_actions"
   | "launch_presets"
-  | "webview"
   | "easy_setup"
   | "vip_link_check"
   | "easy_setup_max"
@@ -46,21 +42,17 @@ export interface ProFeatureInfo {
 export const PRO_FEATURES: readonly ProFeatureInfo[] = [
   { code: "live", title: "MultiAlt Live", description: "A live grid of every account's window, ready to stream." },
   { code: "python_scripts", title: "Python scripts", description: "Automate the Roblox client with Python, with an editor, inspector and dashboard." },
-  { code: "avatars", title: "Avatars", description: "Build free avatars and dress many accounts at once." },
   { code: "account_creator", title: "Account creator", description: "Create Roblox accounts with the sign-up form filled in for you." },
   { code: "recordings", title: "AFK recordings", description: "Record clicks and keys once and replay them on every account." },
   { code: "discord_webhook", title: "Discord alerts", description: "Get Discord alerts, a live status message and a daily summary." },
-  { code: "account_status", title: "Account status", description: "Check an account in one click: session, bans, account status, terms and details, with a verdict on top." },
   { code: "groups", title: "Groups", description: "Find Roblox groups and join them with many accounts at once, one account at a time." },
   { code: "memory_limit", title: "Memory limit", description: "Set a memory ceiling for each client: MultiAlt frees a client's memory above it and can close one that stays over." },
   { code: "cpu_control", title: "CPU control", description: "Give each client a CPU priority, so the account you play wins when the PC runs out of CPU, and hard-limit AFK alts to a fraction of a core." },
   { code: "background_windows", title: "Background windows", description: "Free memory from the Roblox windows you're not using and mute them: only the window you're playing makes sound." },
-  { code: "best_window_size", title: "Best window size", description: "When the grid arranges the windows, each one gets the largest size that still fits all of them on your monitors." },
   { code: "account_overrides", title: "Per-account settings", description: "Give each account its own FPS, volume, quality and screen mode." },
   { code: "js_editor", title: "JavaScript workspace", description: "Script folders with an Explorer, global functions every script can use, a dashboard, a terminal with filters, and a code editor with Ctrl+Space and API docs on hover." },
-  { code: "batch_actions", title: "Batch actions", description: "Check, friend, follow and change passwords on many accounts at once." },
+  { code: "batch_actions", title: "Batch actions", description: "Follow a user and change passwords or emails on many accounts at once." },
   { code: "launch_presets", title: "Launch presets", description: "Open and close a saved set of accounts and games with one click or on a schedule." },
-  { code: "webview", title: "Roblox website", description: "Browse roblox.com inside MultiAlt, signed in as the selected account." },
   { code: "easy_setup", title: "One-click optimization", description: "Easy setup applies the whole plan for you: frame rate, graphics, memory limit and CPU priority, with your main account left out of the cuts, and one click to undo it." },
   { code: "easy_setup_max", title: "Find my maximum", description: "Easy setup finds the most accounts this PC runs comfortably, with room to spare, and an Extreme efficiency mode with 1 FPS and the smallest windows for alts standing AFK, plus optional performance FastFlags." },
   { code: "vip_link_check", title: "VIP link check", description: "MultiAlt checks whether the VIP server links saved in your favorites still work and flags the ones that changed, expired or whose server was turned off." },

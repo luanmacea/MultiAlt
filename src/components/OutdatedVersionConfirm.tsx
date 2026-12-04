@@ -11,7 +11,7 @@ interface OutdatedVersionQuestion {
   current: string;
 }
 
-type Choice = "switch" | "current" | "open-old";
+type Choice = "switch" | "current" | "open-old" | "keep";
 
 /**
  * "Abrir versão antiga?" (`outdated-version-confirm`, launch_shared.rs). Relato
@@ -89,13 +89,20 @@ export function OutdatedVersionConfirm() {
             onClick={() => answer("switch")}
             className="w-full px-3.5 py-[7px] rounded-lg text-[12px] text-white bg-sky-600 hover:bg-sky-500 transition-colors"
           >
-            {t("Switch to the current version")}
+            {t("Stop using this version (removes it as the default)")}
           </button>
           <button
             onClick={() => answer("current")}
             className="w-full px-3.5 py-[6px] rounded-lg text-[12px] text-zinc-300 bg-zinc-800 hover:bg-zinc-700 transition-colors"
           >
             {t("Use the current version this time")}
+          </button>
+          {/* Executor que só roda numa versão velha (cliente PRO com o Volt, 01/12/2026): não pergunta mais. */}
+          <button
+            onClick={() => answer("keep")}
+            className="w-full px-3.5 py-[6px] rounded-lg text-[12px] text-zinc-200 bg-zinc-800 hover:bg-zinc-700 transition-colors"
+          >
+            {t("Keep this version (my executor needs it)")}
           </button>
           <button
             onClick={() => answer("open-old")}

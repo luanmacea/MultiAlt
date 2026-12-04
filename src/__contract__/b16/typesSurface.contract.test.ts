@@ -38,6 +38,7 @@ const ACCOUNT_FIELDS: Record<keyof Account, true> = {
   LastAttemptedRefresh: true,
   BrowserTrackerID: true,
   HumanCheckAt: true,
+  LastCheck: true,
 };
 
 const THEME_FIELDS: Record<keyof ThemeData, true> = {
@@ -126,7 +127,7 @@ describe("B16 — types.ts", () => {
   });
 
   it("os campos dos tipos que viajam pelo IPC", () => {
-    expect(Object.keys(ACCOUNT_FIELDS)).toHaveLength(14);
+    expect(Object.keys(ACCOUNT_FIELDS)).toHaveLength(15);
     expect(Object.keys(THEME_FIELDS)).toHaveLength(23);
     expect(Object.keys(CAPABILITY_FIELDS)).toHaveLength(17);
     expect(Object.keys(THUMBNAIL_FIELDS)).toHaveLength(3);

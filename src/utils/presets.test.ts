@@ -5,6 +5,7 @@ import {
   matchingTarget,
   newPresetDraft,
   presetAccountIds,
+  presetDraftFromRunning,
   presetDayToJsDay,
   presetFieldProblem,
   presetProblem,
@@ -158,5 +159,25 @@ describe("presets — preset de grupo (ideia 42)", () => {
       field: "accounts",
       message: "That group has no accounts.",
     });
+  });
+});
+
+/** Ideia 81 (02/12/2026): salvar o que está rodando como preset, para remontar a sessão num clique. */
+describe("presetDraftFromRunning", () => {
+  it("takes the game with the most accounts and leaves the others counted", () => {
+    const { draft, elsewhere } = presetDraftFromRunning([
+      { userId: 1, placeId: 100 },
+      { userId: 2, placeId: 200 },
+      { userId: 3, placeId: 200 },
+      { userId: 4, placeId: 0 },
+      { userId: 3, placeId: 200 },
+    ]);
+    expect(draft).toMatchObject({ id: "", userIds: [2, 3], placeId: 200, jobId: "", group: null });
+    expect(elsewhere).toBe(1);
+  });
+
+  it("gives nothing when no account is in a game", () => {
+    expect(presetDraftFromRunning([])).toEqual({ draft: null, elsewhere: 0 });
+    expect(presetDraftFromRunning([{ userId: 1, placeId: 0 }])).toEqual({ draft: null, elsewhere: 0 });
   });
 });

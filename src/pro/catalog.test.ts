@@ -8,7 +8,7 @@ describe("proRequiredFeature", () => {
   });
 
   it("reads it out of an Error and tolerates spaces after the colon", () => {
-    expect(proRequiredFeature(new Error("PRO_REQUIRED: avatars "))).toBe("avatars");
+    expect(proRequiredFeature(new Error("PRO_REQUIRED: groups "))).toBe("groups");
   });
 
   it("ignores other errors, unknown codes and non-text values", () => {

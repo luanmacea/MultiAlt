@@ -2,8 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   DISCORD_MESSAGE_BUDGET,
   formatReportTime,
+  reportProblemFileText,
   reportProblemFullText,
-  reportProblemShortText,
+  reportProblemSummaryText,
   type ProblemReportDrop,
 } from "./reportProblem";
 import { REPORT_FIXTURE_NOW, reportProblemFixture } from "./reportProblem.fixture";
@@ -41,25 +42,28 @@ describe("Report a problem: the text for the owner", () => {
     expect(text).toContain("Not attempted: automatic reconnect is a MultiAlt PRO feature and this is the free version");
   });
 
-  it("the short version fits one Discord message and points to the file", () => {
-    const short = reportProblemShortText(reportProblemFixture(), {
-      gameName: games,
-      timeZone: "UTC",
-      fileName: "multialt-report-2026-11-15_14-05-07.txt",
-    });
-    expect(short.length).toBeLessThanOrEqual(DISCORD_MESSAGE_BUDGET);
-    expect(short.split("\n")[0]).toBe(
+  it("one file: the short summary on top for whoever reads it, the full report below", () => {
+    const options = { gameName: games, timeZone: "UTC" };
+    const file = reportProblemFileText(reportProblemFixture(), options);
+    const summary = reportProblemSummaryText(reportProblemFixture(), options);
+    const full = reportProblemFullText(reportProblemFixture(), options);
+    expect(file.startsWith(summary)).toBe(true);
+    expect(file.endsWith(full)).toBe(true);
+    expect(summary.length).toBeLessThanOrEqual(DISCORD_MESSAGE_BUDGET);
+    expect(summary.split("\n")[0]).toBe(
       "MultiAlt problem report - 0.9.3, PRO build (standard), license active, Windows 11 Home 24H2 (build 26100), 2026-11-15 17:05:07 (UTC+00:00)"
     );
-    expect(short).toContain(
+    expect(summary).toContain(
       '1) 16:53 Account 1, Blox Fruits (place 2753915549), code 256 "Lost connection due to an unknown error" -> Reconnected automatically'
     );
-    expect(short).toContain("3) 13:05 Account 3, place 606849621, code 277 -> Not attempted: automatic reconnect was off");
-    expect(short).not.toContain("FLog");
-    expect(short.trimEnd().endsWith("Full report with the Roblox log lines: multialt-report-2026-11-15_14-05-07.txt (attach it)")).toBe(true);
+    expect(summary).toContain("3) 13:05 Account 3, place 606849621, code 277 -> Not attempted: automatic reconnect was off");
+    // O resumo não manda anexar outro arquivo: o completo vem logo abaixo.
+    expect(summary).not.toContain("attach it");
+    expect(summary).not.toContain("FLog");
+    expect(summary.trimEnd().endsWith("Full report with the Roblox log lines below.")).toBe(true);
   });
 
-  it("many drops: the short version stops before the limit and counts the rest", () => {
+  it("many drops: the summary stops before the limit and counts the rest, which are below", () => {
     const data = reportProblemFixture();
     const base = data.drops[1];
     const drops: ProblemReportDrop[] = Array.from({ length: 20 }, (_, i) => ({
@@ -67,16 +71,16 @@ describe("Report a problem: the text for the owner", () => {
       at: base.at - i * 60_000,
       account: `Account ${i + 1}`,
     }));
-    const short = reportProblemShortText({ ...data, drops, dropsTotal: 37 }, { timeZone: "UTC", fileName: "r.txt" });
-    expect(short.length).toBeLessThanOrEqual(DISCORD_MESSAGE_BUDGET);
-    const listed = short.split("\n").filter((l) => /^\d+\) /.test(l)).length;
+    const summary = reportProblemSummaryText({ ...data, drops, dropsTotal: 37 }, { timeZone: "UTC" });
+    expect(summary.length).toBeLessThanOrEqual(DISCORD_MESSAGE_BUDGET);
+    const listed = summary.split("\n").filter((l) => /^\d+\) /.test(l)).length;
     expect(listed).toBeGreaterThan(2);
-    expect(short).toContain(`(+${37 - listed} more in the file)`);
+    expect(summary).toContain(`(+${37 - listed} more below)`);
   });
 
   it("no drops: says so instead of an empty list", () => {
     const data = { ...reportProblemFixture(), drops: [], dropsTotal: 0 };
-    expect(reportProblemShortText(data, { timeZone: "UTC" })).toContain("No drops recorded in the last 24 h.");
+    expect(reportProblemSummaryText(data, { timeZone: "UTC" })).toContain("No drops recorded in the last 24 h.");
     expect(reportProblemFullText(data, { timeZone: "UTC" })).toContain("Drops in the last 24 h: none recorded.");
   });
 
@@ -87,7 +91,8 @@ describe("Report a problem: the text for the owner", () => {
     const context = { accountNames: ["CoolPlayer99"], userIds: [123456789] };
     for (const text of [
       reportProblemFullText(data, { timeZone: "UTC", anonymizeContext: context }),
-      reportProblemShortText(data, { timeZone: "UTC", anonymizeContext: context }),
+      reportProblemSummaryText(data, { timeZone: "UTC", anonymizeContext: context }),
+      reportProblemFileText(data, { timeZone: "UTC", anonymizeContext: context }),
     ]) {
       expect(text).not.toContain("CoolPlayer99");
       expect(text).not.toContain("123456789");

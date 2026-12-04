@@ -22,6 +22,8 @@ pub const DATA_FILES: &[&str] = &[
     "RAMRecordings.json",
     crate::data::session_history::SESSION_HISTORY_FILE_NAME,
     "AccountControlData.json",
+    // Soma do resumo do dia no Discord (03/12/2026): restaurar não zera mais o dia.
+    "RAMDiscordStats.json",
 ];
 
 /// Pastas de dados (copiadas inteiras).
@@ -65,18 +67,68 @@ fn decide_data_dir(env_override: Option<PathBuf>, portable: bool, app_root: Opti
     app_root.unwrap_or(exe_dir)
 }
 
-fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+/// Onde a migração monta a cópia antes de ela ganhar o nome final: ao lado do
+/// destino (mesmo disco, então a troca de nome é uma operação só). O que sobra
+/// aqui é cópia interrompida, e a próxima migração a apaga e refaz.
+fn migration_temp_path(dst: &Path) -> PathBuf {
+    let name = dst.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    dst.with_file_name(format!(".{name}.migrating"))
+}
+
+fn remove_leftover(path: &Path) {
+    if path.is_dir() {
+        let _ = fs::remove_dir_all(path);
+    } else if path.exists() {
+        let _ = fs::remove_file(path);
+    }
+}
+
+/// Grava no disco antes de trocar o nome: sem isso, uma queda de energia logo
+/// depois da troca pode deixar o nome final apontando para conteúdo vazio.
+fn copy_and_sync(src: &Path, dst: &Path) -> std::io::Result<()> {
+    fs::copy(src, dst)?;
+    fs::OpenOptions::new().write(true).open(dst)?.sync_all()
+}
+
+fn copy_tree_synced(from: &Path, to: &Path) -> std::io::Result<()> {
     fs::create_dir_all(to)?;
     for entry in fs::read_dir(from)? {
         let entry = entry?;
         let target = to.join(entry.file_name());
         if entry.file_type()?.is_dir() {
-            copy_tree(&entry.path(), &target)?;
+            copy_tree_synced(&entry.path(), &target)?;
         } else {
-            fs::copy(entry.path(), &target)?;
+            copy_and_sync(&entry.path(), &target)?;
         }
     }
     Ok(())
+}
+
+/// O arquivo só aparece com o nome `dst` depois de copiado por inteiro. Falhou
+/// no meio: não fica nem `dst` nem o temporário.
+fn copy_file_atomically(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let temp = migration_temp_path(dst);
+    remove_leftover(&temp);
+    let result = copy_and_sync(src, &temp).and_then(|()| fs::rename(&temp, dst));
+    if result.is_err() {
+        remove_leftover(&temp);
+    }
+    result
+}
+
+/// A pasta inteira é montada no temporário e só então ganha o nome `dst`.
+fn copy_dir_atomically(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let temp = migration_temp_path(dst);
+    remove_leftover(&temp);
+    let result = if src.is_dir() {
+        copy_tree_synced(src, &temp).and_then(|()| fs::rename(&temp, dst))
+    } else {
+        Err(std::io::Error::new(std::io::ErrorKind::NotFound, "source folder missing"))
+    };
+    if result.is_err() {
+        remove_leftover(&temp);
+    }
+    result
 }
 
 fn same_place(a: &Path, b: &Path) -> bool {
@@ -87,7 +139,14 @@ fn same_place(a: &Path, b: &Path) -> bool {
 }
 
 /// Copia para `to` o que existe em `from` e ainda não existe em `to`. Nunca
-/// sobrescreve nem apaga. Devolve os nomes copiados (arquivos, depois pastas).
+/// sobrescreve nem apaga a origem. Devolve os nomes copiados (arquivos, depois
+/// pastas).
+///
+/// Cada arquivo e cada pasta é montado num temporário ao lado e só ganha o nome
+/// final quando está completo (03/12/2026): antes, uma cópia interrompida
+/// deixava um `AccountData.json` pela metade com o nome certo, e o "não
+/// sobrescreve" o mantinha assim para sempre. Um temporário que sobrou é cópia
+/// interrompida: é apagado e a cópia é refeita.
 pub fn migrate_data_files(from: &Path, to: &Path) -> Vec<String> {
     if same_place(from, to) || !from.exists() || fs::create_dir_all(to).is_err() {
         return Vec::new();
@@ -95,13 +154,13 @@ pub fn migrate_data_files(from: &Path, to: &Path) -> Vec<String> {
     let mut copied = Vec::new();
     for name in DATA_FILES {
         let (src, dst) = (from.join(name), to.join(name));
-        if src.is_file() && !dst.exists() && fs::copy(&src, &dst).is_ok() {
+        if src.is_file() && !dst.exists() && copy_file_atomically(&src, &dst).is_ok() {
             copied.push(name.to_string());
         }
     }
     for name in DATA_DIRS {
         let (src, dst) = (from.join(name), to.join(name));
-        if src.is_dir() && !dst.exists() && copy_tree(&src, &dst).is_ok() {
+        if src.is_dir() && !dst.exists() && copy_dir_atomically(&src, &dst).is_ok() {
             copied.push(name.to_string());
         }
     }
@@ -181,7 +240,6 @@ pub fn get_theme_fonts_dir() -> PathBuf {
     in_data_dir(THEME_FONTS_DIR_NAME)
 }
 
-#[cfg(test)]
 pub fn get_avatars_path() -> PathBuf {
     in_data_dir("RAMAvatars.json")
 }
@@ -214,8 +272,10 @@ mod settings_paths_tests {
     #[test]
     fn every_data_dir_is_listed_and_the_font_dir_is_one_of_them() {
         assert!(DATA_DIRS.contains(&THEME_FONTS_DIR_NAME));
-        assert_eq!(DATA_FILES.len(), 12);
+        assert_eq!(DATA_FILES.len(), 13);
         assert!(DATA_FILES.contains(&"RAMSessionHistory.jsonl"));
+        // A soma do resumo do Discord acompanha backup, restauração e migração.
+        assert!(DATA_FILES.contains(&"RAMDiscordStats.json"));
     }
 
     /// Teste nunca resolve a pasta de dados de verdade (%LOCALAPPDATA%): um
@@ -232,6 +292,89 @@ mod settings_paths_tests {
             assert!(!get_settings_path().starts_with(&real));
         }
         assert!(get_settings_path().starts_with(&dir));
+    }
+
+    /// Pasta temporária própria de cada teste (apagada no fim pelo chamador).
+    fn scratch(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!("ram-migrate-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (from, to) = (root.join("exe"), root.join("data"));
+        fs::create_dir_all(&from).unwrap();
+        fs::create_dir_all(&to).unwrap();
+        (root, from, to)
+    }
+
+    /// Fork (03/12/2026): uma cópia interrompida (app fechado, antivírus, disco
+    /// cheio) deixava `AccountData.json` pela metade **com o nome final**, e o
+    /// "não sobrescreve quem já existe" a deixava assim para sempre. Agora a
+    /// cópia vai para um temporário e só ganha o nome no fim: o que sobrou de uma
+    /// cópia interrompida é o temporário, e a próxima abertura refaz.
+    #[test]
+    fn migration_redoes_a_copy_that_was_interrupted() {
+        let (root, from, to) = scratch("interrupted-file");
+        fs::write(from.join("AccountData.json"), "the whole vault").unwrap();
+        fs::write(migration_temp_path(&to.join("AccountData.json")), "the who").unwrap();
+
+        let copied = migrate_data_files(&from, &to);
+
+        assert_eq!(copied, vec!["AccountData.json".to_string()]);
+        assert_eq!(fs::read_to_string(to.join("AccountData.json")).unwrap(), "the whole vault");
+        assert!(!migration_temp_path(&to.join("AccountData.json")).exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn migration_redoes_a_folder_copy_that_was_interrupted() {
+        let (root, from, to) = scratch("interrupted-dir");
+        fs::create_dir_all(from.join("python").join("lib")).unwrap();
+        fs::write(from.join("python").join("main.py"), "print(1)").unwrap();
+        fs::write(from.join("python").join("lib").join("util.py"), "x = 2").unwrap();
+        let half = migration_temp_path(&to.join("python"));
+        fs::create_dir_all(&half).unwrap();
+        fs::write(half.join("main.py"), "pri").unwrap();
+
+        let copied = migrate_data_files(&from, &to);
+
+        assert_eq!(copied, vec!["python".to_string()]);
+        assert_eq!(fs::read_to_string(to.join("python").join("main.py")).unwrap(), "print(1)");
+        assert_eq!(fs::read_to_string(to.join("python").join("lib").join("util.py")).unwrap(), "x = 2");
+        assert!(!half.exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// Cópia que falha no meio não deixa nada com o nome final (nem o temporário).
+    #[test]
+    fn a_failed_copy_leaves_neither_the_file_nor_a_temporary() {
+        let (root, from, to) = scratch("failed-copy");
+        // Origem que não dá para ler como arquivo: o `fs::copy` falha.
+        fs::create_dir_all(from.join("not-a-file")).unwrap();
+        let dst = to.join("AccountData.json");
+
+        assert!(copy_file_atomically(&from.join("not-a-file"), &dst).is_err());
+        assert!(!dst.exists());
+        assert!(!migration_temp_path(&dst).exists());
+
+        assert!(copy_dir_atomically(&from.join("missing-dir"), &to.join("python")).is_err());
+        assert!(!to.join("python").exists());
+        assert!(!migration_temp_path(&to.join("python")).exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// O que já existe no destino continua intocado (a pessoa pode ter mudado).
+    #[test]
+    fn migration_never_overwrites_what_is_already_there() {
+        let (root, from, to) = scratch("keeps-existing");
+        fs::write(from.join("RAMSettings.ini"), "old").unwrap();
+        fs::write(to.join("RAMSettings.ini"), "mine").unwrap();
+        fs::create_dir_all(from.join("javascript")).unwrap();
+        fs::write(from.join("javascript").join("a.js"), "old").unwrap();
+        fs::create_dir_all(to.join("javascript")).unwrap();
+
+        assert!(migrate_data_files(&from, &to).is_empty());
+        assert_eq!(fs::read_to_string(to.join("RAMSettings.ini")).unwrap(), "mine");
+        assert!(!to.join("javascript").join("a.js").exists());
+        assert!(fs::read_to_string(from.join("RAMSettings.ini")).is_ok(), "the source is never removed");
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

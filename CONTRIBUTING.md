@@ -29,12 +29,12 @@ bun run check       # typecheck + Rust check — must pass before a pull request
 ```
 
 - Day-to-day work happens on `develop`; open pull requests against `develop`. `main` is the release branch: every merge into it publishes a new version.
-- Code and commit messages in English. Project documentation (`docs/`) is in Portuguese.
-- The app never opens Roblox through the raw `roblox-player:` handler, never changes the user's Roblox channel and never closes other accounts' clients — see `docs/features/launch.md` before touching the launch flow.
+- Code and commit messages in English.
+- The app never opens Roblox through the raw `roblox-player:` handler, never changes the user's Roblox channel and never closes other accounts' clients. Keep it that way when you touch the launch flow.
 - Keep pull requests focused, and fill in the **What's new** section of the template: it becomes the release notes users read, so write it in short, plain sentences.
 
-The full guide is in [docs/development.md](docs/development.md).
-
-## License
+## License and CLA
 
 By contributing you agree that your contribution is licensed under the [GPL-3.0](LICENSE), like the rest of the project.
+
+Before a pull request is merged, you must accept the [Contributor License Agreement](CLA.md): tick the CLA box in the pull request template, or write "I have read and agree to the MultiAlt CLA" in the pull request. Read it first: it lets us use your contribution also outside the GPL.

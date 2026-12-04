@@ -129,6 +129,8 @@ export type AppPage =
   | "scripts"
   | "theme"
   | "nexus"
+  /** API HTTP local para scripts (docs/features/webserver.md); página própria desde 01/12/2026. */
+  | "webserver"
   | "settings"
   | "changelog"
   /** Free × PRO; aberta por `openUpgradeDialog` (src/pro/upgradeDialogState.ts). */
@@ -173,7 +175,7 @@ import {
   clientHealthEvent,
   type AwayEvent,
 } from "./utils/awayDigest";
-type AccountCheckSummary = any; declare const AccountCheckSummary: any;
+import { type AccountCheckSummary } from "./utils/accountCheck";
 import {
   failureRow,
   patchRow,
@@ -181,6 +183,7 @@ import {
   recheckRow,
   reloginErrorText,
   reloginGaveUp,
+  reloginWindowClosed,
   type ActionKind,
   type ActionReport,
   type ActionReportRow,
@@ -522,6 +525,7 @@ export interface GeneratorStartConfig {
 // Mora em utils/ para os módulos puros (presets) usarem sem carregar o store.
 export { parsePrivateServerCode } from "./utils/privateServerCode";
 import { parsePrivateServerCode } from "./utils/privateServerCode";
+import { savedModeration, savedStanding, withSaved } from "./utils/savedCheck";
 
 /**
  * Explicit place/job for a launch. When provided, these take precedence over
@@ -970,6 +974,13 @@ export interface StoreValue
    * da janela de resultados aberta, ou abre uma.
    */
   reloginAccounts: (userIds: number[]) => Promise<void>;
+  /** Uma fila de "Fazer login de novo" está rodando (mostra o Cancelar). */
+  reloginRunning: boolean;
+  /**
+   * Para a fila de "Fazer login de novo": fecha o navegador de login, e as
+   * contas que faltavam ficam marcadas como não logadas (pedido de 03/12/2026).
+   */
+  cancelRelogin: () => void;
   /**
    * "Re-check signed-out accounts": confere de novo, uma por vez, todas as
    * contas marcadas inválidas (`recheck_account_session`, só leitura, sem
@@ -1312,6 +1323,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [accountCheckProgress, setAccountCheckProgress] = useState<{ done: number; total: number } | null>(null);
   const [accountCheckReport, setAccountCheckReport] = useState<StoreValue["accountCheckReport"]>(null);
   const [actionReport, setActionReport] = useState<ActionReport | null>(null);
+  const [reloginRunning, setReloginRunning] = useState(false);
+  const reloginCancelRef = useRef(false);
   const startActionReport = useCallback(
     (kind: ActionKind, title: string, userIds: number[], extra?: Partial<ActionReport>) => {
       setActionReport({ kind, title, rows: pendingRows(userIds), running: true, at: Date.now(), ...extra });
@@ -1332,6 +1345,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     });
   }, []);
   const [standingByUserId, setStandingByUserId] = useState<Map<number, AccountStanding>>(new Map());
+  // O que a tela vê: o lido nesta sessão por cima do último resultado gravado na conta (`LastCheck`, 03/12/2026),
+  // para "Account locked"/ban não voltarem como "Offline" depois de reabrir o app.
+  const shownModeration = useMemo(() => withSaved(accounts, moderationByUserId, savedModeration), [accounts, moderationByUserId]);
+  const shownStanding = useMemo(() => withSaved(accounts, standingByUserId, savedStanding), [accounts, standingByUserId]);
   const rememberStanding = useCallback((userId: number, standing: AccountStanding) => {
     setStandingByUserId((prev) => {
       const next = new Map(prev);
@@ -2064,12 +2081,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }
 
   async function checkAccounts(userIds: number[]): Promise<AccountCheckSummary | null> {
-    // "Check accounts" em lote é PRO (`batch_actions`, 13/11/2026). Na build
-    // grátis nem o comando existe: o menu já mostra o selo e abre o upgrade.
-    if (!IS_PRO_BUILD) {
-      openUpgradeDialog("batch_actions");
-      return null;
-    }
+    // "Check accounts" em lote: grátis nas duas builds desde 03/12/2026
+    // (decisão do dono; nasceu PRO, `batch_actions`).
     if (userIds.length === 0) return null;
     setAccountCheckProgress({ done: 0, total: userIds.length });
     try {
@@ -2144,7 +2157,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         ? { ...prev, running: true }
         : { kind: "relogin", title: tr("Sign in again"), rows: pendingRows(ids), running: true, at: Date.now() }
     );
+    reloginCancelRef.current = false;
+    setReloginRunning(true);
+    // Parou (Cancelar ou janela fechada): as que faltavam ficam marcadas.
+    let stopped = false;
     for (const userId of ids) {
+      if (stopped || reloginCancelRef.current) {
+        patchActionRow({ userId, outcome: "login", detail: tr("Not signed in again: the sign-ins were stopped.") });
+        continue;
+      }
       const name = accountLabel(accounts.find((a) => a.UserID === userId), {
         hideUsernames,
         hiddenNameLetters,
@@ -2166,16 +2187,27 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         });
       } catch (e) {
         // Não deu (janela fechada, tempo, outra conta): ela continua precisando
-        // de login, e o botão fica para tentar de novo.
+        // de login, e o botão fica para tentar de novo. Fechar a janela (ou o
+        // Cancelar, que a fecha) para a fila: era o que o dono queria ao fechar.
+        const cancelled = reloginCancelRef.current;
+        stopped = cancelled || reloginWindowClosed(e);
         patchActionRow({
           userId,
           outcome: reloginGaveUp(e) ? "failed" : "login",
-          detail: reloginErrorText(e, tr),
+          detail: cancelled ? tr("Cancelled.") : reloginErrorText(e, tr),
         });
       }
     }
+    setReloginRunning(false);
     await loadAccounts();
     finishActionReport();
+  }
+
+  function cancelRelogin() {
+    reloginCancelRef.current = true;
+    // Todo clique fecha de novo: a janela da próxima conta pode estar abrindo
+    // ainda (o backend também conta o pedido para ela; auditoria N1, 03/12/2026).
+    void invoke("close_login_browser").catch(() => {});
   }
 
   async function moveToGroup(userIds: number[], group: string, options?: ActionReportOptions) {
@@ -3804,6 +3836,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         if (typeof userId !== "number") return;
         setAccounts((prev) => prev.map((a) => (a.UserID === userId ? { ...a, Valid: false } : a)));
       }),
+      // A conferência automática das sessões (commands/session_watch.rs, as duas builds)
+      // achou viva de novo uma conta marcada como inválida.
+      listen<{ userId: number }>("account-session-alive", (e) => {
+        const userId = e.payload?.userId;
+        if (typeof userId !== "number") return;
+        setAccounts((prev) => prev.map((a) => (a.UserID === userId ? { ...a, Valid: true } : a)));
+      }),
       // Verificação "confirme que é humano" que ficou sem resolver (ou saiu).
       listen<{ userId: number; at: string | null }>("account-human-check", (e) => {
         const userId = e.payload?.userId;
@@ -3817,17 +3856,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const now = new Date().toISOString();
         setAccounts((prev) => prev.map((a) => (a.UserID === userId ? { ...a, LastUse: now } : a)));
       }),
-      // "Check accounts" em lote: PRO (a build grátis não tem o comando).
-      ...(IS_PRO_BUILD
-        ? [
-            listen<{ done: number; total: number }>("account-check-progress", (e) => {
-              const { done, total } = e.payload ?? { done: 0, total: 0 };
-              // Só atualiza um check em andamento: um evento atrasado depois do fim
-              // não pode reacender o "Checking…".
-              setAccountCheckProgress((prev) => (prev ? { done, total } : prev));
-            }),
-          ]
-        : []),
+      // "Check accounts" em lote (as duas builds desde 03/12/2026).
+      listen<{ done: number; total: number }>("account-check-progress", (e) => {
+        const { done, total } = e.payload ?? { done: 0, total: 0 };
+        // Só atualiza um check em andamento: um evento atrasado depois do fim
+        // não pode reacender o "Checking…".
+        setAccountCheckProgress((prev) => (prev ? { done, total } : prev));
+      }),
       listen<{ userId: number; group?: string }>("account-moderated", (e) => {
         const userId = e.payload.userId;
         // The backend already moved the account into the moderated group and
@@ -4043,22 +4078,23 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       .then((fn) => (disposed ? fn() : unsubs.push(fn)))
       .catch(() => {});
 
-    // Make Friends e Follow a user em lote são PRO (`batch_actions`): a build
-    // grátis não tem os comandos nem os eventos.
-    if (IS_PRO_BUILD) {
-      // Make Friends: mesmo par (retrato inicial + evento), pelo mesmo motivo.
-      invoke<FriendLinkState>("get_friend_link_state")
-        .then((payload) => {
-          if (!disposed && !eventSeen.friends) setFriendLinkState(payload ?? null);
-        })
-        .catch(() => {});
-      listen<FriendLinkState>("friend-link-state", (e) => {
-        eventSeen.friends = true;
-        setFriendLinkState(e.payload ?? null);
+    // Make Friends: mesmo par (retrato inicial + evento), pelo mesmo motivo.
+    // Grátis nas duas builds desde 03/12/2026 (decisão do dono).
+    invoke<FriendLinkState>("get_friend_link_state")
+      .then((payload) => {
+        if (!disposed && !eventSeen.friends) setFriendLinkState(payload ?? null);
       })
-        .then((fn) => (disposed ? fn() : unsubs.push(fn)))
-        .catch(() => {});
+      .catch(() => {});
+    listen<FriendLinkState>("friend-link-state", (e) => {
+      eventSeen.friends = true;
+      setFriendLinkState(e.payload ?? null);
+    })
+      .then((fn) => (disposed ? fn() : unsubs.push(fn)))
+      .catch(() => {});
 
+    // Follow a user em lote é PRO (`batch_actions`): a build grátis não tem o
+    // comando nem o evento.
+    if (IS_PRO_BUILD) {
       // Follow a user: mesmo par.
       invoke<FollowUserState>("get_follow_user_state")
         .then((payload) => {
@@ -4715,9 +4751,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setServerRegionFilter,
     serverScanPages,
     setServerScanPages,
-    moderationByUserId,
+    moderationByUserId: shownModeration,
     checkModeration,
-    standingByUserId,
+    standingByUserId: shownStanding,
     checkAccountStanding,
     openAccountAppeals,
     checkAccounts,
@@ -4739,6 +4775,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     refreshCookies,
     recheckInvalidAccounts,
     reloginAccounts,
+    reloginRunning,
+    cancelRelogin,
     adoptedClients,
     unidentifiedClients,
     clientHealth,

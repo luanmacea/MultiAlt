@@ -4,7 +4,7 @@
 //! que ele cria, inclusive numa página remota, e os comandos do app (os do
 //! `generate_handler!`) não passam pelo ACL das capabilities quando o app não
 //! tem manifesto de ACL próprio — é o caso aqui. Sem esta trava, um script do
-//! roblox.com aberto na aba Webview (PRO) poderia chamar `get_cookie` e levar o
+//! roblox.com aberto na aba Webview poderia chamar `get_cookie` e levar o
 //! cookie de todas as contas. Por isso:
 //!
 //! - todo webview de site de fora nasce com rótulo começando por
@@ -167,18 +167,38 @@ mod remote_webview_capability_tests {
     }
 }
 
-/// Build grátis: a aba Webview não existe — nem os comandos, nem a licença a
-/// libera (`PRO_BUILD` é falso).
+/// A aba Webview é grátis desde 03/12/2026 (dono): compila nas duas builds,
+/// com as travas nativas do WebView2 (feature `roblox-web`, no `standard`).
+/// As travas de endereço (este arquivo e o `nav_guard`) continuam valendo.
 #[cfg(test)]
 mod roblox_web_free_tests {
     #[test]
-    fn the_free_build_refuses_the_webview_even_with_a_forced_license() {
-        crate::license::set_test_pro(Some(true));
-        assert_eq!(
-            crate::license::require_pro(crate::license::ProFeature::Webview),
-            Err("PRO_REQUIRED:webview".to_string())
-        );
-        crate::license::set_test_pro(None);
+    fn the_website_tab_compiles_into_every_build() {
+        assert_eq!(crate::roblox_web::HOME_URL, "https://www.roblox.com/home");
+        let lib = include_str!("lib.rs");
+        let lines: Vec<&str> = lib.lines().collect();
+        let mut seen = 0;
+        for (i, line) in lines.iter().enumerate() {
+            let code = line.trim_start();
+            if code.starts_with("//") || !(code.contains("roblox_web") || code.contains("commands/roblox_web.rs")) {
+                continue;
+            }
+            let above = lines[..i].iter().rev().find(|l| !l.trim().is_empty()).map(|l| l.trim()).unwrap_or_default();
+            assert!(!above.contains("feature = \"pro\""), "line {}: {line} is still PRO-only", i + 1);
+            seen += 1;
+        }
+        // include!, 12 comandos e o gancho do `on_page_load`.
+        assert_eq!(seen, 14);
     }
 
+    /// As travas nativas (protocolo externo, logout, troca de senha) vão nas
+    /// duas edições grátis: a feature `roblox-web` sai do `pro` e entra no `standard`.
+    #[test]
+    fn the_native_locks_ship_in_every_edition() {
+        let cargo = include_str!("../Cargo.toml");
+        // A árvore aberta não tem a linha do `pro` (a exportação a tira).
+        let feature = |name: &str| cargo.lines().find(|l| l.starts_with(&format!("{name} = ["))).map(str::to_string);
+        assert!(feature("standard").expect("standard").contains("\"roblox-web\""));
+        assert!(!feature("pro").unwrap_or_default().contains("\"roblox-web\""));
+    }
 }

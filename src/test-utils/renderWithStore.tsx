@@ -246,6 +246,8 @@ export function createStoreValue(overrides: Partial<StoreValue> = {}): StoreValu
     refreshCookies: vi.fn(async () => {}),
     recheckInvalidAccounts: vi.fn(async () => {}),
     reloginAccounts: vi.fn(async () => {}),
+    reloginRunning: false,
+    cancelRelogin: vi.fn(),
     launchedByProgram: new Set<number>(),
     adoptedClients: new Set<number>(),
     unidentifiedClients: [],

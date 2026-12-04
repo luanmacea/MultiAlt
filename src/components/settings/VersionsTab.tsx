@@ -14,6 +14,7 @@ import { SectionLabel } from "../ui/SectionLabel";
 import { Divider } from "../ui/Divider";
 import { SettingRow, SettingsLink, SettingsPane } from "./settingsLayout";
 import { VersionUpdateCheck } from "./versions/VersionUpdateCheck";
+import { ExecutorVersion, VersionFolder, versionIdOf, versionName } from "./versions/ExecutorVersion";
 
 /**
  * Settings › Versions: a versão do Roblox que todas as contas abrem, a lista
@@ -82,6 +83,18 @@ export function VersionsTab({ s }: { s: UseSettingsReturn }) {
     })),
   ];
 
+  const kept = installed.filter((v) => v.keepOutdated);
+
+  // Desfaz o "manter esta versão": o launch volta a perguntar quando ela ficar velha.
+  const stopKeeping = async (version: VersionEntry) => {
+    try {
+      await invoke("versions_set_keep_outdated", { versionId: versionIdOf(version), keep: false });
+    } catch (error) {
+      store.addToast(String(error));
+    }
+    await reload();
+  };
+
   // O padrão vai pelo comando próprio (que apara e grava), nunca por `update_setting`.
   const chooseDefault = async (value: string) => {
     try {
@@ -125,6 +138,31 @@ export function VersionsTab({ s }: { s: UseSettingsReturn }) {
           />
         )}
       </VersionUpdateCheck>
+
+      {kept.map((version) => (
+        <SettingRow
+          key={versionIdOf(version)}
+          testId="kept-version"
+          label={t("{{name}}: kept on purpose", { name: versionName(version) })}
+          description={t(
+            "Opens without asking, launch and Auto Rejoin, even when Roblox has a newer version. Roblox has banned accounts for old versions."
+          )}
+          control={
+            <Button size="sm" onClick={() => void stopKeeping(version)}>
+              {t("Stop keeping")}
+            </Button>
+          }
+          below={<VersionFolder path={version.installPath} />}
+        />
+      ))}
+      <ExecutorVersion
+        installed={installed}
+        settings={s}
+        onChanged={async () => {
+          await reload();
+          await s.load();
+        }}
+      />
 
       <Divider />
       <SectionLabel>Downloader</SectionLabel>

@@ -43,8 +43,8 @@ const PRESET: LaunchPresetView = {
   openUserIds: [],
 };
 
-const PRO_COMMANDS = ["check_accounts", "launch_preset", "get_friend_link_state", "get_follow_user_state"];
-const PRO_EVENTS = ["launch-preset", "account-check-progress", "friend-link-state", "follow-user-state"];
+const PRO_COMMANDS = ["launch_preset", "get_follow_user_state"];
+const PRO_EVENTS = ["launch-preset", "follow-user-state"];
 
 beforeEach(() => {
   h.invoke.mockReset();
@@ -86,15 +86,13 @@ describe("B16 — build grátis", () => {
     for (const cmd of PRO_COMMANDS) expect(sent).not.toContain(cmd);
   });
 
-  it("checkAccounts abre a página Plans em batch_actions e devolve null sem chamar o backend", async () => {
+  it("checkAccounts roda o check sem pedir PRO (grátis desde 03/12/2026)", async () => {
     const { result } = await renderStore();
-    let summary: unknown = "x";
     await act(async () => {
-      summary = await result.current.checkAccounts([1, 2]);
+      await result.current.checkAccounts([1, 2]);
     });
-    expect(summary).toBeNull();
-    expect(h.upgrade).toHaveBeenCalledWith("batch_actions");
-    expect(h.invoke.mock.calls.map((c) => c[0])).not.toContain("check_accounts");
+    expect(h.upgrade).not.toHaveBeenCalled();
+    expect(h.invoke.mock.calls.map((c) => c[0])).toContain("check_accounts");
   });
 
   it("launchPreset abre a página Plans em launch_presets e devolve 'refused'", async () => {

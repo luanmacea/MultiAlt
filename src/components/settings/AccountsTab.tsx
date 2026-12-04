@@ -13,6 +13,10 @@ import { type UseSettingsReturn } from "../../hooks/useSettings";
 
 const PRESENCE_MINUTES_MAX = 9999;
 const PRESENCE_MINUTES_DEFAULT = 5;
+// Conferir as sessões sozinho (commands/session_watch.rs, as duas builds desde 03/12/2026): mesmos limites do backend.
+const SESSION_WATCH_MINUTES_MIN = 15;
+const SESSION_WATCH_MINUTES_MAX = 1440;
+const SESSION_WATCH_MINUTES_DEFAULT = 60;
 
 /** Placeholder do campo do navegador próprio (caminho típico do Chrome no Windows). */
 const BROWSER_PATH_EXAMPLE = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
@@ -127,6 +131,27 @@ export function AccountsTab({ s }: { s: UseSettingsReturn }) {
         value={s.getNumber("General", "PresenceUpdateRate", PRESENCE_MINUTES_DEFAULT)}
         onChange={(n) =>
           s.setNumber("General", "PresenceUpdateRate", Math.min(PRESENCE_MINUTES_MAX, Math.max(1, Math.round(n))))
+        }
+      />
+      <Toggle
+        label="Check sessions on their own"
+        description="Checks now and then whether each account is still signed in, without signing anyone out, and marks the ones that need to sign in again. Never delays a launch."
+        checked={s.get("General", "AutoSessionCheck", "true") !== "false"}
+        onChange={(on) => s.setBool("General", "AutoSessionCheck", on)}
+      />
+      <NumberField
+        label="Session check interval"
+        description="How often every account's session is checked. Needs Check sessions on their own on."
+        suffix="min"
+        min={SESSION_WATCH_MINUTES_MIN}
+        max={SESSION_WATCH_MINUTES_MAX}
+        value={s.getNumber("General", "AutoSessionCheckMinutes", SESSION_WATCH_MINUTES_DEFAULT)}
+        onChange={(n) =>
+          s.setNumber(
+            "General",
+            "AutoSessionCheckMinutes",
+            Math.min(SESSION_WATCH_MINUTES_MAX, Math.max(SESSION_WATCH_MINUTES_MIN, Math.round(n))),
+          )
         }
       />
       <Toggle

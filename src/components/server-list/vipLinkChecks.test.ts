@@ -39,7 +39,12 @@ describe("vipLinkChecks", () => {
   });
 
   it("collects every saved link once, trimmed, in favorites order", () => {
-    expect(savedVipLinks([game(1, [" a ", "b"]), game(2, ["a", "", "c"])])).toEqual(["a", "b", "c"]);
+    expect(savedVipLinks([game(1, [" vip:a ", "vip:b"]), game(2, ["vip:a", "", "vip:c"])])).toEqual(["vip:a", "vip:b", "vip:c"]);
+  });
+
+  /** 03/12/2026: "dadwad" não é link VIP; a linha mostra o aviso de formato e o Roblox não é consultado. */
+  it("leaves out text that is not a VIP link", () => {
+    expect(savedVipLinks([game(1, ["dadwad", "vip:b"])])).toEqual(["vip:b"]);
   });
 
   it("counts the broken VIPs of one favorite", () => {

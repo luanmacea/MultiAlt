@@ -5,6 +5,7 @@ import {
   planClick,
   planDrag,
   rangeBetween,
+  selectWithModifiers,
   startsOnOtherControl,
 } from "./listSelection";
 
@@ -106,5 +107,31 @@ describe("startsOnOtherControl", () => {
     document.body.innerHTML = `<button id="row"><span id="inner">x</span></button>`;
     const row = document.getElementById("row")!;
     expect(startsOnOtherControl(document.getElementById("inner"), row)).toBe(false);
+  });
+});
+
+/** A regra da lista principal de contas, para as listas em que clicar na linha a escolhe (Nexus › Control). */
+describe("selectWithModifiers", () => {
+  it("a plain click keeps only the clicked row and makes it the anchor", () => {
+    expect(selectWithModifiers(order, [10, 30], 10, 40)).toEqual({ selected: [40], anchor: 40 });
+  });
+
+  it("Ctrl+click turns the clicked row on or off and leaves the others", () => {
+    expect(selectWithModifiers(order, [10, 30], 10, 40, { ctrl: true })).toEqual({ selected: [10, 30, 40], anchor: 40 });
+    expect(selectWithModifiers(order, [10, 30], 10, 30, { ctrl: true })).toEqual({ selected: [10], anchor: 30 });
+  });
+
+  it("Shift+click takes the range from the anchor, in either direction, in place of the selection", () => {
+    expect(selectWithModifiers(order, [50], 20, 40, { shift: true })).toEqual({ selected: [20, 30, 40], anchor: 40 });
+    expect(selectWithModifiers(order, [], 40, 20, { shift: true })).toEqual({ selected: [20, 30, 40], anchor: 20 });
+  });
+
+  it("Ctrl+Shift+click adds the range to what was selected", () => {
+    expect(selectWithModifiers(order, [50], 10, 20, { shift: true, ctrl: true })).toEqual({ selected: [10, 20, 50], anchor: 20 });
+  });
+
+  it("Shift+click without an anchor, or with one no longer in the list, is a plain click", () => {
+    expect(selectWithModifiers(order, [10], null, 30, { shift: true })).toEqual({ selected: [30], anchor: 30 });
+    expect(selectWithModifiers(order, [10], 99, 30, { shift: true })).toEqual({ selected: [30], anchor: 30 });
   });
 });

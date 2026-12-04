@@ -48,12 +48,12 @@ describe("PRO tag helpers (PRO build)", () => {
         <SectionLabel proFeature="overlay">Overlay</SectionLabel>
         <NumberField value={0} onChange={() => {}} label="Memory limit per client" proFeature="memory_limit" />
         <SettingRow label="Shortcut" proFeature="hide_from_capture" />
-        <DialogSection title="Copy avatar" proFeature="avatars">
+        <DialogSection title="Join groups" proFeature="groups">
           x
         </DialogSection>
       </SettingsPane>
     );
-    for (const code of ["overlay", "memory_limit", "hide_from_capture", "avatars"]) {
+    for (const code of ["overlay", "memory_limit", "hide_from_capture", "groups"]) {
       expect(badgeOf(code), code).toBeInTheDocument();
     }
   });

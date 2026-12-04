@@ -41,8 +41,10 @@ import {
 import { isAccountModeratedError } from "../../utils/robloxErrors";
 import { useNexusAutoRelaunch } from "../../hooks/useNexusAutoRelaunch";
 import { IS_PRO_BUILD } from "../../pro/edition";
-// Progresso do Make Friends / Follow a user: PRO (`batch_actions`), fora do bundle grátis.
+// Progresso do Make Friends / Follow a user: o Follow é PRO (`batch_actions`), fora do bundle grátis.
 type BatchRunPanels = any; const BatchRunPanels: any = undefined;
+// Progresso do Make Friends: grátis desde 03/12/2026.
+import { FriendLinkPanel } from "./FriendLinkPanel";
 import { useCurrentSessions } from "../../hooks/useCurrentSessions";
 import { isWindowsPlatform as runsOnWindows } from "../../utils/platform";
 import { CurrentSessionLine, SessionClock } from "./CurrentSessionLine";
@@ -1007,8 +1009,12 @@ export function SessionPanel({ className = "", showStats = false, contained = tr
         </section>
       )}
 
-      {/* ── Make Friends e Follow a user (PRO, `batch_actions`) ────────── */}
-      {IS_PRO_BUILD && <BatchRunPanels contained={contained} nameFor={nameFor} />}
+      {/* ── Make Friends (grátis) e Follow a user (PRO, `batch_actions`) ── */}
+      {IS_PRO_BUILD ? (
+        <BatchRunPanels contained={contained} nameFor={nameFor} />
+      ) : (
+        <FriendLinkPanel contained={contained} nameFor={nameFor} />
+      )}
 
       {/* ── Reconectando ───────────────────────────────────────────────── */}
       {reconnectApart.length > 0 && (

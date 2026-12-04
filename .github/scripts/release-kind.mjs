@@ -55,6 +55,33 @@ export function whatsNewSection(prBody) {
     .trim();
 }
 
+// "Now free:" (pedido do dono, 03/12/2026): o que saiu do PRO e virou grátis
+// aparece primeiro e em destaque, num bloco com título próprio. O título é
+// `### ` de propósito: o GitHub e o Discord o desenham como título, o aviso do
+// Discord só corta no próximo `## `, e o app desenha esse título numa caixa
+// (src/components/ReleaseNotesMarkdown.tsx). Para a classificação, é novidade.
+const NOW_FREE = /^\**\s*now\s+free\s*:\s*\**\s*/i;
+
+export const NOW_FREE_TITLES = {
+  free: "🎁 Now free",
+  pro: "🎁 Now also in the free version",
+};
+
+/** A seção "What's new" com os itens "Now free:" juntos no topo, sob o título. */
+export function formatWhatsNew(section, title = NOW_FREE_TITLES.free) {
+  const lines = String(section || "").split(/\r?\n/);
+  const free = [];
+  const rest = [];
+  for (const line of lines) {
+    const item = BULLET.exec(line)?.[1]?.trim();
+    if (item && NOW_FREE.test(item)) free.push(`- ${item.replace(NOW_FREE, "").trim()}`);
+    else rest.push(line);
+  }
+  if (free.length === 0) return String(section || "");
+  const others = rest.join("\n").trim();
+  return [`### ${title}`, ...free, ...(others ? ["", others] : [])].join("\n");
+}
+
 /** Classifica a lista em linguagem simples pelo prefixo "Fixed:" de cada item. */
 export function classifyWhatsNew(section) {
   const items = String(section || "")

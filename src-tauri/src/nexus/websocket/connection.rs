@@ -1,7 +1,7 @@
 //! One client socket: the HTTP upgrade (with the refusals that happen before
 //! it), the checks after it, the session loop and the client's messages.
 
-use super::server_impl::{NexusServer, Outgoing, ReadyFlag};
+use super::server_impl::{shown_executor, NexusServer, Outgoing, ReadyFlag, RefusalReason};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -17,6 +17,26 @@ use tokio_tungstenite::tungstenite::Message;
 const LOCKED: &str = "MultiAlt PRO needs a valid key on this PC";
 const FROM_WEB_PAGE: &str = "Connections from web pages are not allowed";
 const WRONG_PASSWORD: &str = "Wrong Nexus password";
+/// What a refused script is told before the socket closes (`refused <text>`; the shipped Nexus.lua prints it and
+/// waits before trying again, an older one ignores it). Never echoes what the client sent.
+const NOT_LISTED_TEXT: &str =
+    "This account is not on the Nexus list in MultiAlt. Add it on the Nexus page (Setup, Choose the accounts).";
+const NO_IDENTITY_TEXT: &str =
+    "Nexus.lua did not send the account name and user id. Save Nexus.lua again from MultiAlt.";
+/// The largest message a client may send that the app reads (ideia 71, 02/12/2026). Bigger ones are skipped with a
+/// line in the Output; the connection stays.
+pub(super) const MAX_CLIENT_MESSAGE: usize = 64 * 1024;
+/// The largest message the WebSocket accepts at all (tungstenite's default was 64 MiB). Past it the socket closes.
+pub(super) const MAX_WIRE_MESSAGE: usize = 1024 * 1024;
+
+fn socket_config() -> tokio_tungstenite::tungstenite::protocol::WebSocketConfig {
+    tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
+        .max_message_size(Some(MAX_WIRE_MESSAGE))
+        .max_frame_size(Some(MAX_WIRE_MESSAGE))
+}
+
+/// How long the refusal message and the close frame may take before the socket is simply dropped.
+const REFUSAL_SEND_WINDOW: Duration = Duration::from_secs(2);
 /// How long a client has to send its first `ping` before Auto Execute gives up.
 const AUTO_EXECUTE_WINDOW: Duration = Duration::from_secs(60);
 
@@ -135,57 +155,87 @@ pub(super) async fn serve(server: &'static NexusServer, stream: TcpStream, mut s
             }
         }
         let raw_query = request.uri().query().unwrap_or("").to_string();
-        let sent = parse_query(&raw_query).remove("password");
+        let mut sent_query = parse_query(&raw_query);
+        let sent = sent_query.remove("password");
         if !password_accepted(&server.expected_password(), sent.as_deref()) {
-            server.emit(
-                "nexus-log",
-                serde_json::json!({ "message": "Refused a connection with a wrong or missing Nexus password" }),
-            );
+            // In the log (it stays after a reload of the page) and in the Setup diagnosis; once a minute per name.
+            server.note_refused(sent_query.get("name").map(String::as_str).unwrap_or(""), RefusalReason::WrongPassword);
             return Err(refusal(WRONG_PASSWORD));
         }
         query = Some(raw_query);
         Ok(response)
     };
-    let ws = match tokio_tungstenite::accept_hdr_async(stream, check).await {
+    let ws = match tokio_tungstenite::accept_hdr_async_with_config(stream, check, Some(socket_config())).await {
         Ok(ws) => ws,
         Err(_) => return,
     };
 
     // After the upgrade, a client that does not identify itself as a listed
-    // account is dropped without a word.
+    // account is told why and closed (until 02/12/2026 it was dropped without a
+    // word, and "Nexus does not connect" had no explanation anywhere). The name
+    // is compared ignoring case, like Roblox does; the session uses the listed
+    // spelling.
     let params = parse_query(query.as_deref().unwrap_or(""));
-    let Some(name) = params.get("name").filter(|n| !n.is_empty()).cloned() else {
+    // "Test connection" of the Setup (ideia 76): it got past the password check; answer and close, nothing else.
+    if params.get("probe").is_some_and(|v| v == "1") {
+        answer_probe(ws).await;
+        return;
+    }
+    let sent_name = params.get("name").map(|n| n.trim().to_string()).unwrap_or_default();
+    let has_id = params.get("id").and_then(|id| id.parse::<i64>().ok()).is_some();
+    let listed = if sent_name.is_empty() || !has_id { None } else { server.listed_name(&sent_name) };
+    let Some(name) = listed else {
+        let (reason, text) = if sent_name.is_empty() || !has_id {
+            (RefusalReason::NoIdentity, NO_IDENTITY_TEXT)
+        } else {
+            (RefusalReason::NotListed, NOT_LISTED_TEXT)
+        };
+        server.note_refused(&sent_name, reason);
+        refuse_after_upgrade(ws, text).await;
         return;
     };
-    if params.get("id").and_then(|id| id.parse::<i64>().ok()).is_none() {
-        return;
-    }
-    if !server.is_listed(&name) {
-        return;
-    }
     let job_id = params.get("jobId").cloned().unwrap_or_else(|| "UNKNOWN".to_string());
 
-    let (outbox, mut inbox) = mpsc::unbounded_channel::<Outgoing>();
+    let (outbox, mut inbox) = mpsc::channel::<Outgoing>(super::server_impl::OUTBOX_CAPACITY);
     let ready: ReadyFlag = Arc::new(AtomicBool::new(false));
-    let auto_execute = server.auto_execute_of(&name);
-    let id = server.register(&name, &job_id, outbox.clone());
-    if !auto_execute.is_empty() {
-        tokio::spawn(run_auto_execute(outbox, ready.clone(), auto_execute));
+    let auto_executes = server.auto_executes_of(&name);
+    let executor = params.get("executor").and_then(|e| shown_executor(e));
+    let id = server.register(&name, &job_id, outbox.clone(), executor);
+    if !auto_executes.is_empty() {
+        tokio::spawn(run_auto_execute(outbox, ready.clone(), auto_executes));
     } else {
         drop(outbox);
     }
 
     let (mut sink, mut stream) = ws.split();
     let mut inbox_open = true;
+    let mut too_big_logged: Option<Instant> = None;
     loop {
         tokio::select! {
             incoming = stream.next() => match incoming {
+                Some(Ok(Message::Text(text))) if text.len() > MAX_CLIENT_MESSAGE => {
+                    if too_big_logged.is_none_or(|at| at.elapsed() >= Duration::from_secs(60)) {
+                        too_big_logged = Some(Instant::now());
+                        server.append_log(&format!(
+                            "Ignored a message from {name}: {} KB, more than the {} KB limit.",
+                            text.len().div_ceil(1024),
+                            MAX_CLIENT_MESSAGE / 1024
+                        ));
+                    }
+                }
                 Some(Ok(Message::Text(text))) => {
                     if let Some(reply) = handle_message(server, &name, &ready, text.as_str()) {
                         if sink.send(Message::Text(reply.into())).await.is_err() {
                             break;
                         }
                     }
+                }
+                Some(Err(tokio_tungstenite::tungstenite::Error::Capacity(_))) => {
+                    server.append_log(&format!(
+                        "Closed {name}: it sent a message over {} KB.",
+                        MAX_WIRE_MESSAGE / 1024
+                    ));
+                    break;
                 }
                 Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                 Some(Ok(_)) => {}
@@ -213,15 +263,40 @@ pub(super) async fn serve(server: &'static NexusServer, stream: TcpStream, mut s
     server.session_ended(&name, id);
 }
 
-/// Sends `execute <script>` once, after the client's first `ping`.
-async fn run_auto_execute(outbox: mpsc::UnboundedSender<Outgoing>, ready: ReadyFlag, script: String) {
+/// Answers the app's own connection test with `ok` and closes.
+async fn answer_probe(mut ws: tokio_tungstenite::WebSocketStream<TcpStream>) {
+    let goodbye = async {
+        ws.send(Message::Text("ok".into())).await?;
+        ws.send(Message::Close(None)).await
+    };
+    let _ = tokio::time::timeout(REFUSAL_SEND_WINDOW, goodbye).await;
+}
+
+/// Tells the client why it is turned away (`refused <text>`), then closes with a policy close frame. A client that
+/// stops reading only delays this by `REFUSAL_SEND_WINDOW`.
+async fn refuse_after_upgrade(mut ws: tokio_tungstenite::WebSocketStream<TcpStream>, text: &str) {
+    use tokio_tungstenite::tungstenite::protocol::frame::{coding::CloseCode, CloseFrame};
+    let goodbye = async {
+        ws.send(Message::Text(format!("refused {text}").into())).await?;
+        ws.send(Message::Close(Some(CloseFrame { code: CloseCode::Policy, reason: "Not allowed by MultiAlt".into() })))
+            .await
+    };
+    let _ = tokio::time::timeout(REFUSAL_SEND_WINDOW, goodbye).await;
+}
+
+/// Sends one `execute <script>` per script, in order, once, after the client's first `ping`.
+async fn run_auto_execute(outbox: mpsc::Sender<Outgoing>, ready: ReadyFlag, scripts: Vec<String>) {
     let deadline = Instant::now() + AUTO_EXECUTE_WINDOW;
     loop {
         if outbox.is_closed() || Instant::now() >= deadline {
             return;
         }
         if ready.load(Ordering::SeqCst) {
-            let _ = outbox.send(Outgoing::Text(format!("execute {script}")));
+            for script in scripts {
+                if outbox.send(Outgoing::Text(format!("execute {script}"))).await.is_err() {
+                    return;
+                }
+            }
             return;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -288,7 +363,7 @@ fn handle_message(server: &NexusServer, username: &str, ready: &ReadyFlag, text:
 
 /// Commands the shipped `Nexus.lua` registers itself (`Nexus:AddCommand`).
 /// `nexus_echo_guard_tests` checks this list against the asset.
-const NEXUS_LUA_COMMANDS: &[&str] = &["execute", "teleport", "rejoin", "mute", "unmute", "performance"];
+const NEXUS_LUA_COMMANDS: &[&str] = &["execute", "teleport", "rejoin", "mute", "unmute", "performance", "refused"];
 /// Prefix `Nexus:OnButtonClick` registers its handlers under.
 const BUTTON_CLICKED: &str = "buttonclicked:";
 
@@ -416,7 +491,7 @@ mod nexus_password_tests {
         // A senha é conferida antes do upgrade, no `check` do handshake.
         let serve = &code[code.find("pub(super) async fn serve").unwrap()..];
         let check = serve.find("password_accepted(").expect("serve checks the password");
-        let upgrade = serve.find("accept_hdr_async(").unwrap();
+        let upgrade = serve.find("accept_hdr_async").unwrap();
         assert!(check < upgrade);
     }
 

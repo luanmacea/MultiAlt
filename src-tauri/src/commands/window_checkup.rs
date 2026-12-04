@@ -23,7 +23,6 @@ fn checkup_settings(settings: &SettingsStore, accounts: &AccountStore) -> platfo
         allow_small: style.allow_small,
         borderless: style.borderless,
         grid_align: style.align,
-        best_size_saved: settings.get_bool("General", "GridAutoFit"),
         best_size_active: style.auto_fit,
         window_size: global_window_size(settings, LaunchClientProfile::Normal),
         window_decoration: platform::windows::checkup_window_decoration(),

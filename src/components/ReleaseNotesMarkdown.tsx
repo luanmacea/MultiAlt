@@ -141,6 +141,8 @@ function renderInline(text: string, keyPrefix = "i"): ReactNode[] {
 
 const FENCE = /^\s*(`{3,}|~{3,})\s*([A-Za-z0-9_-]+)?\s*$/;
 const HEADING = /^(#{1,6})\s+(.+)$/;
+/** Título do bloco "o que virou grátis" (`NOW_FREE_TITLES` de .github/scripts/release-kind.mjs). */
+const NOW_FREE_HEADING = /\bnow (also in the )?free\b/i;
 const RULE = /^[-*_]{3,}\s*$/;
 const BULLET = /^([ \t]*)\\?[-*+]\s+(\S.*)$/;
 const NUMBERED = /^([ \t]*)\d+[.)]\s+(\S.*)$/;
@@ -361,6 +363,34 @@ export function renderReleaseNotes(src: string): ReactNode[] {
 
     // 3. Título.
     const heading = HEADING.exec(line);
+    if (heading && NOW_FREE_HEADING.test(heading[2])) {
+      // "Now free" (03/12/2026): o título e a lista logo abaixo numa caixa em
+      // destaque. A lista acaba na primeira linha que não é item.
+      i += 1;
+      while (i < lines.length && isBlank(lines[i].trimEnd())) i += 1;
+      const items: ReactNode[] = [];
+      while (i < lines.length) {
+        const item = BULLET.exec(lines[i].trimEnd());
+        if (!item) break;
+        items.push(
+          <li key={items.length} className="my-0.5">
+            {renderInline(item[2], `${key}-${items.length}`)}
+          </li>
+        );
+        i += 1;
+      }
+      nodes.push(
+        <div
+          key={key}
+          data-testid="now-free-block"
+          className="my-2 rounded-md border border-emerald-400/40 bg-emerald-500/10 px-3 py-2"
+        >
+          <div className="text-sm font-bold text-emerald-200">{renderInline(heading[2].trim(), key)}</div>
+          {items.length > 0 && <ul className="mt-1 list-disc ps-5">{items}</ul>}
+        </div>
+      );
+      continue;
+    }
     if (heading) {
       const level = Math.min(heading[1].length, 3);
       nodes.push(

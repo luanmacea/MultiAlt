@@ -2,13 +2,13 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { ChevronRight, Copy, Plus, Power, Send, Trash2 } from "lucide-react";
+import { ChevronRight, Copy, Plus, Power, Send, Trash2, UsersRound } from "lucide-react";
 import { useStore } from "../../store.tsx";
 import { useTr as useText } from "../../i18n/text.ts";
 import { useAccountLabel } from "../../hooks/useAccountLabel";
 import { useListSelection } from "../../hooks/useListSelection";
+import { applyToSet, selectWithModifiers } from "../../utils/listSelection";
 import { useGameIdentity } from "../../hooks/useGameIdentity";
-import { REPO_URL } from "../../repo";
 import { PageShell } from "./PageShell";
 import { Button } from "../ui/Button";
 import { Toggle } from "../ui/Toggle.tsx";
@@ -20,6 +20,21 @@ import { Divider } from "../ui/Divider";
 import { GameBadge } from "../ui/GameBadge";
 import { SettingRow, SettingsCallout, SettingsPane } from "../settings/settingsLayout";
 import { TextField } from "../ui/TextField.tsx";
+import {
+  NexusDiagnosisList,
+  NexusSetup,
+  NO_NEXUS_LUA_STATE,
+  loadNexusSetupMarks,
+  readNexusDiagnosis,
+  type NexusDiagnosis,
+  exportNexusLua,
+  nexusLuaWarning,
+  noteNexusSetupState,
+  readNexusLuaState,
+  type NexusLuaState,
+} from "../nexus/NexusSetup";
+import { addNexusAccounts, parseUsernames } from "../nexus/nexusAccounts";
+import { NexusScripts, type NexusScript } from "../nexus/NexusScripts";
 
 /* ------------------------------------------------------------------ */
 /* What the backend sends (commands of src-tauri/src/commands/services.rs) */
@@ -34,7 +49,10 @@ interface NexusStatus {
 interface NexusAccount
   extends Record<"username" | "auto_execute" | "job_id" | "status" | "in_game_job_id", string>,
     Record<"place_id" | "relaunch_delay", number>,
-    Record<"auto_relaunch" | "is_checked", boolean> {}
+    Record<"auto_relaunch" | "is_checked", boolean> {
+  /** Library scripts (ids) that run when the account connects (01/12/2026). Absent in older backends. */
+  auto_scripts?: string[];
+}
 
 interface NexusElement {
   name: string;
@@ -49,6 +67,8 @@ interface NexusElement {
 }
 
 const POLL_MS = 2000;
+/** Lines of Output the page keeps, the same cap as the backend (`LOG_LINES`, ideia 71). */
+export const NEXUS_LOG_LINES = 2000;
 const STOPPED: NexusStatus = { running: false, port: null, connected_count: 0 };
 const NEXUS_EVENTS = [
   "nexus-log",
@@ -61,9 +81,8 @@ const NEXUS_EVENTS = [
 /** Reading/help column width (wideLayout.test.ts lists it as allowed). */
 const NARROW_COLUMN = "max-w-[760px] 2xl:max-w-[920px]";
 
-type Tab = "control" | "settings" | "help";
+type Tab = "setup" | "control" | "settings";
 type Toast = (message: string) => void;
-type Translate = ReturnType<typeof useText>;
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -85,13 +104,31 @@ export function NexusPage({ active, onLeave }: { active: boolean; onLeave: () =>
 function NexusPageBody({ onLeave }: { onLeave: () => void }) {
   const t = useText();
   const { addToast, settings } = useStore();
-  const [tab, setTab] = useState<Tab>("control");
+  // A primeira aba sai do que já foi feito: quem ainda não terminou o setup cai nele (dono, 01/12/2026).
+  const [tab, setTab] = useState<Tab | null>(null);
   const [status, setStatus] = useState<NexusStatus>(STOPPED);
   const [accounts, setAccounts] = useState<NexusAccount[]>([]);
   const [elements, setElements] = useState<NexusElement[]>([]);
   const [log, setLog] = useState<string[]>([]);
+  const [scriptState, setScriptState] = useState<NexusLuaState>(NO_NEXUS_LUA_STATE);
+  const [diagnosis, setDiagnosis] = useState<NexusDiagnosis | null>(null);
+  const tabRef = useRef<Tab | null>(null);
+  tabRef.current = tab;
+  // A cópia da pasta autoexec (portão de bb5a7d33): conferida ao abrir e depois de mudar a porta ou a senha, nunca no
+  // laço de 2 s; arquivo apagado não volta, só aparece o aviso.
+  const [autoexecMissing, setAutoexecMissing] = useState(false);
+  const syncAutoexec = useCallback(async () => {
+    try {
+      const reply = await invoke<{ path?: string; missing?: boolean } | null>("sync_nexus_lua_autoexec");
+      setAutoexecMissing(Boolean(reply?.path) && Boolean(reply?.missing));
+    } catch {
+      // Sem a feature ou pasta que não respondeu: fica o que estava.
+    }
+  }, []);
   // [AccountControl], read once when the page opens.
   const [config, setConfig] = useState<Record<string, string>>(() => ({ ...(settings?.AccountControl ?? {}) }));
+  // As marcas do Setup desta pasta de dados (não do localStorage, que é do PC inteiro).
+  useState(() => loadNexusSetupMarks(settings?.AccountControl));
 
   const refresh = useCallback(async () => {
     try {
@@ -102,13 +139,25 @@ function NexusPageBody({ onLeave }: { onLeave: () => void }) {
         invoke<string[]>("get_nexus_log"),
       ]);
       setStatus(nextStatus ?? STOPPED);
-      setAccounts(Array.isArray(nextAccounts) ? nextAccounts : []);
+      const list = Array.isArray(nextAccounts) ? nextAccounts : [];
+      setAccounts(list);
+      // Lista com conta = o Nexus já está em uso: abre no Control (quem já usava o Nexus não pode cair num setup com
+      // passos pendentes; ajuste do dono, 01/12/2026). Lista vazia abre no Setup.
+      setTab((current) => current ?? (noteNexusSetupState(list.length) ? "control" : "setup"));
       setElements(Array.isArray(nextElements) ? nextElements : []);
       setLog(Array.isArray(nextLog) ? nextLog : []);
     } catch {
       // The next poll tries again.
     }
+    setScriptState(await readNexusLuaState());
+    // Só com as abas que o mostram (Setup e Control).
+    setDiagnosis(tabRef.current === "setup" || tabRef.current === "control" ? await readNexusDiagnosis() : null);
   }, []);
+
+  // Abriu o Setup: o diagnóstico vem na hora, sem esperar a próxima leitura.
+  useEffect(() => {
+    if (tab === "setup" || tab === "control") void readNexusDiagnosis().then(setDiagnosis);
+  }, [tab]);
 
   useEffect(() => {
     void refresh();
@@ -123,7 +172,7 @@ function NexusPageBody({ onLeave }: { onLeave: () => void }) {
       void listen<{ message?: string }>(name, (event) => {
         if (name === "nexus-log") {
           const message = event.payload?.message;
-          if (typeof message === "string") setLog((lines) => [...lines, message]);
+          if (typeof message === "string") setLog((lines) => [...lines, message].slice(-NEXUS_LOG_LINES));
         } else {
           void refresh();
         }
@@ -154,19 +203,64 @@ function NexusPageBody({ onLeave }: { onLeave: () => void }) {
     await refresh();
   }
 
+  // Ao abrir e quando a porta ou a senha mudam (espera a gravação da setting).
+  useEffect(() => {
+    const timer = window.setTimeout(() => void syncAutoexec(), 800);
+    return () => window.clearTimeout(timer);
+  }, [config.NexusPort, config.NexusPassword, syncAutoexec]);
+
+  async function stopKeeping() {
+    try {
+      await invoke("forget_executor_folder");
+    } catch (error) {
+      addToast(t("Error: {{error}}", { error: errorText(error) }));
+    }
+    setAutoexecMissing(false);
+    setScriptState(await readNexusLuaState());
+  }
+
   const configuredPort = Number.parseInt(config.NexusPort ?? "", 10) || 5242;
   const livePort = status.running && status.port ? status.port : configuredPort;
+  const scriptWarning = nexusLuaWarning(scriptState, configuredPort, t);
+  // A porta mudou com o Nexus ligado: o servidor continua na velha até reiniciar, e o Nexus.lua novo não conecta.
+  const listeningElsewhere = status.running && status.port != null && status.port !== configuredPort;
+
+  async function restartServer() {
+    try {
+      await invoke("stop_nexus_server");
+      const port = await invoke<number>("start_nexus_server");
+      addToast(t("Nexus started on port {{port}}", { port }));
+    } catch (error) {
+      addToast(t("Error: {{error}}", { error: errorText(error) }));
+    }
+    await refresh();
+  }
+
+  async function saveScriptAgain() {
+    try {
+      const path = await exportNexusLua();
+      addToast(path ? t("Nexus.lua saved in {{path}}", { path }) : t("Nexus.lua saved in the app folder"));
+    } catch (error) {
+      addToast(t("Could not save Nexus.lua: {{error}}", { error: errorText(error) }));
+    }
+    setScriptState(await readNexusLuaState());
+  }
 
   const tabs: Array<[Tab, string]> = [
-    ["control", "Control Panel"],
-    ["settings", "Settings"],
-    ["help", "Help"],
+    ["setup", t("Setup")],
+    ["control", t("Control")],
+    ["settings", t("Settings")],
   ];
+
+  function saveConfig(key: string, value: string) {
+    setConfig((current) => ({ ...current, [key]: value }));
+    void invoke("update_setting", { section: "AccountControl", key, value }).catch(() => {});
+  }
 
   return (
     <PageShell
       title={t("Nexus")}
-      description={t("Account Control")}
+      description={t("Control your accounts in game through your script executor")}
       dataTour="nexus-page"
       onLeave={onLeave}
       bodyClassName={tab === "control" ? "flex overflow-hidden" : "nx-pane"}
@@ -198,10 +292,35 @@ function NexusPageBody({ onLeave }: { onLeave: () => void }) {
                 aria-pressed={tab === id}
                 onClick={() => setTab(id)}
               >
-                {t(label)}
+                {label}
               </button>
             ))}
           </div>
+          {listeningElsewhere ? (
+            <div className="nx-stale" data-testid="nexus-port-restart">
+              <SettingsCallout>
+                <span>
+                  {t("Nexus is still listening on port {{old}}. Restart it to use port {{port}}.", {
+                    old: status.port,
+                    port: configuredPort,
+                  })}
+                </span>{" "}
+                <Button size="sm" variant="tinted" onClick={() => void restartServer()}>
+                  {t("Restart Nexus")}
+                </Button>
+              </SettingsCallout>
+            </div>
+          ) : null}
+          {scriptWarning ? (
+            <div className="nx-stale" data-testid="nexus-lua-stale">
+              <SettingsCallout>
+                <span>{scriptWarning}</span>{" "}
+                <Button size="sm" variant="tinted" onClick={() => void saveScriptAgain()}>
+                  {t("Save Nexus.lua again")}
+                </Button>
+              </SettingsCallout>
+            </div>
+          ) : null}
         </div>
       }
     >
@@ -213,16 +332,46 @@ function NexusPageBody({ onLeave }: { onLeave: () => void }) {
           setLog={setLog}
           refresh={refresh}
           toast={addToast}
+          port={livePort}
+          onOpenSetup={() => setTab("setup")}
+          running={status.running}
+          diagnosis={diagnosis}
         />
+      )}
+      {tab === "setup" && (
+        <div className="nx-pane-inner pt-5">
+          <NexusSetup
+            running={status.running}
+            port={livePort}
+            connected={status.connected_count}
+            accounts={accounts}
+            startWithApp={config.StartOnLaunch === "true"}
+            hasPassword={Boolean(config.NexusPassword)}
+            onToggleServer={toggleServer}
+            onStartWithApp={(on) => saveConfig("StartOnLaunch", on ? "true" : "false")}
+            refresh={refresh}
+            toast={addToast}
+            onOpenControl={() => setTab("control")}
+            onScriptSaved={() => {
+              void readNexusLuaState().then(setScriptState);
+              void syncAutoexec();
+            }}
+            autoexecMissing={autoexecMissing}
+            onStopKeeping={stopKeeping}
+            autoexecPath={scriptState.autoexec_path ?? ""}
+            diagnosis={diagnosis}
+            scriptExported={scriptState.exported}
+            onCreatePassword={async (password) => {
+              // Grava de verdade antes de o Setup anunciar a senha (portão de 35712ce1).
+              await invoke("update_setting", { section: "AccountControl", key: "NexusPassword", value: password });
+              setConfig((current) => ({ ...current, NexusPassword: password }));
+            }}
+          />
+        </div>
       )}
       {tab === "settings" && (
         <div className="nx-pane-inner pt-5">
           <SettingsTab config={config} setConfig={setConfig} />
-        </div>
-      )}
-      {tab === "help" && (
-        <div className="nx-pane-inner">
-          <HelpTab port={livePort} toast={addToast} />
         </div>
       )}
     </PageShell>
@@ -302,6 +451,10 @@ function ControlPanel({
   setLog,
   refresh,
   toast,
+  port,
+  onOpenSetup,
+  running = false,
+  diagnosis = null,
 }: {
   accounts: NexusAccount[];
   elements: NexusElement[];
@@ -309,54 +462,169 @@ function ControlPanel({
   setLog: (lines: string[]) => void;
   refresh: () => Promise<void>;
   toast: Toast;
+  port: number;
+  onOpenSetup: () => void;
+  running?: boolean;
+  diagnosis?: NexusDiagnosis | null;
 }) {
   const t = useText();
   const label = useAccountLabel();
+  const store = useStore();
+  const [adding, setAdding] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [newName, setNewName] = useState("");
   const [command, setCommand] = useState("");
-  const [script, setScript] = useState("");
   const [menu, setMenu] = useState<MenuState | null>(null);
+  // A biblioteca de scripts (abas do editor e Auto Execute de cada conta).
+  const [scripts, setScripts] = useState<NexusScript[]>([]);
+  const reloadScripts = useCallback(async () => {
+    try {
+      const list = await invoke<NexusScript[]>("get_nexus_scripts");
+      const next = Array.isArray(list) ? list : [];
+      setScripts(next);
+      return next;
+    } catch {
+      return [];
+    }
+  }, []);
+  useEffect(() => {
+    void reloadScripts();
+  }, [reloadScripts]);
 
   const accountsRef = useRef(accounts);
   accountsRef.current = accounts;
   const nameOf = useCallback((username: string) => label({ Username: username, Alias: "" }), [label]);
   const selectedAccount = accounts.find((a) => a.username === selected) ?? null;
-  const allTicked = accounts.length > 0 && accounts.every((a) => a.is_checked);
 
   /** Writes `is_checked` for the accounts whose state differs, one by one. */
+  /**
+   * Deixa marcadas exatamente `usernames` (para onde vão os comandos), numa chamada só: intervalo, "todas" e clique na
+   * linha mudam várias contas de uma vez, e uma chamada por conta em sequência era lenta (dono, 01/12/2026).
+   */
+  //
+  // As marcadas ficam num conjunto local, atualizado na hora (auditoria B1, 02/12/2026): arrastar ou dar Ctrl+cliques
+  // seguidos calculava cada conjunto a partir do que o backend devolveu da vez anterior, ainda velho, e a última
+  // gravação vencia com uma base velha (arrastar de alice a dave deixava só dave). As gravações vão em fila, na ordem;
+  // o conjunto volta a seguir o backend quando a fila esvazia (e um instante depois, para um refresh já em voo não
+  // trazer o estado de antes).
+  const [ticked, setTickedState] = useState<Set<string>>(
+    () => new Set(accounts.filter((a) => a.is_checked).map((a) => a.username))
+  );
+  const tickedRef = useRef(ticked);
+  const pendingWrites = useRef(0);
+  const lastWriteDone = useRef(0);
+  const writeChain = useRef<Promise<void>>(Promise.resolve());
+
+  useEffect(() => {
+    if (pendingWrites.current > 0 || Date.now() - lastWriteDone.current < 1000) return;
+    const fromBackend = new Set(accounts.filter((a) => a.is_checked).map((a) => a.username));
+    tickedRef.current = fromBackend;
+    setTickedState(fromBackend);
+  }, [accounts]);
+
+  const setTicked = useCallback(
+    (usernames: string[]) => {
+      const next = new Set(usernames);
+      tickedRef.current = next;
+      setTickedState(next);
+      pendingWrites.current++;
+      writeChain.current = writeChain.current.then(async () => {
+        try {
+          await invoke("set_nexus_ticked", { usernames });
+        } catch (error) {
+          toast(t("Error: {{error}}", { error: errorText(error) }));
+        }
+        pendingWrites.current--;
+        if (pendingWrites.current === 0) {
+          lastWriteDone.current = Date.now();
+          await refresh();
+        }
+      });
+      return writeChain.current;
+    },
+    [refresh, t, toast]
+  );
+
+  const tickedNow = () => accountsRef.current.map((a) => a.username).filter((name) => tickedRef.current.has(name));
+  const allTicked = accounts.length > 0 && accounts.every((a) => ticked.has(a.username));
+
+  /** Passa `usernames` para o estado `on` e mantém o resto como está. */
   const tick = useCallback(
     async (usernames: string[], on: boolean) => {
-      for (const username of usernames) {
-        const account = accountsRef.current.find((a) => a.username === username);
-        if (!account || account.is_checked === on) continue;
-        try {
-          await updateAccount({ ...account, is_checked: on });
-        } catch {
-          // Shown as it is on the next refresh.
-        }
-      }
-      await refresh();
+      const next = applyToSet(new Set(tickedNow()), usernames, on);
+      await setTicked(accountsRef.current.map((a) => a.username).filter((name) => next.has(name)));
     },
-    [refresh]
+    [setTicked]
   );
 
   const order = useMemo(() => accounts.map((a) => a.username), [accounts]);
+  // Âncora do Shift: a última conta clicada (linha ou caixinha).
+  const anchor = useRef<string | null>(null);
+  // O "change" da caixinha não traz o Shift: vale o do mousedown na linha.
+  const shiftAtMouseDown = useRef(false);
+
+  /**
+   * Clique na linha, como na lista principal de contas: só ela fica marcada (e abre no painel); Ctrl/Cmd liga ou
+   * desliga só ela; Shift marca o intervalo desde a última clicada. A caixinha marca e desmarca só aquela conta (com
+   * Shift, soma o intervalo) e **nunca desmarca as outras** (dono, 02/12/2026); a área de toque dela (`nx-check-hit`,
+   * a borda em volta) vale como ela, para um clique que erra a caixinha por pouco não virar clique na linha.
+   */
+  function clickAccount(username: string, event: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }, box = false) {
+    const result = selectWithModifiers(order, tickedNow(), anchor.current, username, {
+      ctrl: box || event.ctrlKey || event.metaKey,
+      shift: event.shiftKey,
+    });
+    anchor.current = result.anchor;
+    if (event.shiftKey) window.getSelection?.()?.removeAllRanges();
+    void setTicked(result.selected);
+  }
   const selection = useListSelection<string>({
     order,
-    isSelected: (username) => accountsRef.current.find((a) => a.username === username)?.is_checked ?? false,
+    isSelected: (username) => tickedRef.current.has(username),
     apply: (usernames, on) => void tick(usernames, on),
   });
 
-  async function addAccount() {
-    const username = newName.trim();
-    if (!username) return;
+  /**
+   * Uma conta ou várias de uma vez (nomes colados separados por espaço, vírgula ou linha; dono, 01/12/2026).
+   * `rejected`: pedaços digitados que não eram username (só a contagem: podem ser senhas coladas). */
+  async function addMany(names: string[], rejected = 0) {
+    if (adding) return;
+    if (rejected > 0) toast(t("Left out, not a Roblox username (3 to 20 letters, numbers or _): {{count}}", { count: rejected }));
+    if (names.length === 0) {
+      if (rejected > 0) setNewName("");
+      return;
+    }
+    setAdding(true);
+    const listed = new Set(accountsRef.current.map((a) => a.username));
+    const result = await addNexusAccounts(names, listed, (username) => invoke("add_nexus_account", { username }));
+    await refresh();
+    setAdding(false);
+    if (result.error) toast(t("Error: {{error}}", { error: result.error }));
+    else if (result.added === 0) toast(t("These accounts are already on the list"));
+    else if (names.length > 1) toast(t("Accounts added to Nexus: {{count}}", { count: result.added }));
+    if (!result.error) setNewName("");
+  }
+
+  const myNames = store.accounts.map((a) => a.Username).filter(Boolean);
+  const addAccount = () => {
+    const parsed = parseUsernames(newName, myNames);
+    return addMany(parsed.names, parsed.rejected);
+  };
+  // O Roblox não diferencia maiúsculas: "Alpha" na lista já cobre "alpha".
+  const listedLower = new Set(accounts.map((a) => a.username.toLowerCase()));
+  const missingMine = myNames.filter((name) => !listedLower.has(name.toLowerCase())).length;
+  const tickedAccounts = accounts.filter((a) => ticked.has(a.username));
+  const tickedOnline = tickedAccounts.filter((a) => a.status === "Online").length;
+
+  async function removeTicked() {
+    const names = tickedAccounts.map((a) => a.username);
+    if (names.length === 0) return;
     try {
-      await invoke("add_nexus_account", { username });
-      setNewName("");
+      await invoke("remove_nexus_accounts", { usernames: names });
     } catch (error) {
       toast(t("Error: {{error}}", { error: errorText(error) }));
     }
+    if (selected && names.includes(selected)) setSelected(null);
     await refresh();
   }
 
@@ -365,15 +633,6 @@ function ControlPanel({
     try {
       await invoke("nexus_send_command", { message: command });
       setCommand("");
-    } catch (error) {
-      toast(t("Error: {{error}}", { error: errorText(error) }));
-    }
-  }
-
-  async function executeScript() {
-    if (!script.trim()) return;
-    try {
-      await invoke("nexus_send_command", { message: `execute ${script}` });
     } catch (error) {
       toast(t("Error: {{error}}", { error: errorText(error) }));
     }
@@ -409,11 +668,65 @@ function ControlPanel({
           />
           <span className="nx-accounts-title">{t("Accounts")}</span>
           <span className="nx-count">{accounts.length}</span>
+          <div className="nx-accounts-tools">
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={tickedAccounts.length === 0}
+              title={t("Untick every account")}
+              onClick={() => {
+                anchor.current = null;
+                void setTicked([]);
+              }}
+            >
+              {t("Deselect all")}
+            </Button>
+            {tickedAccounts.length > 0 ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                iconOnly
+                aria-label={t("Remove the {{count}} ticked", { count: tickedAccounts.length })}
+                title={t("Remove the {{count}} ticked", { count: tickedAccounts.length })}
+                onClick={() => void removeTicked()}
+              >
+                <Trash2 size={14} aria-hidden="true" />
+              </Button>
+            ) : null}
+            {missingMine > 0 ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={adding}
+                title={t("Add all my accounts ({{count}})", { count: missingMine })}
+                onClick={() => void addMany(myNames)}
+              >
+                <UsersRound size={14} aria-hidden="true" />
+                {t("Add all")}
+              </Button>
+            ) : null}
+          </div>
         </div>
 
-        <div className="nx-list">
+        <div
+          className="nx-list"
+          // Focável pelo clique numa linha: Ctrl+A marca todas (dono, 01/12/2026).
+          tabIndex={-1}
+          onKeyDown={(event) => {
+            if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a" && order.length > 0) {
+              event.preventDefault();
+              anchor.current = order[0] ?? null;
+              void setTicked(order);
+            }
+          }}
+        >
           {accounts.length === 0 ? (
-            <p className="nx-empty">{t("No account here yet")}</p>
+            <div className="nx-empty">
+              <p>{t("No account here yet")}</p>
+              <Button size="sm" variant="tinted" onClick={onOpenSetup}>
+                {t("Open Setup")}
+              </Button>
+            </div>
           ) : (
             accounts.map((account) => {
               const online = account.status === "Online";
@@ -422,7 +735,18 @@ function ControlPanel({
                 <div
                   key={account.username}
                   {...selection.rowProps(account.username)}
-                  onClick={() => setSelected(account.username)}
+                  onMouseDown={(event) => {
+                    // Shift+clique não pinta o texto do intervalo.
+                    shiftAtMouseDown.current = event.shiftKey;
+                    if (event.shiftKey) event.preventDefault();
+                    selection.rowProps(account.username).onMouseDown(event);
+                  }}
+                  onClick={(event) => {
+                    // O clique que fecha um arrasto não é clique (auditoria B2).
+                    if (selection.isClickAfterDrag()) return;
+                    setSelected(account.username);
+                    clickAccount(account.username, event);
+                  }}
                   onContextMenu={(event) => {
                     event.preventDefault();
                     setSelected(account.username);
@@ -431,14 +755,20 @@ function ControlPanel({
                   className="nx-row"
                   data-selected={selected === account.username ? "true" : undefined}
                 >
-                  <input
-                    type="checkbox"
-                    className="nx-check"
-                    aria-label={name}
-                    checked={account.is_checked}
-                    onClick={(event) => event.stopPropagation()}
-                    onChange={(event) => selection.toggle(account.username, event.nativeEvent)}
-                  />
+                  {/* A área de toque da caixinha: o clique nela (o rótulo repassa à caixinha) não chega à linha. */}
+                  <label className="nx-check-hit" onClick={(event) => event.stopPropagation()}>
+                    <input
+                      type="checkbox"
+                      className="nx-check"
+                      aria-label={name}
+                      checked={ticked.has(account.username)}
+                      onChange={() => {
+                        const shiftKey = shiftAtMouseDown.current;
+                        shiftAtMouseDown.current = false;
+                        clickAccount(account.username, { ctrlKey: false, metaKey: false, shiftKey }, true);
+                      }}
+                    />
+                  </label>
                   <span
                     aria-hidden="true"
                     className={`h-2 w-2 shrink-0 rounded-full ${online ? "bg-emerald-400" : "bg-transparent"}`}
@@ -457,15 +787,16 @@ function ControlPanel({
           <input
             type="text"
             value={newName}
-            aria-label={t("Username")}
-            placeholder={t("Username")}
+            aria-label={t("Usernames")}
+            placeholder={t("Add usernames")}
+            title={t("One or more, separated by commas")}
             onChange={(event) => setNewName(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === "Enter") void addAccount();
             }}
             className="ui-field ui-field-sm min-w-0 flex-1"
           />
-          <Button size="sm" onClick={() => void addAccount()}>
+          <Button size="sm" disabled={adding} onClick={() => void addAccount()}>
             <Plus size={14} aria-hidden="true" />
             {t("Add")}
           </Button>
@@ -474,7 +805,13 @@ function ControlPanel({
 
       <div className="nx-main">
         {selectedAccount && (
-          <AccountEditor key={selectedAccount.username} account={selectedAccount} label={nameOf(selectedAccount.username)} refresh={refresh} />
+          <AccountEditor
+            key={selectedAccount.username}
+            account={selectedAccount}
+            label={nameOf(selectedAccount.username)}
+            refresh={refresh}
+            scripts={scripts}
+          />
         )}
 
         <div className={`nx-command${selectedAccount ? " mt-4" : ""}`}>
@@ -495,24 +832,46 @@ function ControlPanel({
           </Button>
         </div>
 
-        <Collapsible title={t("Script")} className="nx-section mt-4">
-          <div>
-            <textarea
-              value={script}
-              aria-label={t("Script")}
-              placeholder={t("Lua script...")}
-              onChange={(event) => setScript(event.target.value)}
-              className="ui-field nx-script nx-mono"
-            />
-            <div className="nx-buttons">
-              <Button size="sm" variant="tinted" onClick={() => void executeScript()}>
-                {t("Execute")}
-              </Button>
-              <Button size="sm" variant="ghost" onClick={() => setScript("")}>
-                {t("Clear")}
-              </Button>
-            </div>
-          </div>
+        <p className="nx-target" aria-live="polite">
+          {tickedAccounts.length === 0
+            ? t("Tick the accounts on the left to send them commands.")
+            : t("Goes to the ticked accounts that are online: {{online}} of {{count}}.", {
+                online: tickedOnline,
+                count: tickedAccounts.length,
+              })}
+        </p>
+
+        {/* Com o setup pronto o diagnóstico ficava escondido no Setup (teste no exe, 02/12/2026). */}
+        {running && diagnosis ? (
+          <Collapsible title={t("Not connecting?")} className="nx-section mt-2">
+            <NexusDiagnosisList diagnosis={diagnosis} nameOf={nameOf} busy={adding} onAdd={(name) => void addMany([name])} />
+          </Collapsible>
+        ) : null}
+
+        <Collapsible title={t("Commands")} className="nx-section mt-2">
+          <dl className="nx-commands">
+            {CLIENT_COMMANDS.map(([syntax, description]) => (
+              <div key={description} className="contents">
+                <dt>{syntax}</dt>
+                <dd>{t(description)}</dd>
+              </div>
+            ))}
+          </dl>
+          <p className="nx-help-text mt-2">
+            <span>{t("Clients connect to")}</span>{" "}
+            <code className="nx-code">{t("ws://localhost:{{port}}/Nexus", { port })}</code>
+          </p>
+        </Collapsible>
+
+        <Collapsible title={t("Scripts")} defaultOpen className="nx-section">
+          <NexusScripts
+            scripts={scripts}
+            accounts={accounts.map((a) => ({ username: a.username, label: nameOf(a.username), auto_scripts: a.auto_scripts ?? [] }))}
+            reloadScripts={reloadScripts}
+            refreshAccounts={refresh}
+            toast={toast}
+            targets={tickedOnline}
+          />
         </Collapsible>
 
         {elements.length > 0 && (
@@ -641,7 +1000,17 @@ function placeText(placeId: number): string {
  * it is saved when the user leaves it, and only then follows the backend
  * again (decision D8).
  */
-function AccountEditor({ account, label, refresh }: { account: NexusAccount; label: string; refresh: () => Promise<void> }) {
+function AccountEditor({
+  account,
+  label,
+  refresh,
+  scripts,
+}: {
+  account: NexusAccount;
+  label: string;
+  refresh: () => Promise<void>;
+  scripts: NexusScript[];
+}) {
   const t = useText();
   const [drafts, setDrafts] = useState<Record<DraftField, string>>(() => ({
     place: placeText(account.place_id),
@@ -691,6 +1060,30 @@ function AccountEditor({ account, label, refresh }: { account: NexusAccount; lab
     editing.current.delete(field);
   }
 
+  /** Liga ou desliga um script da biblioteca para rodar quando esta conta conectar. */
+  //
+  // Os scripts da conta vão pelo comando próprio, a partir de uma cópia local atualizada na hora (auditoria R2,
+  // 02/12/2026): o update da conta inteira com uma cópia velha desfazia a escolha feita logo antes.
+  const scriptIds = useRef<string[]>(account.auto_scripts ?? []);
+  const scriptWrites = useRef(0);
+  useEffect(() => {
+    if (scriptWrites.current === 0) scriptIds.current = account.auto_scripts ?? [];
+  }, [account.auto_scripts]);
+
+  async function toggleAutoScript(id: string, on: boolean) {
+    const current = scriptIds.current.filter((known) => known !== id);
+    const next = on ? [...current, id] : current;
+    scriptIds.current = next;
+    scriptWrites.current++;
+    try {
+      await invoke("set_nexus_account_scripts", { username: account.username, ids: next });
+    } catch {
+      // Shown as it is on the next refresh.
+    }
+    scriptWrites.current--;
+    await refresh();
+  }
+
   async function toggleAutoRelaunch() {
     try {
       await updateAccount({ ...latest.current, auto_relaunch: !latest.current.auto_relaunch });
@@ -727,12 +1120,35 @@ function AccountEditor({ account, label, refresh }: { account: NexusAccount; lab
         </label>
       </div>
       <Collapsible title={t("Auto Execute")} className="mt-3">
-        <textarea
-          aria-label={t("Auto Execute")}
-          placeholder={t("Script that runs when a client connects...")}
-          className="ui-field nx-script nx-mono"
-          {...fieldProps("auto")}
-        />
+        <div className="nx-auto-scripts" role="group" aria-label={t("Scripts that run when this account connects")}>
+          {scripts.length === 0 ? (
+            <p className="nx-help-text">{t("No scripts yet. Create one in Scripts below, then tick it here.")}</p>
+          ) : (
+            scripts.map((script) => (
+              <label key={script.id} className="nx-script-account">
+                <input
+                  type="checkbox"
+                  className="nx-check"
+                  checked={(account.auto_scripts ?? []).includes(script.id)}
+                  onChange={(event) => void toggleAutoScript(script.id, event.target.checked)}
+                />
+                <span>{script.name}</span>
+              </label>
+            ))
+          )}
+        </div>
+        {/* Texto livre do formato antigo que ainda não virou script (a biblioteca não abriu): continua rodando e
+            editável aqui, para nada se perder. */}
+        {account.auto_execute.trim() ? (
+          <div className="mt-2">
+            <p className="nx-help-text">{t("Old Auto Execute text (still runs when the account connects):")}</p>
+            <textarea
+              aria-label={t("Auto Execute")}
+              className="ui-field nx-script nx-mono"
+              {...fieldProps("auto")}
+            />
+          </div>
+        ) : null}
       </Collapsible>
     </section>
   );
@@ -907,6 +1323,7 @@ function SettingsTab({
           value={config.NexusPassword ?? ""}
           onChange={(value) => save("NexusPassword", value)}
           label="Connection password"
+          masked
           description="Every Nexus.lua must send it to connect. Press Save Nexus.lua again after changing it."
         />
         {on("AllowExternalConnections") && !(config.NexusPassword ?? "") && (
@@ -969,95 +1386,3 @@ const CLIENT_COMMANDS: Array<[ReactNode, string]> = [
   ],
   [<code key="performance" className="nx-code">performance [fps]</code>, "Low-performance mode"],
 ];
-
-async function saveNexusLua(t: Translate, toast: Toast) {
-  let path: string;
-  try {
-    const reply = await invoke<unknown>("export_nexus_lua");
-    path = typeof reply === "string" ? reply.trim() : "";
-  } catch (error) {
-    toast(t("Could not save Nexus.lua: {{error}}", { error: errorText(error) }));
-    return;
-  }
-  if (!path) {
-    toast(t("Nexus.lua saved in the app folder"));
-    return;
-  }
-  try {
-    await navigator.clipboard.writeText(path);
-    toast(t("Nexus.lua saved in {{path}} (path copied)", { path }));
-  } catch {
-    toast(t("Nexus.lua saved in {{path}}", { path }));
-  }
-}
-
-function HelpTab({ port, toast }: { port: number; toast: Toast }) {
-  const t = useText();
-
-  return (
-    <div className={NARROW_COLUMN}>
-      <section>
-        <h2 className="nx-help-title">{t("Requirements")}</h2>
-        <p className="nx-help-text">{t("Nexus is not a script executor: it drives a third-party script executor you already have.")}</p>
-        <p className="nx-help-text">
-          {t(
-            "The Nexus.lua script runs inside each Roblox client and connects back to this app. The app does not inject anything into Roblox; it only listens."
-          )}
-        </p>
-        <p className="nx-help-text">{t("Your executor must support WebSockets. Nexus.lua stops with a message when it does not.")}</p>
-        <p className="nx-help-text">
-          <span>{t("Clients connect to")}</span>{" "}
-          <code className="nx-code">{t("ws://localhost:{{port}}/Nexus", { port })}</code>
-        </p>
-        <p className="nx-help-text">
-          {t("The port, and whether other machines may connect, are set in the Settings tab.")}
-        </p>
-      </section>
-
-      <section>
-        <h2 className="nx-help-title">{t("Getting Started")}</h2>
-        <ol className="nx-steps">
-          <li>
-            {t(
-              "Add each account to the list on the left, using the exact Roblox username the client is logged in as. Clients the list does not know are ignored."
-            )}
-          </li>
-          <li>{t("Press Start in the header to put the server online.")}</li>
-          <li>
-            {t(
-              "Press Save Nexus.lua below: it writes the script into the app's working folder and copies its path to the clipboard."
-            )}
-          </li>
-          <li>{t("Run that Nexus.lua in each Roblox client, through your own executor.")}</li>
-          <li>{t("A client that connects shows up as Online, with a green dot.")}</li>
-          <li>
-            {t(
-              "Tick the accounts you want to reach, then use the command input or the script panel. Commands only go to ticked accounts that are Online."
-            )}
-          </li>
-        </ol>
-      </section>
-
-      <section>
-        <h2 className="nx-help-title">{t("Commands")}</h2>
-        <dl className="nx-commands">
-          {CLIENT_COMMANDS.map(([syntax, description]) => (
-            <div key={description} className="contents">
-              <dt>{syntax}</dt>
-              <dd>{t(description)}</dd>
-            </div>
-          ))}
-        </dl>
-      </section>
-
-      <div className="nx-help-actions">
-        <Button size="sm" variant="tinted" onClick={() => void saveNexusLua(t, toast)}>
-          {t("Save Nexus.lua")}
-        </Button>
-        <Button size="sm" onClick={() => window.open(`${REPO_URL}/blob/main/docs/features/nexus.md`)}>
-          {t("Documentation")}
-        </Button>
-      </div>
-    </div>
-  );
-}

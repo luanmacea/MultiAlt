@@ -170,6 +170,11 @@ export function reloginErrorText(error: unknown, t: (key: string, vars?: Record<
   return message || t("The sign-in did not finish. The Console has the details.");
 }
 
+/** A janela de login foi fechada (pela pessoa ou pelo Cancelar): a fila para. */
+export function reloginWindowClosed(error: unknown): boolean {
+  return /login window was closed/i.test(String(error ?? ""));
+}
+
 /** A conta saiu da lista no meio: aí não há o que tentar de novo. */
 export function reloginGaveUp(error: unknown): boolean {
   return /no longer in the list/i.test(String(error ?? ""));

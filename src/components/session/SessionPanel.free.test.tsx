@@ -6,8 +6,9 @@ vi.mock("../../store", async () => (await import("../../test-utils/renderWithSto
 vi.mock("@tauri-apps/api/core", async () => (await import("../../test-utils/tauriMocks")).tauriCoreMock());
 vi.mock("@tauri-apps/api/event", async () => (await import("../../test-utils/tauriMocks")).tauriEventMock());
 vi.mock("../../hooks/usePrompt", async () => (await import("../../test-utils/promptMocks")).promptModuleMock());
-// A build grátis (13/11/2026): Make Friends e Follow a user em lote são PRO
-// (`batch_actions`); o progresso deles no Painel de Sessão não existe.
+// A build grátis: Follow a user em lote é PRO (`batch_actions`) e o progresso
+// dele no Painel de Sessão não existe. Make Friends em lote é grátis desde
+// 03/12/2026 (decisão do dono): o progresso dele aparece.
 vi.mock("../../pro/edition", () => ({ IS_PRO_BUILD: false }));
 
 import { SessionPanel } from "./SessionPanel";
@@ -25,7 +26,7 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("Session panel in the free build — batch actions", () => {
-  it("has no Make Friends or Follow progress, even with a state lying around", () => {
+  it("shows the Make Friends progress but no Follow progress, even with a state lying around", () => {
     renderWithStore(<SessionPanel />, {
       accounts: ACCOUNTS,
       friendLinkState: {
@@ -49,7 +50,8 @@ describe("Session panel in the free build — batch actions", () => {
         accounts: [{ userId: 1, state: "followed", error: null }],
       },
     });
-    expect(screen.queryByTestId("friend-link-panel")).toBeNull();
+    expect(screen.getByTestId("friend-link-panel")).toBeInTheDocument();
+    expect(screen.getByTestId("friend-link-1")).toBeInTheDocument();
     expect(screen.queryByTestId("follow-user-panel")).toBeNull();
   });
 });

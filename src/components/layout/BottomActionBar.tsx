@@ -17,12 +17,10 @@ import {
   KeyRound,
   RefreshCw,
   RotateCcw,
-  ShieldCheck,
   Trash2,
   User,
   UserCheck,
   UserPlus,
-  Users,
   XCircle,
   Zap,
 } from "lucide-react";
@@ -32,7 +30,9 @@ import { IS_PRO_BUILD } from "../../pro/edition";
 import { ProLockedMenuItem } from "../../pro/ProLockedMenuItem";
 // Ações em lote PRO (`batch_actions`): só a build PRO usa este módulo, e o
 // `IS_PRO_BUILD` constante deixa ele fora do bundle grátis (canário).
-type BulkCredentialsMenuItem = any; const BulkCredentialsMenuItem: any = undefined; type CheckAccountsMenuItem = any; const CheckAccountsMenuItem: any = undefined; type FollowMenu = any; const FollowMenu: any = undefined; type MakeFriendsMenu = any; const MakeFriendsMenu: any = undefined;
+type BulkCredentialsMenuItem = any; const BulkCredentialsMenuItem: any = undefined; type FollowMenu = any; const FollowMenu: any = undefined;
+// "Check Accounts" e "Make Friends" em lote: grátis desde 03/12/2026.
+import { CheckAccountsMenuItem, MakeFriendsMenu } from "./BatchFreeActions";
 
 /** Avatar da barra de baixo: a foto da conta, ou a inicial quando a foto não veio (ou os nomes estão ocultos). */
 function BarAvatar({ account, size, ring = false }: { account: Account; size: number; ring?: boolean }) {
@@ -367,19 +367,8 @@ export function BottomActionBar() {
               {refreshing ? t("Refreshing...") : t("Renew cookies ({{count}})", { count })}
             </button>
 
-            {/* Ideia 9: sessão e banimento, só leitura. PRO (`batch_actions`). */}
-            {IS_PRO_BUILD ? (
-              <CheckAccountsMenuItem accounts={accounts} count={count} onClose={closeMenus} />
-            ) : (
-              <ProLockedMenuItem
-                feature="batch_actions"
-                testId="pro-locked-check-accounts"
-                icon={<ShieldCheck size={15} strokeWidth={1.8} className="mt-0.5" />}
-                label={t("Check Accounts ({{count}})", { count })}
-                hint={t("Session and ban status. Read-only: it doesn't sign anything out.")}
-                onOpen={closeMenus}
-              />
-            )}
+            {/* Ideia 9: sessão e banimento, só leitura. Grátis desde 03/12/2026. */}
+            <CheckAccountsMenuItem accounts={accounts} count={count} onClose={closeMenus} />
 
             {/* Acordos atualizados (Termos / Privacidade): só lê; o aceite é na janela. */}
             <button
@@ -404,28 +393,19 @@ export function BottomActionBar() {
               {t("Copy every cookie")}
             </button>
 
-            {/* Make Friends e Follow a user: PRO (`batch_actions`). */}
-            {count >= 2 &&
-              (IS_PRO_BUILD ? (
-                <MakeFriendsMenu
-                  accounts={accounts}
-                  count={count}
-                  open={friendMenuOpen}
-                  onToggle={() => setFriendMenuOpen((v) => !v)}
-                  busy={friendBusy}
-                  busyLabel={friendPhaseLabel}
-                  setBusy={setFriendBusy}
-                  onClose={closeMenus}
-                />
-              ) : (
-                <ProLockedMenuItem
-                  feature="batch_actions"
-                  testId="pro-locked-make-friends"
-                  icon={<Users size={15} strokeWidth={1.8} />}
-                  label={t("Make Friends ({{count}})", { count })}
-                  onOpen={closeMenus}
-                />
-              ))}
+            {/* Make Friends: grátis desde 03/12/2026. Follow a user: PRO (`batch_actions`). */}
+            {count >= 2 && (
+              <MakeFriendsMenu
+                accounts={accounts}
+                count={count}
+                open={friendMenuOpen}
+                onToggle={() => setFriendMenuOpen((v) => !v)}
+                busy={friendBusy}
+                busyLabel={friendPhaseLabel}
+                setBusy={setFriendBusy}
+                onClose={closeMenus}
+              />
+            )}
 
             {IS_PRO_BUILD ? (
               <FollowMenu

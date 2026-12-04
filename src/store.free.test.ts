@@ -17,9 +17,10 @@ vi.mock("@tauri-apps/api/event", () => ({
     return Promise.resolve(() => {});
   },
 }));
-// A build grátis (13/11/2026): as ações em lote (`batch_actions`) e rodar
+// A build grátis (13/11/2026): Follow a user em lote (`batch_actions`) e rodar
 // presets (`launch_presets`) são PRO; a store grátis não chama nem ouve nada
-// deles, e abre a página Plans.
+// deles, e abre a página Plans. "Check accounts" e "Make Friends" em lote são
+// grátis desde 03/12/2026 (decisão do dono).
 vi.mock("./pro/edition", () => ({ IS_PRO_BUILD: false }));
 vi.mock("./pro/upgradeDialogState", () => ({ openUpgradeDialog: vi.fn() }));
 
@@ -60,13 +61,11 @@ const PRESET: LaunchPresetView = {
 
 /** Comandos e eventos que só a build PRO tem. */
 const PRO_COMMANDS = [
-  "check_accounts",
-  "get_friend_link_state",
   "get_follow_user_state",
   "launch_preset",
   "close_preset_clients",
 ];
-const PRO_EVENTS = ["account-check-progress", "friend-link-state", "follow-user-state", "launch-preset", "tray-launch-preset"];
+const PRO_EVENTS = ["follow-user-state", "launch-preset", "tray-launch-preset"];
 
 function commands(): string[] {
   return invokeMock.mock.calls.map((c) => c[0] as string);
@@ -119,13 +118,25 @@ describe("store in the free build", () => {
     expect(result.current.launchProgress).toBeNull();
   });
 
-  it("checking accounts opens the upgrade dialog and checks nothing", async () => {
+  it("follows the Make Friends progress and the Check accounts progress (free since 03/12/2026)", async () => {
+    await renderStore();
+    await waitFor(() => expect(commands()).toContain("get_friend_link_state"));
+    expect(listened).toContain("friend-link-state");
+    expect(listened).toContain("account-check-progress");
+  });
+
+  it("checking accounts runs the check without asking for PRO", async () => {
     const { result } = await renderStore();
-    await act(async () => {
-      expect(await result.current.checkAccounts([1])).toBeNull();
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "check_accounts") return { total: 1, ok: 1, warned: 0, invalid: 0, banned: 0, unknown: 0, results: [] };
+      if (cmd === "get_accounts") return [ACCOUNT];
+      return null;
     });
-    expect(openUpgradeDialog).toHaveBeenCalledWith("batch_actions");
-    expect(commands()).not.toContain("check_accounts");
-    expect(result.current.accountCheckProgress).toBeNull();
+    await act(async () => {
+      expect(await result.current.checkAccounts([1])).not.toBeNull();
+    });
+    expect(openUpgradeDialog).not.toHaveBeenCalled();
+    expect(invokeMock).toHaveBeenCalledWith("check_accounts", { userIds: [1] });
+    expect(result.current.accountCheckReport).not.toBeNull();
   });
 });

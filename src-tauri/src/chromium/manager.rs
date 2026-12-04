@@ -31,6 +31,10 @@ pub struct ChromiumManager {
     captured_cookie: Mutex<Option<String>>,
     /// Password typed in the Browser Login, handed out once.
     captured_password: Mutex<Option<String>>,
+    /// How many times the person asked to close the login window (Cancel, or
+    /// closing it from the app). A sign-in remembers the count when it starts
+    /// and stops when it grows, even if its window was not registered yet.
+    login_cancels: std::sync::atomic::AtomicU64,
 }
 
 impl ChromiumManager {
@@ -91,6 +95,23 @@ impl ChromiumManager {
     }
 
     /// Closes the login window and forgets the captured cookie and password.
+    /// The person asked to stop the sign-in: counted (for a sign-in whose
+    /// window is still opening), then the window is closed.
+    pub fn cancel_login(&self) {
+        self.login_cancels.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.close_login_session();
+    }
+
+    /// Taken when a sign-in starts; see `login_cancelled_since`.
+    pub fn login_cancel_mark(&self) -> u64 {
+        self.login_cancels.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Was the sign-in that took `mark` cancelled since?
+    pub fn login_cancelled_since(&self, mark: u64) -> bool {
+        self.login_cancel_mark() != mark
+    }
+
     pub fn close_login_session(&self) {
         self.kill(LOGIN_KEY);
         *hold(&self.captured_cookie) = None;
@@ -132,5 +153,21 @@ mod chromium_manager_lock_tests {
         assert!(manager.captured_cookie.is_poisoned());
         manager.close_login_session();
         assert_eq!(manager.login_cookie(), None);
+    }
+    /// Auditoria N1 (03/12/2026): o Cancelar que chega antes de o navegador da
+    /// próxima conta ser registrado não achava janela para fechar. O pedido
+    /// fica contado, e o login que começou antes dele o vê depois do `track`.
+    #[test]
+    fn a_cancel_is_seen_by_a_sign_in_that_started_before_it() {
+        let manager = ChromiumManager::new();
+        let mark = manager.login_cancel_mark();
+        assert!(!manager.login_cancelled_since(mark));
+        // Fechar a sessão por dentro (começo e fim de cada login) não é cancelar.
+        manager.close_login_session();
+        assert!(!manager.login_cancelled_since(mark));
+        manager.cancel_login();
+        assert!(manager.login_cancelled_since(mark));
+        // Um login que começa depois do Cancelar não herda o pedido.
+        assert!(!manager.login_cancelled_since(manager.login_cancel_mark()));
     }
 }

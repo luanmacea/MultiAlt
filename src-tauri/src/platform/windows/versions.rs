@@ -15,6 +15,9 @@
 const CDN_HOST: &str = "https://setup-aws.rbxcdn.com";
 const WEAO_CURRENT_URL: &str = "https://weao.xyz/api/versions/current";
 const WEAO_PAST_URL: &str = "https://weao.xyz/api/versions/past";
+/// A lista de executores com a build do Roblox que cada um suporta (ideia 75,
+/// 02/12/2026). Mesmo host do catálogo: nada de host novo.
+const WEAO_EXECUTORS_URL: &str = "https://weao.xyz/api/status/exploits";
 const BUILD_DOWNLOAD_USER_AGENT: &str = "RobloxAccountManager/4";
 
 /// O `AppSettings.xml` que o cliente procura ao lado do `RobloxPlayerBeta.exe`.
@@ -125,18 +128,36 @@ fn parse_weao_list(doc: &serde_json::Value) -> Vec<RemoteVersionEntry> {
     }
 }
 
+/// O maior documento que se lê do weao.xyz ou do clientsettings (o maior,
+/// `versions/past`, tem dezenas de KB): uma resposta gigante não enche a
+/// memória do app (portão de 8e6d7e43).
+const WEAO_MAX_BODY: usize = 4 * 1024 * 1024;
+
 async fn fetch_weao_json(client: &reqwest::Client, url: &str) -> Result<serde_json::Value, String> {
     let response = client.get(url).send().await;
-    let response = response.map_err(|e| crate::api::http_client::describe_error(&e))?;
+    let mut response = response.map_err(|e| crate::api::http_client::describe_error(&e))?;
     let status = response.status();
     if !status.is_success() {
         return Err(format!("HTTP {} for {}", status.as_u16(), url));
     }
-    let body = response
-        .text()
-        .await
-        .map_err(|e| crate::api::http_client::describe_error(&e))?;
-    serde_json::from_str(&body).map_err(|e| format!("Parse error: {e}"))
+    if response.content_length().is_some_and(|len| len > WEAO_MAX_BODY as u64) {
+        return Err(format!("Answer too large from {url}"));
+    }
+    let mut body: Vec<u8> = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|e| crate::api::http_client::describe_error(&e))? {
+        if body.len() + chunk.len() > WEAO_MAX_BODY {
+            return Err(format!("Answer too large from {url}"));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body).map_err(|e| format!("Parse error: {e}"))
+}
+
+/// O hash de build de um executor: `version-` e exatamente 16 hexa (o formato
+/// das builds do Roblox; o campo de colar da tela pede o mesmo).
+fn is_executor_build_hash(hash: &str) -> bool {
+    hash.strip_prefix("version-")
+        .is_some_and(|digits| digits.len() == 16 && digits.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// A build atual de Windows segundo o clientsettings do Roblox: o primeiro
@@ -204,6 +225,80 @@ async fn fetch_remote_catalog_from(
 pub async fn fetch_remote_catalog() -> Result<RemoteCatalog, String> {
     let client = http_client_versioned().await;
     fetch_remote_catalog_from(&client, WEAO_CURRENT_URL, WEAO_PAST_URL, &production_version_urls()).await
+}
+
+// ── executores (weao.xyz) ───────────────────────────────────────────────────
+
+/// Um executor da lista do weao.xyz e a build do Roblox em que ele roda. Só os
+/// campos de versão: nenhum link, nada de download de executor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutorVersionEntry {
+    pub name: String,
+    pub version_hash: String,
+    /// Roda na build atual do Roblox (`updateStatus`); `false` = pede uma mais velha.
+    pub up_to_date: bool,
+}
+
+/// Os executores de Windows com um hash de build válido, em ordem de nome, um
+/// por nome (sem diferenciar maiúsculas). Escondidos pelo próprio weao saem;
+/// nome com caractere de controle ou maior que 40 caracteres também.
+fn parse_weao_executors(doc: &serde_json::Value) -> Vec<ExecutorVersionEntry> {
+    let mut out: Vec<ExecutorVersionEntry> = Vec::new();
+    for item in doc.as_array().map(Vec::as_slice).unwrap_or_default() {
+        let text = |key: &str| item.get(key).and_then(|v| v.as_str()).map(str::trim).unwrap_or_default();
+        if !text("platform").eq_ignore_ascii_case("Windows") {
+            continue;
+        }
+        if item.get("hidden").and_then(|v| v.as_bool()) == Some(true) {
+            continue;
+        }
+        let name = text("title");
+        let hash = text("rbxversion").to_ascii_lowercase();
+        if name.is_empty() || name.chars().count() > 40 || name.chars().any(char::is_control) {
+            continue;
+        }
+        if !is_executor_build_hash(&hash) {
+            continue;
+        }
+        if out.iter().any(|known| known.name.eq_ignore_ascii_case(name)) {
+            continue;
+        }
+        out.push(ExecutorVersionEntry {
+            name: name.to_string(),
+            version_hash: hash,
+            up_to_date: item.get("updateStatus").and_then(|v| v.as_bool()).unwrap_or(false),
+        });
+    }
+    out.sort_by_key(|entry| entry.name.to_ascii_lowercase());
+    out
+}
+
+/// A lista guardada por 5 minutos: abrir e fechar a tela não pede de novo.
+static EXECUTOR_LIST_CACHE: std::sync::LazyLock<std::sync::Mutex<Option<(std::time::Instant, Vec<ExecutorVersionEntry>)>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+const EXECUTOR_LIST_TTL: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Os executores do weao.xyz. Fora do ar: erro, e a tela fica com o campo de
+/// colar o hash.
+pub async fn fetch_executor_list() -> Result<Vec<ExecutorVersionEntry>, String> {
+    if let Ok(cache) = EXECUTOR_LIST_CACHE.lock() {
+        if let Some((at, list)) = cache.as_ref() {
+            if at.elapsed() < EXECUTOR_LIST_TTL {
+                return Ok(list.clone());
+            }
+        }
+    }
+    let client = http_client_versioned().await;
+    let doc = fetch_weao_json(&client, WEAO_EXECUTORS_URL).await?;
+    let list = parse_weao_executors(&doc);
+    if list.is_empty() {
+        return Err("weao.xyz sent no executor with a Roblox version".to_string());
+    }
+    if let Ok(mut cache) = EXECUTOR_LIST_CACHE.lock() {
+        *cache = Some((std::time::Instant::now(), list.clone()));
+    }
+    Ok(list)
 }
 
 // ── manifesto e hash ────────────────────────────────────────────────────────
@@ -678,6 +773,8 @@ pub async fn install_version(
         installed_at: Some(chrono::Utc::now()),
         last_launched_at: None,
         user_label: label.map(|l| l.trim().to_string()).filter(|l| !l.is_empty()),
+        // Reinstalar não desfaz o "manter esta versão".
+        keep_outdated: previous.as_ref().is_some_and(|p| p.keep_outdated),
     };
     catalog
         .upsert(entry.clone())
@@ -1839,3 +1936,56 @@ mod b04_decision_win_versions_tests {
 #[cfg(test)]
 #[path = "__contract__/b04_win_versions_contract_tests.rs"]
 mod b04_win_versions_contract_tests;
+
+// Ideia 75 (02/12/2026): escolher o executor numa lista e a versão vem sozinha.
+#[cfg(test)]
+mod executor_list_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_windows_executors_with_a_valid_build_are_listed_in_name_order() {
+        let doc = json!([
+            { "title": "Volt", "platform": "Windows", "rbxversion": "version-2C6FD5E09AAF4CFA", "updateStatus": false },
+            { "title": "Alpha", "platform": "Windows", "rbxversion": "version-a6be0dc9d0dd480e", "updateStatus": true, "hidden": null },
+            { "title": "MacOnly", "platform": "Mac", "rbxversion": "version-a6be0dc9d0dd480e", "updateStatus": true },
+            { "title": "Hidden", "platform": "Windows", "rbxversion": "version-a6be0dc9d0dd480e", "hidden": true },
+            { "title": "NoBuild", "platform": "Windows", "rbxversion": "" },
+            { "title": "Broken", "platform": "Windows", "rbxversion": "version-xyz" },
+            { "title": "volt", "platform": "Windows", "rbxversion": "version-a6be0dc9d0dd480e" },
+            { "title": "Bad\nName", "platform": "Windows", "rbxversion": "version-a6be0dc9d0dd480e" },
+            { "platform": "Windows", "rbxversion": "version-a6be0dc9d0dd480e" },
+            "garbage"
+        ]);
+        let list = parse_weao_executors(&doc);
+        assert_eq!(
+            list,
+            vec![
+                ExecutorVersionEntry { name: "Alpha".into(), version_hash: "version-a6be0dc9d0dd480e".into(), up_to_date: true },
+                ExecutorVersionEntry { name: "Volt".into(), version_hash: "version-2c6fd5e09aaf4cfa".into(), up_to_date: false },
+            ]
+        );
+    }
+
+    #[test]
+    fn the_build_hash_has_exactly_sixteen_hex_digits() {
+        assert!(is_executor_build_hash("version-2c6fd5e09aaf4cfa"));
+        for bad in ["version-2c6fd5e09aaf4cf", "version-2c6fd5e09aaf4cfa0", "version-2c6fd5e09aaf4cfz", "2c6fd5e09aaf4cfa", ""] {
+            assert!(!is_executor_build_hash(bad), "{bad}");
+        }
+        let doc = json!([{ "title": "Long", "platform": "Windows", "rbxversion": "version-0123456789abcdef0123" }]);
+        assert!(parse_weao_executors(&doc).is_empty());
+    }
+
+    #[test]
+    fn anything_that_is_not_a_list_gives_nothing() {
+        assert!(parse_weao_executors(&json!({ "title": "Volt" })).is_empty());
+        assert!(parse_weao_executors(&json!(null)).is_empty());
+    }
+
+    #[test]
+    fn the_list_comes_from_the_same_host_as_the_catalog() {
+        assert!(WEAO_EXECUTORS_URL.starts_with("https://weao.xyz/api/"));
+        assert!(WEAO_CURRENT_URL.starts_with("https://weao.xyz/api/"));
+    }
+}

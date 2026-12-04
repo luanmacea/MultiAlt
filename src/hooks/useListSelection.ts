@@ -146,5 +146,12 @@ export function useListSelection<K extends ListKey>(options: ListSelectionOption
     [onMouseDown, scope]
   );
 
-  return { rowProps, toggle };
+  /**
+   * O clique que o navegador manda logo depois de um arrasto (inclusive um que voltou à linha onde começou). Quem
+   * trata o clique da linha por conta própria (Nexus › Control) confere isto para o fim do arrasto não virar clique
+   * (auditoria B2, 02/12/2026).
+   */
+  const isClickAfterDrag = useCallback(() => suppressClick.current, []);
+
+  return { rowProps, toggle, isClickAfterDrag };
 }

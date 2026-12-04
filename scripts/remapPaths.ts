@@ -8,7 +8,10 @@
  *
  * Muda o binário: build nova com isto passa pelo scan do antivírus.
  */
-import { join } from "node:path";
+import { posix, win32 } from "node:path";
+
+/** Junta no estilo do próprio caminho (o do Windows com contrabarra), não no do sistema que roda: o teste roda no CI do Linux. */
+const joinLike = (base: string, ...rest: string[]) => (/^[A-Za-z]:[\\/]|\\/.test(base) ? win32 : posix).join(base, ...rest);
 
 /** Por que nome neutro cada prefixo é trocado dentro do exe. */
 export const REMAP_TARGETS = { home: "~", repo: "multialt", cargo: "cargo" } as const;
@@ -22,7 +25,7 @@ const set = (v: string | undefined): v is string => v !== undefined && v.trim() 
  */
 export function remapPrefixes(env: Env, repoRoot: string): Array<[string, string]> {
   const home = set(env.USERPROFILE) ? env.USERPROFILE : set(env.HOME) ? env.HOME : undefined;
-  const cargoHome = set(env.CARGO_HOME) ? env.CARGO_HOME : home ? join(home, ".cargo") : undefined;
+  const cargoHome = set(env.CARGO_HOME) ? env.CARGO_HOME : home ? joinLike(home, ".cargo") : undefined;
   const pairs: Array<[string, string]> = [];
   if (home) pairs.push([home, REMAP_TARGETS.home]);
   pairs.push([repoRoot, REMAP_TARGETS.repo]);

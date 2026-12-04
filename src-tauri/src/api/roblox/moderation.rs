@@ -286,6 +286,66 @@ mod moderation_http_tests {
         assert_eq!(punished_user_id("mod-empty", &http_client::client()).await.unwrap(), None);
     }
 
+    async fn mount_standing(token: &str, response: ResponseTemplate) {
+        Mock::given(method("GET"))
+            .and(path(mock_path("usermoderation", "/v1/account-standing")))
+            .and(header("cookie", cookie_of(token)))
+            .respond_with(response)
+            .mount(mock_server().await)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn the_account_standing_comes_as_roblox_writes_it() {
+        mount_standing(
+            "standing-critical",
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "statusInfo": {
+                    "status": "critical",
+                    "statusDescription": "You are close to a permanent ban."
+                },
+                "features": [],
+                "worstPlatformIntervention": null
+            })),
+        )
+        .await;
+        assert_eq!(
+            get_account_standing("standing-critical", &http_client::client()).await.unwrap(),
+            AccountStanding {
+                status: "critical".into(),
+                description: Some("You are close to a permanent ban.".into())
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn an_answer_without_a_status_never_reads_as_a_good_account() {
+        for (token, body) in [
+            ("standing-empty", serde_json::json!({})),
+            ("standing-blank", serde_json::json!({ "statusInfo": { "status": "  " } })),
+        ] {
+            mount_standing(token, ResponseTemplate::new(200).set_body_json(body)).await;
+            assert!(matches!(
+                get_account_standing(token, &http_client::client()).await,
+                Err(ModerationFailure::Other(_))
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_standing_refusal_keeps_its_meaning() {
+        mount_standing("standing-401", ResponseTemplate::new(401)).await;
+        assert_eq!(
+            get_account_standing("standing-401", &http_client::client()).await,
+            Err(ModerationFailure::Unauthorized)
+        );
+        mount_standing("standing-429", ResponseTemplate::new(429)).await;
+        assert_eq!(
+            get_account_standing("standing-429", &http_client::client()).await,
+            Err(ModerationFailure::RateLimited)
+        );
+    }
+
     #[tokio::test]
     async fn an_empty_object_is_a_clean_account() {
         mount("mod-clean", ResponseTemplate::new(200).set_body_json(serde_json::json!({}))).await;

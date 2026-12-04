@@ -1,6 +1,7 @@
 /**
  * B11 contract, free build: PRO surfaces of the Choose Game stay visible but
- * locked, and nothing PRO is ever called (docs/gpl-rewrite/specs/B11-server-list.md, §12).
+ * locked, and nothing PRO is ever called. The Webview tab is free since
+ * 03/12/2026 (docs/gpl-rewrite/specs/B11-server-list.md, §12).
  */
 import "@testing-library/jest-dom/vitest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -39,15 +40,16 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("Choose Game in the free build", () => {
-  it("keeps the Webview tab with the PRO badge, shows it locked and never touches the website", async () => {
-    const view = render(<ChooseGameScreen />);
-    const tab = screen.getByRole("button", { name: /Webview/ });
-    expect(within(tab).getByTestId("pro-badge")).toBeInTheDocument();
+  it("opens the Webview tab like any free tab: no PRO badge, no lock, the website opens", async () => {
+    setInvokeHandler((cmd) => (cmd === "get_presence" ? [] : null));
+    render(<ChooseGameScreen />);
+    const tab = screen.getByRole("button", { name: "Webview" });
+    expect(within(tab).queryByTestId("pro-badge")).toBeNull();
     await userEvent.click(tab);
-    expect(screen.getByTestId("pro-locked-webview")).toBeInTheDocument();
-    await new Promise((r) => setTimeout(r, 900));
-    view.unmount();
-    expect(commands().filter((cmd) => cmd.startsWith("roblox_web"))).toEqual([]);
+    expect(await screen.findByTestId("roblox-webview-viewport")).toBeInTheDocument();
+    expect(screen.queryByTestId("pro-locked-webview")).toBeNull();
+    await waitFor(() => expect(commands()).toContain("roblox_web_open"));
+    await waitFor(() => expect(commands()).toContain("roblox_web_preload"), { timeout: 3000 });
   });
 
   it("offers the VIP link check locked, opening Plans, and never checks links", async () => {

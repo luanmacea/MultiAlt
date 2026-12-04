@@ -244,6 +244,8 @@ const STORE_KEYS: Record<keyof StoreValue, true> = {
   refreshLaunchQueue: true,
   reloadSettings: true,
   reloginAccounts: true,
+  reloginRunning: true,
+  cancelRelogin: true,
   removeAccounts: true,
   renameGroup: true,
   reorderAccounts: true,
@@ -593,6 +595,7 @@ describe("B16 — assinaturas (conferidas pelo tsc)", () => {
       | "scripts"
       | "theme"
       | "nexus"
+      | "webserver"
       | "settings"
       | "changelog"
       | "plans"

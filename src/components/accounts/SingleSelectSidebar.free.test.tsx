@@ -1,13 +1,14 @@
 import "@testing-library/jest-dom/vitest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 vi.mock("../../store", async () => (await import("../../test-utils/renderWithStore")).storeModuleMock());
 vi.mock("@tauri-apps/api/core", async () => (await import("../../test-utils/tauriMocks")).tauriCoreMock());
 vi.mock("@tauri-apps/api/event", async () => (await import("../../test-utils/tauriMocks")).tauriEventMock());
 vi.mock("../../hooks/usePrompt", async () => (await import("../../test-utils/promptMocks")).promptModuleMock());
-// A build grátis: "Account status" e as exceções de launch viram linhas travadas.
+// A build grátis: o relatório "Check account" funciona (grátis desde 03/12/2026);
+// as exceções de launch continuam travadas.
 vi.mock("../../pro/edition", () => ({ IS_PRO_BUILD: false }));
 vi.mock("../../pro/upgradeDialogState", () => ({ openUpgradeDialog: vi.fn() }));
 
@@ -28,18 +29,21 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("Account panel in the free build", () => {
-  it("shows the Account status as locked, keeps the ban check, and never asks for the standing", () => {
+  /**
+   * O relatório "Check account" (`account_status`) é grátis desde 03/12/2026
+   * (dono: "os checks da conta para ver se tem punição ou não"): a grátis mostra
+   * o mesmo cartão da PRO, sem linha travada nem selo PRO, e lê o relatório.
+   */
+  it("shows the account report card, with no lock and no PRO badge, and reads the report", async () => {
+    setInvokeHandler((cmd) => (cmd === "versions_list_installed" ? [] : cmd === "get_account_report" ? null : undefined));
     setStore({ accounts: [A], selectedIds: new Set([1]), selectedAccounts: [A], settings: defaultSettings() });
     render(<DetailSidebar />);
-    expect(screen.getByTestId("pro-locked-row-account_status")).toBeInTheDocument();
-    expect(screen.queryByTestId("account-standing")).toBeNull();
-    expect(screen.getByRole("button", { name: "Check ban status" })).toBeInTheDocument();
-    const commands = invokeMock.mock.calls.map((c) => c[0]);
-    expect(commands).not.toContain("check_account_standing");
-    expect(commands).not.toContain("get_account_report");
-    expect(commands).not.toContain("check_account_report");
-    expect(screen.queryByTestId("account-report-card")).toBeNull();
-    expect(screen.getByRole("button", { name: "Check terms" })).toBeInTheDocument();
+    const card = await screen.findByTestId("account-report-card");
+    expect(within(card).queryByTestId("pro-badge")).toBeNull();
+    expect(screen.queryByTestId("pro-locked-row-account_status")).toBeNull();
+    expect(within(card).getByRole("button", { name: "Check account" })).toBeInTheDocument();
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("get_account_report", { userId: 1 }));
+    expect(openUpgradeDialog).not.toHaveBeenCalled();
   });
 
   /**
@@ -79,11 +83,11 @@ describe("Account panel in the free build", () => {
   });
 
   /**
-   * Redesign do painel (13/11/2026): as linhas travadas ficam empilhadas (nome,
-   * descrição, botão) em vez do botão espremendo o texto, e continuam travadas
-   * em qualquer largura do painel.
+   * Redesign do painel (13/11/2026): a linha travada fica empilhada (nome,
+   * descrição, botão) em vez do botão espremendo o texto, e continua travada
+   * em qualquer largura do painel. O "Account status" saiu daqui (grátis).
    */
-  it("keeps both PRO rows locked at any panel width, each opening the upgrade for its own feature", async () => {
+  it("keeps the launch exceptions row locked at any panel width", async () => {
     window.localStorage.clear();
     setStore({ accounts: [A], selectedIds: new Set([1]), selectedAccounts: [A], settings: defaultSettings() });
     render(<DetailSidebar />);
@@ -91,18 +95,13 @@ describe("Account panel in the free build", () => {
     const handle = screen.getByRole("separator", { name: "Resize the account panel" });
     for (const key of ["Home", "End"]) {
       fireEvent.keyDown(handle, { key });
-      const status = screen.getByTestId("pro-locked-row-account_status");
       const overrides = screen.getByTestId("pro-locked-row-account_overrides");
-      expect(status).toHaveClass("pro-locked-stacked");
       expect(overrides).toHaveClass("pro-locked-stacked");
-      expect(within(status).getByTestId("pro-badge")).toBeInTheDocument();
       expect(within(overrides).getByTestId("pro-badge")).toBeInTheDocument();
+      expect(screen.queryByTestId("pro-locked-row-account_status")).toBeNull();
     }
-    expect(screen.queryByTestId("account-standing")).toBeNull();
     expect(screen.queryByRole("checkbox", { name: /Use exceptions for this account/ })).toBeNull();
 
-    await userEvent.click(within(screen.getByTestId("pro-locked-row-account_status")).getByRole("button", { name: "Unlock with PRO" }));
-    expect(openUpgradeDialog).toHaveBeenLastCalledWith("account_status");
     await userEvent.click(within(screen.getByTestId("pro-locked-row-account_overrides")).getByRole("button", { name: "Unlock with PRO" }));
     expect(openUpgradeDialog).toHaveBeenLastCalledWith("account_overrides");
   });

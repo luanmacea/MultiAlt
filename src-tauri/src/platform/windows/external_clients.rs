@@ -633,26 +633,7 @@ impl ExternalClientOs for WindowsExternalClientOs {
     }
 
     fn process_created_ms(&self, pid: u32) -> Option<i64> {
-        use windows_sys::Win32::Foundation::FILETIME;
-        use windows_sys::Win32::System::Threading::{
-            GetProcessTimes, PROCESS_QUERY_LIMITED_INFORMATION,
-        };
-        unsafe {
-            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-            if handle.is_null() {
-                return None;
-            }
-            let mut created: FILETIME = std::mem::zeroed();
-            let mut exited: FILETIME = std::mem::zeroed();
-            let mut kernel: FILETIME = std::mem::zeroed();
-            let mut user: FILETIME = std::mem::zeroed();
-            let ok = GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user);
-            CloseHandle(handle);
-            if ok == 0 {
-                return None;
-            }
-            Some(filetime_to_unix_ms(created.dwLowDateTime, created.dwHighDateTime))
-        }
+        process_created_ms(pid)
     }
 
     fn thread_owners(&self, pids: &HashSet<u32>) -> HashMap<u32, u32> {

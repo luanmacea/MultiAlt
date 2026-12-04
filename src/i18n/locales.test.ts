@@ -37,6 +37,7 @@ function placeholders(text: string): string[] {
 const IDENTICAL_BY_DESIGN_PT = new Set<string>([
   // Gerenciadores alternativos do Roblox (lista de lançadores detectados): nomes próprios.
   "Bloxstrap",
+  "Corestrap",
   "Fishstrap",
   "Froststrap",
   "Voidstrap",
@@ -125,7 +126,6 @@ const IDENTICAL_BY_DESIGN_PT = new Set<string>([
   "Ping",
   "Place {{id}}",
   "Place ID",
-  "Script",
   "theme-preset",
   "user ID",
   "User ID",
@@ -221,12 +221,16 @@ const IDENTICAL_BY_DESIGN_PT = new Set<string>([
   "ws://localhost:{{port}}/Nexus",
   // Identificador do processo do Windows, igual em qualquer idioma.
   "PID {{pid}}",
+  "Lua (executor)",
+  "Script {{count}}",
+  "Script {{name}}",
 ]);
 
 /** Mesma regra para o espanhol: marcas, fontes, jargão e exemplos de formato. */
 const IDENTICAL_BY_DESIGN_ES = new Set<string>([
   // Gerenciadores alternativos do Roblox (lista de lançadores detectados): nomes próprios.
   "Bloxstrap",
+  "Corestrap",
   "Fishstrap",
   "Froststrap",
   "Voidstrap",
@@ -308,7 +312,6 @@ const IDENTICAL_BY_DESIGN_ES = new Set<string>([
   "Ping",
   "Place {{id}}",
   "Place ID",
-  "Script",
   "theme-preset",
   "user ID",
   "User ID",
@@ -394,6 +397,10 @@ const IDENTICAL_BY_DESIGN_ES = new Set<string>([
   "PID {{pid}}",
   "Auto Rejoin ({{count}})",
   "Roblox Account Manager",
+  "Lua (executor)",
+  "Control",
+  "Script {{count}}",
+  "Script {{name}}",
 ]);
 
 /** Idiomas completos: cobrem o inglês inteiro, cada um com a sua lista de jargão. */
@@ -624,7 +631,6 @@ const TONE_EXCEPTIONS = new Set<string>([
   "All {{count}} selected accounts will join the same game that this player is currently in, launched one at a time.",
   "Every few seconds the watcher checks each Roblox client this app launched and closes the ones that match a rule below.",
   "It never reopens them, ignores clients you started outside the app, and skips the window you are using right now.",
-  "Getting Started",
   // Texto de corpo da importação do TinyTask (aba Recordings): "saved" no
   // inglês não faz dele um aviso de sucesso.
   "Not saved yet: pick exactly one account to test these steps, or save to play them on several.",

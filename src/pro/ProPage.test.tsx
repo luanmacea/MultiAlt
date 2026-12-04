@@ -17,7 +17,7 @@ describe("ProPage", () => {
   });
 
   it("renders the locked page in the free build, where there is no real page", () => {
-    for (const feature of ["live", "avatars", "discord_webhook", "groups"] as const) {
+    for (const feature of ["live", "discord_webhook", "groups"] as const) {
       const { unmount } = render(<ProPage Page={null} feature={feature} active onLeave={vi.fn()} />);
       expect(screen.getByTestId(`pro-locked-${feature}`)).toBeInTheDocument();
       expect(screen.queryByTestId("real-page")).toBeNull();

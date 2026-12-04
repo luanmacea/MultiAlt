@@ -51,6 +51,8 @@ use data::settings::{
     get_theme_path, get_theme_presets_path, SettingsStore, ThemePresetStore, ThemeStore,
 };
 use data::versions::{get_versions_catalog_path, VersionsCatalogStore};
+use data::avatars::AvatarStore;
+use data::settings::get_avatars_path;
 
 // ── Comandos (fragmentos `include!`, ver o topo) ───────────────────────────
 // Nas duas builds.
@@ -104,7 +106,17 @@ include!("commands/window_checkup.rs");
 include!("commands/window_minimize.rs");
 // Foto da janela de uma conta (pré-visualização do AFK clicks e do editor de gravações).
 include!("commands/window_snapshot.rs");
-
+// Conferir as sessões de todas as contas sozinho, de tempos em tempos (as duas builds, ligado por padrão).
+include!("commands/session_watch.rs");
+// Avatares grátis: catálogo, avatares salvos e o lote (as duas builds desde 03/12/2026).
+include!("commands/avatars.rs");
+// Actions › "Check Accounts" e "Make Friends" em lote (as duas builds desde 03/12/2026).
+include!("commands/account_check.rs");
+include!("commands/friend_link.rs");
+// Aba Webview da Choose Game: o roblox.com logado na conta (as duas builds desde 03/12/2026).
+include!("commands/roblox_web.rs");
+// Relatório "Check account" de uma conta (as duas builds desde 03/12/2026).
+include!("commands/account_report.rs");
 
 // Só na grátis: os moldes vazios que respondem no lugar dos arquivos PRO.
 include!("commands/cpu_control_free_stub.rs");
@@ -569,13 +581,18 @@ pub fn run() {
         .manage(UpdaterRuntimeState::default())
         .manage(chromium::ChromiumManager::new())
         .on_page_load(|webview, payload| {
-            let _ = (webview, payload);
+            // Recarregar a tela principal fecha a aba Webview aberta.
+            roblox_web::on_main_page_load(webview, payload);
         })
         .setup(|app| {
             license::init();
             license::gate::reevaluate(license::now_unix(), false);
             license::spawn_refresh_loop();
+            // Conferir as sessões sozinho (as duas builds, ligado por padrão).
+            start_session_watch(app.handle().clone());
 
+            // Avatares salvos (as duas builds desde 03/12/2026).
+            app.manage(AvatarStore::new(get_avatars_path()));
 
             #[cfg(target_os = "windows")]
             {
@@ -745,9 +762,14 @@ pub fn run() {
             unblock_user,
             unlock_pin,
             validate_cookie,
+            // commands/account_check.rs
+            check_accounts,
             // commands/account_profile.rs
             get_account_age_voice,
             get_account_sessions,
+            // commands/account_report.rs
+            check_account_report,
+            get_account_report,
             // commands/afk.rs
             afk_capture_point,
             // commands/afk_point_picker.rs
@@ -766,6 +788,16 @@ pub fn run() {
             get_announcements,
             get_key_notices,
             open_announcement_link,
+            // commands/avatar_batch.rs
+            avatar_apply_batch,
+            avatar_cancel_batch,
+            avatar_copy_to_accounts,
+            get_avatar_batch_state,
+            // commands/avatars.rs
+            avatar_delete,
+            avatar_free_catalog,
+            avatar_list_saved,
+            avatar_save,
             // commands/backups.rs
             backups_info,
             create_backup,
@@ -801,6 +833,9 @@ pub fn run() {
             identify_external_client,
             // commands/fastflag_allowlist.rs
             get_fastflag_allowlist,
+            // commands/friend_link.rs
+            get_friend_link_state,
+            make_selected_friends,
             // commands/game_page.rs
             game_page_cmd::game_page_open_link,
             game_page_cmd::get_game_page,
@@ -863,6 +898,7 @@ pub fn run() {
             answer_version_conflict_confirm,
             // commands/moderation.rs
             check_account_moderation,
+            check_account_standing,
             // commands/pc_specs.rs
             get_pc_specs,
             // commands/platform_info.rs
@@ -884,27 +920,54 @@ pub fn run() {
             get_auto_reconnect_status,
             retry_auto_reconnect,
             stop_auto_reconnect,
+            // commands/roblox_web.rs
+            roblox_web::roblox_web_close,
+            roblox_web::roblox_web_cool,
+            roblox_web::roblox_web_go,
+            roblox_web::roblox_web_leave,
+            roblox_web::roblox_web_nav,
+            roblox_web::roblox_web_open,
+            roblox_web::roblox_web_preload,
+            roblox_web::roblox_web_prewarm,
+            roblox_web::roblox_web_set_bounds,
+            roblox_web::roblox_web_set_theme,
+            roblox_web::roblox_web_set_zoom,
+            roblox_web::roblox_web_site_presence,
             // commands/services.rs
             add_nexus_account,
             clear_nexus_log,
             export_nexus_lua,
+            find_executor_autoexec_folders,
+            forget_executor_folder,
             get_nexus_accounts,
             get_nexus_elements,
+            get_nexus_diagnosis,
             get_nexus_log,
+            get_nexus_lua_state,
             get_nexus_status,
             get_report_environment,
             get_web_server_status,
+            install_nexus_lua,
             license_open_store,
             nexus_send_command,
+            nexus_test_connection,
             nexus_send_to_all,
             open_discord_invite,
+            get_third_party_notices,
             open_feedback_form,
             open_repo_url,
             remove_nexus_accounts,
             set_nexus_element_value,
+            set_nexus_ticked,
+            get_nexus_scripts,
+            save_nexus_script,
+            delete_nexus_script,
+            set_nexus_script_accounts,
+            set_nexus_account_scripts,
             start_nexus_server,
             start_web_server,
             stop_nexus_server,
+            sync_nexus_lua_autoexec,
             stop_web_server,
             sync_windows_navbar_theme,
             update_nexus_account,
@@ -933,6 +996,7 @@ pub fn run() {
             get_usage_summary,
             // commands/versions.rs
             versions_check_outdated,
+            versions_executor_list,
             versions_install,
             versions_list_installed,
             versions_list_remote,
@@ -940,6 +1004,7 @@ pub fn run() {
             versions_set_account_override,
             versions_set_default,
             versions_set_label,
+            versions_set_keep_outdated,
             versions_uninstall,
             // commands/watcher.rs
             start_watcher,

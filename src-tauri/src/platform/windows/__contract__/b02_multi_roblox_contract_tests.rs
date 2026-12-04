@@ -229,11 +229,20 @@ fn b02_client_settings_file_and_install_candidates() {
     let _ = std::fs::remove_dir_all(&base);
 
     let local = "C:\\Local";
-    let dirs: Vec<std::path::PathBuf> = candidate_versions_dirs(local);
-    let expected: Vec<std::path::PathBuf> = ["Roblox", "Bloxstrap", "Fishstrap", "Voidstrap", "Froststrap"]
-        .iter()
-        .map(|root| std::path::PathBuf::from(local).join(root).join("Versions"))
-        .collect();
+    let dirs: Vec<std::path::PathBuf> = candidate_versions_dirs(local, None);
+    // Ideia 72 (02/12/2026): Corestrap (o Bloxstrap renomeado) e o RblxVersions do Voidstrap.
+    let expected: Vec<std::path::PathBuf> = [
+        ("Roblox", "Versions"),
+        ("Bloxstrap", "Versions"),
+        ("Corestrap", "Versions"),
+        ("Fishstrap", "Versions"),
+        ("Voidstrap", "RblxVersions"),
+        ("Voidstrap", "Versions"),
+        ("Froststrap", "Versions"),
+    ]
+    .iter()
+    .map(|(root, versions)| std::path::PathBuf::from(local).join(root).join(versions))
+    .collect();
     assert_eq!(dirs, expected, "the official install first, then the bootstrappers");
 }
 

@@ -7,11 +7,12 @@ import { PromptProvider } from "./hooks/usePrompt";
 import { useEscapeStack } from "./hooks/useEscapeStack";
 import { useUiScale } from "./hooks/useUiScale";
 import { useCliCommand } from "./hooks/useCliCommand";
+import { useJoinLinkPaste } from "./hooks/useJoinFromLink";
 import { useInactivityLock } from "./hooks/useInactivityLock";
 import { useMouseNavigation } from "./hooks/useMouseNavigation";
 import { useTrayPresetLaunch } from "./hooks/useTrayPresetLaunch";
 import { useUpdateHandoffToast } from "./hooks/useUpdateHandoffToast";
-import { ENABLE_NEXUS } from "./featureFlags";
+import { ENABLE_NEXUS, ENABLE_WEBSERVER } from "./featureFlags";
 import { IS_PRO_BUILD } from "./pro/edition";
 import { PRO_COMPILED } from "./pro/compiledEdition";
 import { ProPage } from "./pro/ProPage";
@@ -53,9 +54,12 @@ import { EasySetupPage } from "./components/pages/EasySetupPage";
 import { ConsolePage } from "./components/pages/ConsolePage";
 import { WindowManagementPage } from "./components/pages/WindowManagementPage";
 import { AfkPage } from "./components/pages/AfkPage";
+import { AvatarsPage } from "./components/pages/AvatarsPage";
 import { ScriptsPage } from "./components/pages/ScriptsPage";
 import { ThemePage } from "./components/pages/ThemePage";
 import { NexusPage } from "./components/pages/NexusPage";
+import { WebServerPage } from "./components/pages/WebServerPage";
+import { FullEditionPage } from "./components/edition/FullEditionPage";
 import { SettingsPage } from "./components/pages/SettingsPage";
 import { ChangelogPage } from "./components/pages/ChangelogPage";
 import { PlansPage } from "./components/pages/PlansPage";
@@ -83,6 +87,7 @@ import { LowMemoryLaunchDialog } from "./components/LowMemoryLaunchDialog";
 import { RobloxInstallerConfirm } from "./components/RobloxInstallerConfirm";
 import { OutdatedVersionConfirm } from "./components/OutdatedVersionConfirm";
 import { WrongAccountQueueConfirm } from "./components/WrongAccountQueueConfirm";
+import { AccountCheckResultsDialog } from "./components/dialogs/AccountCheckResultsDialog";
 
 /** Só na build PRO: carregado sob demanda; na grátis o código nem entra no pacote. */
 function proOnly<P extends object>(load: () => Promise<ComponentType<P>>): ComponentType<P> | null {
@@ -92,13 +97,9 @@ function proOnly<P extends object>(load: () => Promise<ComponentType<P>>): Compo
 
 const DiscordPagePro = proOnly(() => Promise.resolve({} as Record<string, import("react").ComponentType<any> & ((...args: any[]) => any) & Record<string, any>>).then((m) => m.DiscordPage));
 const LivePagePro = proOnly(() => Promise.resolve({} as Record<string, import("react").ComponentType<any> & ((...args: any[]) => any) & Record<string, any>>).then((m) => m.LivePage));
-const AvatarsPagePro = proOnly(() => Promise.resolve({} as Record<string, import("react").ComponentType<any> & ((...args: any[]) => any) & Record<string, any>>).then((m) => m.AvatarsPage));
 const GroupsPagePro = proOnly(() => Promise.resolve({} as Record<string, import("react").ComponentType<any> & ((...args: any[]) => any) & Record<string, any>>).then((m) => m.GroupsPage));
 const BulkCredentialsDialogPro = proOnly(() =>
   Promise.resolve({} as Record<string, import("react").ComponentType<any> & ((...args: any[]) => any) & Record<string, any>>).then((m) => m.BulkCredentialsDialog)
-);
-const AccountCheckResultsDialogPro = proOnly(() =>
-  Promise.resolve({} as Record<string, import("react").ComponentType<any> & ((...args: any[]) => any) & Record<string, any>>).then((m) => m.AccountCheckResultsDialog)
 );
 const RenewalNoticePro = proOnly(() => Promise.resolve({} as Record<string, import("react").ComponentType<any> & ((...args: any[]) => any) & Record<string, any>>).then((m) => m.RenewalNotice));
 // A faixa do modo grátis da build PRO (licença não conferida com o servidor):
@@ -238,6 +239,7 @@ function AppShell() {
     store.lockApp
   );
   useCliCommand();
+  useJoinLinkPaste();
   useTrayPresetLaunch();
 
   // Uma checagem de atualização por vida do app, na primeira vez em que ele
@@ -352,11 +354,16 @@ function AppShell() {
             <AfkPage {...pageProps("afk")} />
             <ProPage Page={DiscordPagePro} feature="discord_webhook" {...pageProps("discord")} />
             <ProPage Page={LivePagePro} feature="live" {...pageProps("live")} />
-            <ProPage Page={AvatarsPagePro} feature="avatars" {...pageProps("avatars")} />
+            <AvatarsPage {...pageProps("avatars")} />
             <ProPage Page={GroupsPagePro} feature="groups" {...pageProps("groups")} />
             <ScriptsPage {...pageProps("scripts")} />
             <ThemePage {...pageProps("theme")} />
-            {ENABLE_NEXUS ? <NexusPage {...pageProps("nexus")} /> : null}
+            {ENABLE_NEXUS ? <NexusPage {...pageProps("nexus")} /> : <FullEditionPage feature="nexus" {...pageProps("nexus")} />}
+            {ENABLE_WEBSERVER ? (
+              <WebServerPage {...pageProps("webserver")} />
+            ) : (
+              <FullEditionPage feature="webserver" {...pageProps("webserver")} />
+            )}
             <SettingsPage
               {...pageProps("settings")}
               onSettingsChanged={store.reloadSettings}
@@ -388,14 +395,11 @@ function AppShell() {
             />
           </Lazy>
         ) : null}
-        {AccountCheckResultsDialogPro ? (
-          <Lazy>
-            <AccountCheckResultsDialogPro
-              open={store.accountCheckReport !== null}
-              onClose={() => store.setAccountCheckReport(null)}
-            />
-          </Lazy>
-        ) : null}
+        {/* "Check accounts" em lote: grátis nas duas builds desde 03/12/2026. */}
+        <AccountCheckResultsDialog
+          open={store.accountCheckReport !== null}
+          onClose={() => store.setAccountCheckReport(null)}
+        />
         <TermsCheckDialog open={store.termsDialogIds !== null} onClose={() => store.setTermsDialogIds(null)} />
         <ActionResultsDialog open={store.actionReport !== null} onClose={() => store.setActionReport(null)} />
         <MissingAssetsDialog />

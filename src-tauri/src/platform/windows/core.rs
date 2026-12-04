@@ -708,7 +708,8 @@ pub fn get_roblox_path() -> Result<String, String> {
     }
 
     if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
-        for dir in candidate_versions_dirs(&local_app_data) {
+        let roaming = std::env::var("APPDATA").ok();
+        for dir in candidate_versions_dirs(&local_app_data, roaming.as_deref()) {
             if let Some((_, path)) = scan_versions_dir(&dir) {
                 return Ok(path);
             }
@@ -749,21 +750,87 @@ fn scan_versions_dir(versions: &std::path::Path) -> Option<(SystemTime, String)>
 /// Pastas `Versions` candidatas para achar uma instalação do Roblox, na ordem
 /// em que `get_roblox_path` deve procurar. `Roblox` vem sempre primeiro — a
 /// instalação oficial ganha de qualquer bootstrapper de terceiros presente na
-/// mesma máquina — e só depois os bootstrappers mais usados (Bloxstrap,
-/// Fishstrap, Voidstrap), que instalam o `RobloxPlayerBeta.exe` na própria
-/// pasta em vez de `%LOCALAPPDATA%\Roblox`.
-fn candidate_versions_dirs(local_app_data: &str) -> Vec<PathBuf> {
+/// mesma máquina — e só depois as pastas de cada bootstrapper conhecido
+/// ([`bootstrapper_folders`]), que instalam o `RobloxPlayerBeta.exe` na
+/// própria pasta em vez de `%LOCALAPPDATA%\Roblox`.
+fn candidate_versions_dirs(local_app_data: &str, roaming_app_data: Option<&str>) -> Vec<PathBuf> {
     let local = PathBuf::from(local_app_data);
-    std::iter::once("Roblox")
-        .chain(KNOWN_BOOTSTRAPPERS)
-        .map(|root| local.join(root).join("Versions"))
-        .collect()
+    let roaming = roaming_app_data.map(PathBuf::from);
+    let mut dirs = vec![local.join("Roblox").join("Versions")];
+    for name in KNOWN_BOOTSTRAPPERS {
+        for dir in bootstrapper_folder_paths(name, Some(&local), roaming.as_deref()) {
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        }
+    }
+    dirs
 }
 
 /// Bootstrappers de terceiros que guardam as builds do Roblox em
-/// `%LOCALAPPDATA%\<nome>\Versions\version-<hash>` (mesmo formato do oficial).
-/// Froststrap entrou em 05/11/2026 (pedido do Discord).
-pub const KNOWN_BOOTSTRAPPERS: [&str; 4] = ["Bloxstrap", "Fishstrap", "Voidstrap", "Froststrap"];
+/// `<pasta>\version-<hash>` (mesmo formato do oficial). Froststrap entrou em
+/// 05/11/2026 (pedido do Discord); Corestrap em 02/12/2026 (o Bloxstrap mudou de
+/// nome em 28/11/2026).
+pub const KNOWN_BOOTSTRAPPERS: [&str; 5] = ["Bloxstrap", "Corestrap", "Fishstrap", "Voidstrap", "Froststrap"];
+
+/// De qual `AppData` sai a pasta de um bootstrapper.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AppDataBase {
+    /// `%LOCALAPPDATA%`
+    Local,
+    /// `%APPDATA%`
+    Roaming,
+}
+
+/// Onde cada bootstrapper guarda as builds, na ordem em que o app procura
+/// (ideia 72, 02/12/2026; conferido no código de cada um):
+/// - Bloxstrap/Corestrap: quem atualizou continua em `Bloxstrap`, instalação
+///   nova vai para `Corestrap` (`Installer.cs` 2.12.0 reinstala no lugar);
+/// - Voidstrap: `RblxVersions` (`Paths.cs`), `Versions` nas versões antigas;
+/// - Froststrap 2: `%APPDATA%\Froststrap\Versions` (`Paths.cs`, `DataRoot`),
+///   o 1 usava `%LOCALAPPDATA%`.
+fn bootstrapper_folders(name: &str) -> &'static [(AppDataBase, &'static str, &'static str)] {
+    use AppDataBase::{Local, Roaming};
+    match name {
+        "Bloxstrap" => &[(Local, "Bloxstrap", "Versions"), (Local, "Corestrap", "Versions")],
+        "Corestrap" => &[(Local, "Corestrap", "Versions"), (Local, "Bloxstrap", "Versions")],
+        "Fishstrap" => &[(Local, "Fishstrap", "Versions")],
+        "Voidstrap" => &[(Local, "Voidstrap", "RblxVersions"), (Local, "Voidstrap", "Versions")],
+        "Froststrap" => &[(Roaming, "Froststrap", "Versions"), (Local, "Froststrap", "Versions")],
+        _ => &[],
+    }
+}
+
+/// As pastas de [`bootstrapper_folders`] montadas sobre os `AppData` desta
+/// máquina (a base que faltar fica de fora).
+fn bootstrapper_folder_paths(
+    name: &str,
+    local_app_data: Option<&std::path::Path>,
+    roaming_app_data: Option<&std::path::Path>,
+) -> Vec<PathBuf> {
+    bootstrapper_folders(name)
+        .iter()
+        .filter_map(|(base, root, versions)| {
+            let base = match base {
+                AppDataBase::Local => local_app_data?,
+                AppDataBase::Roaming => roaming_app_data?,
+            };
+            Some(base.join(root).join(versions))
+        })
+        .collect()
+}
+
+/// Entre as pastas candidatas, a que o launch usa: a primeira que tem uma
+/// build completa; senão a primeira que existe; senão a primeira da lista (o
+/// Console diz "sem a build" e abre a normal — regra nº 1).
+fn pick_bootstrapper_folder(candidates: Vec<PathBuf>) -> Option<PathBuf> {
+    candidates
+        .iter()
+        .find(|dir| scan_versions_dir(dir).is_some())
+        .or_else(|| candidates.iter().find(|dir| dir.is_dir()))
+        .or_else(|| candidates.first())
+        .cloned()
+}
 
 /// `General.RobloxBuildSource`: de onde vem a build que o launch abre.
 /// Vazio/`official` = a do próprio app (`%LOCALAPPDATA%\Roblox\Versions`); um
@@ -779,6 +846,7 @@ pub fn bootstrapper_versions_dir(
     source: &str,
     custom_path: &str,
     local_app_data: Option<&std::path::Path>,
+    roaming_app_data: Option<&std::path::Path>,
 ) -> Option<(String, PathBuf)> {
     let source = source.trim();
     if source.eq_ignore_ascii_case("custom") {
@@ -788,7 +856,8 @@ pub fn bootstrapper_versions_dir(
     let name = KNOWN_BOOTSTRAPPERS
         .iter()
         .find(|known| known.eq_ignore_ascii_case(source))?;
-    Some((name.to_string(), local_app_data?.join(name).join("Versions")))
+    let folder = pick_bootstrapper_folder(bootstrapper_folder_paths(name, local_app_data, roaming_app_data))?;
+    Some((name.to_string(), folder))
 }
 
 /// Onde a build `version` pode estar dentro da pasta escolhida: direto nela (é a
@@ -965,7 +1034,7 @@ mod roblox_install_candidates_tests {
 
     #[test]
     fn candidate_versions_dirs_puts_the_official_install_first() {
-        let dirs = candidate_versions_dirs(r"C:\Users\alguem\AppData\Local");
+        let dirs = candidate_versions_dirs(r"C:\Users\alguem\AppData\Local", Some(r"C:\Users\alguem\AppData\Roaming"));
         let names: Vec<String> = dirs
             .iter()
             .map(|d| d.to_string_lossy().into_owned())
@@ -975,8 +1044,11 @@ mod roblox_install_candidates_tests {
             vec![
                 r"C:\Users\alguem\AppData\Local\Roblox\Versions",
                 r"C:\Users\alguem\AppData\Local\Bloxstrap\Versions",
+                r"C:\Users\alguem\AppData\Local\Corestrap\Versions",
                 r"C:\Users\alguem\AppData\Local\Fishstrap\Versions",
+                r"C:\Users\alguem\AppData\Local\Voidstrap\RblxVersions",
                 r"C:\Users\alguem\AppData\Local\Voidstrap\Versions",
+                r"C:\Users\alguem\AppData\Roaming\Froststrap\Versions",
                 r"C:\Users\alguem\AppData\Local\Froststrap\Versions",
             ]
         );
@@ -984,10 +1056,10 @@ mod roblox_install_candidates_tests {
 
     #[test]
     fn candidate_versions_dirs_joins_versions_under_each_launcher_root() {
-        let dirs = candidate_versions_dirs(r"D:\Local");
-        assert_eq!(dirs.len(), 5);
+        let dirs = candidate_versions_dirs(r"D:\Local", None);
+        assert_eq!(dirs.len(), 7, "no %APPDATA%: the Roaming folder is left out");
         for dir in &dirs {
-            assert!(dir.ends_with("Versions"));
+            assert!(dir.ends_with("Versions") || dir.ends_with("RblxVersions"));
             assert!(dir.starts_with(r"D:\Local"));
         }
     }
@@ -996,11 +1068,11 @@ mod roblox_install_candidates_tests {
     fn candidate_versions_dirs_is_stable_for_an_empty_base() {
         // Nunca deveria acontecer (LOCALAPPDATA vazio), mas a função é pura e
         // não deve entrar em pânico nem mudar a ordem.
-        let dirs = candidate_versions_dirs("");
-        assert_eq!(dirs.len(), 5);
+        let dirs = candidate_versions_dirs("", None);
+        assert_eq!(dirs.len(), 7);
         assert_eq!(dirs[0], PathBuf::from("Roblox").join("Versions"));
-        assert_eq!(dirs[3], PathBuf::from("Voidstrap").join("Versions"));
-        assert_eq!(dirs[4], PathBuf::from("Froststrap").join("Versions"));
+        assert_eq!(dirs[4], PathBuf::from("Voidstrap").join("RblxVersions"));
+        assert_eq!(dirs[6], PathBuf::from("Froststrap").join("Versions"));
     }
 }
 
@@ -1012,40 +1084,100 @@ mod bootstrapper_source_tests {
         PathBuf::from(r"C:\Users\alguem\AppData\Local")
     }
 
-    #[test]
-    fn the_official_source_uses_no_bootstrapper_folder() {
-        for source in ["", "  ", "official", "Official"] {
-            assert_eq!(bootstrapper_versions_dir(source, "", Some(&local())), None, "{source:?}");
-        }
+    fn roaming() -> PathBuf {
+        PathBuf::from(r"C:\Users\alguem\AppData\Roaming")
     }
 
     #[test]
-    fn a_known_bootstrapper_maps_to_its_versions_folder_in_any_case() {
-        for (source, name) in [
-            ("Voidstrap", "Voidstrap"),
-            ("froststrap", "Froststrap"),
-            (" BLOXSTRAP ", "Bloxstrap"),
-            ("Fishstrap", "Fishstrap"),
+    fn the_official_source_uses_no_bootstrapper_folder() {
+        for source in ["", "  ", "official", "Official"] {
+            assert_eq!(bootstrapper_versions_dir(source, "", Some(&local()), Some(&roaming())), None, "{source:?}");
+        }
+    }
+
+    /// Nenhuma pasta existe (caminhos de mentira): fica a primeira candidata de cada um.
+    #[test]
+    fn a_known_bootstrapper_maps_to_its_first_folder_in_any_case() {
+        for (source, name, dir) in [
+            ("Voidstrap", "Voidstrap", local().join("Voidstrap").join("RblxVersions")),
+            ("froststrap", "Froststrap", roaming().join("Froststrap").join("Versions")),
+            (" BLOXSTRAP ", "Bloxstrap", local().join("Bloxstrap").join("Versions")),
+            ("corestrap", "Corestrap", local().join("Corestrap").join("Versions")),
+            ("Fishstrap", "Fishstrap", local().join("Fishstrap").join("Versions")),
         ] {
-            let (label, dir) = bootstrapper_versions_dir(source, "", Some(&local())).expect(source);
+            let (label, found) = bootstrapper_versions_dir(source, "", Some(&local()), Some(&roaming())).expect(source);
             assert_eq!(label, name);
-            assert_eq!(dir, local().join(name).join("Versions"));
+            assert_eq!(found, dir, "{source}");
         }
     }
 
     #[test]
     fn a_custom_folder_is_taken_as_typed_and_needs_a_path() {
         let (label, dir) =
-            bootstrapper_versions_dir("custom", r#" "D:\Strap\Versions" "#, Some(&local())).unwrap();
+            bootstrapper_versions_dir("custom", r#" "D:\Strap\Versions" "#, Some(&local()), None).unwrap();
         assert_eq!(label, "Custom folder");
         assert_eq!(dir, PathBuf::from(r"D:\Strap\Versions"));
-        assert_eq!(bootstrapper_versions_dir("Custom", "   ", Some(&local())), None);
+        assert_eq!(bootstrapper_versions_dir("Custom", "   ", Some(&local()), None), None);
     }
 
     #[test]
-    fn an_unknown_name_or_a_missing_localappdata_falls_back_to_the_official_build() {
-        assert_eq!(bootstrapper_versions_dir("Robloxstrap", "", Some(&local())), None);
-        assert_eq!(bootstrapper_versions_dir("Voidstrap", "", None), None);
+    fn an_unknown_name_or_a_missing_appdata_falls_back_to_the_official_build() {
+        assert_eq!(bootstrapper_versions_dir("Robloxstrap", "", Some(&local()), Some(&roaming())), None);
+        assert_eq!(bootstrapper_versions_dir("Voidstrap", "", None, Some(&roaming())), None);
+        assert_eq!(bootstrapper_versions_dir("Froststrap", "", None, None), None);
+        // Froststrap 2 vive no Roaming: sem %LOCALAPPDATA% ainda acha.
+        assert_eq!(
+            bootstrapper_versions_dir("Froststrap", "", None, Some(&roaming())).map(|(_, d)| d),
+            Some(roaming().join("Froststrap").join("Versions"))
+        );
+    }
+
+    /// Pastas falsas no temp, uma por bootstrapper, com a build onde cada um
+    /// guarda de verdade (ideia 72): a pasta escolhida é a que tem a build.
+    #[test]
+    fn the_folder_with_a_build_wins_for_each_bootstrapper() {
+        let base = std::env::temp_dir().join(format!(
+            "multialt-straps-{}-{}",
+            std::process::id(),
+            std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_nanos())
+        ));
+        let local = base.join("Local");
+        let roaming = base.join("Roaming");
+        let build = |dir: &std::path::Path| {
+            let folder = dir.join("version-0123456789abcdef");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("RobloxPlayerBeta.exe"), b"x").unwrap();
+        };
+        // Corestrap novo, Bloxstrap que nunca atualizou (pasta vazia ao lado).
+        std::fs::create_dir_all(local.join("Bloxstrap").join("Versions")).unwrap();
+        build(&local.join("Corestrap").join("Versions"));
+        // Voidstrap: só RblxVersions.
+        build(&local.join("Voidstrap").join("RblxVersions"));
+        // Froststrap 2 no Roaming, o 1 velho e vazio no Local.
+        std::fs::create_dir_all(local.join("Froststrap").join("Versions")).unwrap();
+        build(&roaming.join("Froststrap").join("Versions"));
+
+        let pick = |source: &str| bootstrapper_versions_dir(source, "", Some(&local), Some(&roaming)).unwrap().1;
+        assert_eq!(pick("Bloxstrap"), local.join("Corestrap").join("Versions"), "Bloxstrap renamed");
+        assert_eq!(pick("Corestrap"), local.join("Corestrap").join("Versions"));
+        assert_eq!(pick("Voidstrap"), local.join("Voidstrap").join("RblxVersions"));
+        assert_eq!(pick("Froststrap"), roaming.join("Froststrap").join("Versions"));
+
+        // Sem build em lugar nenhum: a pasta que existe ganha da que não existe.
+        std::fs::create_dir_all(local.join("Fishstrap").join("Versions")).unwrap();
+        assert_eq!(pick("Fishstrap"), local.join("Fishstrap").join("Versions"));
+
+        // E a busca da instalação (get_roblox_path) passa pelas mesmas pastas.
+        let candidates = candidate_versions_dirs(&local.to_string_lossy(), Some(&roaming.to_string_lossy()));
+        for dir in [
+            local.join("Corestrap").join("Versions"),
+            local.join("Voidstrap").join("RblxVersions"),
+            roaming.join("Froststrap").join("Versions"),
+        ] {
+            assert!(candidates.contains(&dir), "{dir:?}");
+            assert!(scan_versions_dir(&dir).is_some(), "{dir:?}");
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

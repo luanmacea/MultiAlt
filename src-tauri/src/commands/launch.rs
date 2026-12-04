@@ -600,7 +600,22 @@ struct LaunchRequest {
     /// conta no servidor do amigo. `place_id` continua sendo o jogo dele (fila,
     /// reconexão e Rejoin usam o jogo de verdade); só o link de entrada usa o
     /// usuário. Ver docs/features/friends.md ("Entrar seguindo o amigo").
-    follow_user_id: Option<i64>
+    follow_user_id: Option<i64>,
+    /// Ninguém clicou (preset agendado, reserva da reconexão): na versão velha vale a última resposta da pessoa.
+    unattended: bool,
+    /// O clique que pediu (`next_launch_batch`): as contas dele recebem uma pergunta por versão velha.
+    batch: u64,
+}
+
+impl LaunchRequest {
+    /// Como este pedido trata uma versão velha do catálogo (`resolve_launch_install`).
+    fn outdated_prompt(&self) -> OutdatedPrompt {
+        if self.unattended {
+            OutdatedPrompt::Unattended { can_ask: true, attempt: 1 }
+        } else {
+            OutdatedPrompt::Manual { batch: self.batch }
+        }
+    }
 }
 
 /// O usuário a seguir, se o pedido for "entrar seguindo" (id válido).
@@ -745,6 +760,7 @@ impl LaunchQueue {
         let request = LaunchRequest {
             place_id,
             job_id: job_id.to_string(),
+            unattended: true,
             ..LaunchRequest::default()
         };
         Some(self.reserve(user_ids, &request, false, now_ms))
@@ -1531,6 +1547,8 @@ async fn launch_roblox(
         link_code: link_code.clone(),
         shuffle_job: shuffle_job_requested(shuffle_job),
         follow_user_id: None,
+        unattended: false,
+        batch: next_launch_batch(),
     };
     let sequence = match launch_queue_admit(&app, &[user_id], &request).await? {
         Admitted::Appended(added) => return Ok(LaunchOutcome::appended(added)),
@@ -1566,6 +1584,7 @@ async fn launch_roblox(
             join_vip,
             link_code,
             shuffle_job,
+            request.outdated_prompt(),
             true,
         )
         .await
@@ -1612,6 +1631,8 @@ async fn launch_roblox_windows(
     join_vip: bool,
     link_code: String,
     shuffle_job: Option<bool>,
+    // Quem abre, para a versão velha do catálogo: o clique pergunta; a reconexão usa a última resposta.
+    outdated: OutdatedPrompt,
     // `false` na reconexão automática (reconnect.rs): ninguém está olhando, e
     // o refresh da sessão desloga a conta de todo lugar. Sessão expirada vira
     // erro e a reconexão para.
@@ -1636,6 +1657,8 @@ async fn launch_roblox_windows(
         emit_launch_log(&app, user_id, "warn", "moderated", reason.clone());
         return Err(reason.render());
     }
+    // Ideia 83: o motivo de a conta não poder jogar este jogo vai para o Console, em paralelo; nada espera por ele.
+    spawn_playability_note(&app, state.inner(), user_id, place_id);
 
     // Lidas uma vez, no começo deste launch.
     let teleport_join = settings.get_bool("Developer", "IsTeleport");
@@ -1661,9 +1684,9 @@ async fn launch_roblox_windows(
         .as_ref()
         .and_then(|o| o.start_minimized)
         .unwrap_or_else(|| settings.get_bool("General", "StartRobloxMinimized"));
-    // Versão velha do catálogo: pergunta na tela (`ask = true`).
+    // Versão velha do catálogo: o clique pergunta, a reconexão usa a última resposta (`decide_outdated`).
     let (resolved_base_path, resolved_version_id) =
-        resolve_launch_install(&app, user_id, account_version_override.as_deref(), &settings, &versions, true).await;
+        resolve_launch_install(&app, user_id, account_version_override.as_deref(), &settings, &versions, outdated).await;
     let isolation_will_wipe_install = isolation_wipes_install(
         &settings.get_string("Isolation", "Mode"),
         resolved_version_id.as_deref(),
@@ -1955,6 +1978,8 @@ async fn launch_roblox(
         link_code: link_code.clone(),
         shuffle_job: shuffle_job_requested(shuffle_job),
         follow_user_id: None,
+        unattended: false,
+        batch: next_launch_batch(),
     };
     let sequence = match launch_queue_admit(&app, &[user_id], &request).await? {
         Admitted::Appended(added) => return Ok(LaunchOutcome::appended(added)),
@@ -2162,7 +2187,9 @@ async fn launch_multiple(
     // chave ausente como `None`); `None` = não sortear.
     shuffle_job: Option<bool>,
     // "Entrar seguindo o amigo": `None` = entrada normal no place/job.
-    follow_user_id: Option<i64>
+    follow_user_id: Option<i64>,
+    // `Some(true)`: ninguém clicou (preset agendado). A tela não manda o campo: é um clique.
+    unattended: Option<bool>,
 ) -> Result<LaunchOutcome, String> {
     let tracker = platform::windows::tracker();
     if user_ids.is_empty() {
@@ -2187,6 +2214,8 @@ async fn launch_multiple(
         link_code: String::new(),
         shuffle_job: shuffle_job_requested(shuffle_job),
         follow_user_id,
+        unattended: unattended.unwrap_or(false),
+        batch: next_launch_batch(),
     };
     let sequence = match launch_queue_admit(&app, &user_ids, &request).await? {
         Admitted::Appended(added) => return Ok(LaunchOutcome::appended(added)),
@@ -2461,9 +2490,11 @@ async fn run_launch_queue_windows(
             sequence.mark(uid, LaunchQueueState::Failed, Some(reason.render()));
             continue;
         }
+        // Ideia 83: o motivo de a conta não poder jogar este jogo, em paralelo (não segura a fila).
+        spawn_playability_note(app, state.inner(), uid, acct_place);
 
         let (acct_base_path, acct_version_id) = {
-            resolve_launch_install(app, uid, acct_version_override.as_deref(), &settings, &catalog, true).await
+            resolve_launch_install(app, uid, acct_version_override.as_deref(), &settings, &catalog, request.outdated_prompt()).await
         };
         let acct_isolation_wipes_install = isolation_wipes_install(
             &settings.get_string("Isolation", "Mode"),
@@ -2777,7 +2808,8 @@ async fn launch_multiple(
     // Opcional para aceitar chamadas que não mandam o campo (Tauri trata a
     // chave ausente como `None`); `None` = não sortear.
     shuffle_job: Option<bool>,
-    follow_user_id: Option<i64>
+    follow_user_id: Option<i64>,
+    unattended: Option<bool>,
 ) -> Result<LaunchOutcome, String> {
     #[cfg(target_os = "macos")]
     {
@@ -2797,6 +2829,8 @@ async fn launch_multiple(
             link_code: String::new(),
             shuffle_job: shuffle_job_requested(shuffle_job),
             follow_user_id,
+            unattended: unattended.unwrap_or(false),
+            batch: next_launch_batch(),
         };
         let sequence = match launch_queue_admit(&app, &user_ids, &request).await? {
             Admitted::Appended(added) => return Ok(LaunchOutcome::appended(added)),
@@ -3681,6 +3715,8 @@ mod launch_queue_tests {
             link_code: "codigo-b".to_string(),
             shuffle_job: true,
             follow_user_id: None,
+            unattended: false,
+            batch: 0,
         };
         assert_eq!(queue.admit(&[3], &game_b, 2_000), Admission::Appended { added: 1 });
 

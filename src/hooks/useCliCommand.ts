@@ -7,6 +7,8 @@ import { useJoinOnlineWarning as useOnlineJoinPrompt } from "./useJoinOnlineWarn
 import { presetAccountIds } from "../utils/presets";
 import { findAccountForCli, findPresetForCli, type CliCommand } from "../utils/cliCommand";
 import type { LaunchPresetView } from "../types";
+import { looksLikeJoinLink, useJoinFromLink } from "./useJoinFromLink";
+import { useConfirm } from "./usePrompt";
 
 /** Um pedido que esperou as contas carregarem vale por este tempo. */
 const PENDING_TTL_MS = 60_000;
@@ -26,13 +28,50 @@ export function useCliCommand() {
   const store = useStore();
   const t = useTr();
   const confirmJoinOnline = useOnlineJoinPrompt();
-  const ref = useRef({ store, t, confirmJoinOnline });
-  ref.current = { store, t, confirmJoinOnline };
+  const joinFromLink = useJoinFromLink();
+  const confirm = useConfirm();
+  const ref = useRef({ store, t, confirmJoinOnline, joinFromLink, confirm });
+  ref.current = { store, t, confirmJoinOnline, joinFromLink, confirm };
   const pending = useRef<{ command: CliCommand; at: number } | null>(null);
 
   async function run(command: CliCommand): Promise<void> {
-    const { store, t, confirmJoinOnline } = ref.current;
+    const { store, t, confirmJoinOnline, joinFromLink, confirm } = ref.current;
+    // App trancado por inatividade: nada da linha de comando roda atrás da tela de bloqueio (portão de dab5bbdb; o
+    // backend já recusa, isto cobre o pedido que chegou antes de trancar).
+    if (store.appLocked) {
+      store.addToast(t("Unlock MultiAlt first"), "warn");
+      return;
+    }
     try {
+      if (command.kind === "join") {
+        // O mesmo filtro e a mesma pergunta do Ctrl+V: um atalho esquecido não abre N contas sem perguntar, e um link
+        // que não é do Roblox nem chega ao backend.
+        if (!looksLikeJoinLink(command.link)) {
+          store.addToast(t("Could not join with this link: {{error}}", { error: t("not a Roblox join link") }), "warn");
+          return;
+        }
+        // `--join <link>`: a conta do `--launch`, ou as selecionadas na tela.
+        let userIds = store.selectedAccounts.map((a) => a.UserID);
+        if (command.account) {
+          const account = findAccountForCli(store.accounts, command.account);
+          if (!account) {
+            store.addToast(t("No account matches {{name}}", { name: command.account }), "warn");
+            return;
+          }
+          userIds = [account.UserID];
+        }
+        if (userIds.length === 0) {
+          store.addToast(t("Select the accounts first, then paste the link again."), "warn");
+          return;
+        }
+        const ok = await confirm(t("Join this link with the {{count}} selected accounts?", { count: userIds.length }), false, {
+          details: [command.link.trim().slice(0, 200)],
+          confirmLabel: t("Join"),
+        });
+        if (!ok) return;
+        await joinFromLink(command.link, userIds);
+        return;
+      }
       if (command.kind === "launch") {
         const account = findAccountForCli(store.accounts, command.account);
         if (!account) {

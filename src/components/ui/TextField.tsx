@@ -1,4 +1,7 @@
+import { useState } from "react";
+import { Eye, EyeOff } from "lucide-react";
 import { useTr } from "../../i18n/text";
+import { Button } from "./Button";
 import { ProLabel } from "../../pro/ProLabel";
 import type { ProFeatureCode } from "../../pro/catalog";
 import { useFieldLayout } from "./fieldLayout";
@@ -16,17 +19,22 @@ interface TextFieldProps {
   pattern?: RegExp;
   disabled?: boolean;
   proFeature?: ProFeatureCode;
+  /** Campo de senha: bolinhas, com o botão de olho para mostrar (a tela pode estar numa live). */
+  masked?: boolean;
 }
 
-export function TextField({ value, onChange, label, description, placeholder, pattern, disabled = false, proFeature }: TextFieldProps) {
+export function TextField({ value, onChange, label, description, placeholder, pattern, disabled = false, proFeature, masked = false }: TextFieldProps) {
   const t = useTr();
   const settings = useFieldLayout() === "settings";
   const name = t(label);
   const shownLabel = proFeature ? <ProLabel code={proFeature}>{name}</ProLabel> : name;
+  const [reveal, setReveal] = useState(false);
 
-  const input = (
+  const field = (
     <input
-      type="text"
+      type={masked && !reveal ? "password" : "text"}
+      autoComplete={masked ? "new-password" : undefined}
+      spellCheck={masked ? false : undefined}
       aria-label={name}
       value={value}
       placeholder={placeholder ? t(placeholder) : undefined}
@@ -37,6 +45,24 @@ export function TextField({ value, onChange, label, description, placeholder, pa
       }}
       className={settings ? "ui-field set-row-input w-full" : "ui-field ui-field-sm min-w-0 flex-1"}
     />
+  );
+  const input = masked ? (
+    <div className="flex min-w-0 flex-1 items-center gap-1.5">
+      {field}
+      <Button
+        iconOnly
+        size="sm"
+        variant="ghost"
+        aria-label={reveal ? t("Hide password") : t("Show password")}
+        aria-pressed={reveal}
+        disabled={disabled}
+        onClick={() => setReveal((v) => !v)}
+      >
+        {reveal ? <EyeOff size={15} aria-hidden="true" /> : <Eye size={15} aria-hidden="true" />}
+      </Button>
+    </div>
+  ) : (
+    field
   );
 
   if (settings) {

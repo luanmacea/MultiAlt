@@ -40,6 +40,7 @@ fn entry(channel: &str, hash: &str) -> VersionEntry {
         installed_at: None,
         last_launched_at: None,
         user_label: None,
+        keep_outdated: false,
     }
 }
 

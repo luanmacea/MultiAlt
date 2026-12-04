@@ -41,15 +41,23 @@ describe("OutdatedVersionConfirm contract", () => {
     expect(screen.getByText("The accounts are set to open LIVE:version-old, but the current Roblox is version-new.")).toBeInTheDocument();
   });
 
-  it("offers the three choices, switch first and focused", async () => {
+  // 01/12/2026: o botão de trocar diz que tira o padrão (um cliente perdeu o padrão sem perceber), e "manter esta
+  // versão" para de perguntar quando o executor da pessoa precisa dela.
+  it("offers the four choices, switch first and focused", async () => {
     await ask();
     const buttons = screen.getAllByRole("button").map((b) => b.textContent);
-    expect(buttons).toEqual(["Switch to the current version", "Use the current version this time", "Open the old version anyway"]);
-    expect(screen.getByRole("button", { name: "Switch to the current version" })).toHaveFocus();
+    expect(buttons).toEqual([
+      "Stop using this version (removes it as the default)",
+      "Use the current version this time",
+      "Keep this version (my executor needs it)",
+      "Open the old version anyway",
+    ]);
+    expect(screen.getByRole("button", { name: "Stop using this version (removes it as the default)" })).toHaveFocus();
   });
 
   it.each([
-    ["Switch to the current version", "switch"],
+    ["Stop using this version (removes it as the default)", "switch"],
+    ["Keep this version (my executor needs it)", "keep"],
     ["Use the current version this time", "current"],
     ["Open the old version anyway", "open-old"],
   ])("%s answers %s and closes", async (label, choice) => {

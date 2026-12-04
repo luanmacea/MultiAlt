@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
 import {
   RELEASE_KIND_BADGES,
   bumpForKind,
@@ -216,5 +217,38 @@ describe("o app entende o cabeçalho que o workflow escreve", () => {
   it("os selos são os mesmos dos dois lados", () => {
     expect(Object.keys(RELEASE_KIND_BADGES).sort()).toEqual(["feature", "fix", "major", "mixed"]);
     expect(RELEASE_KIND_BADGES.major).toBe("**🚀 Major update**");
+  });
+});
+
+// Pedido do dono (03/12/2026): o que virou grátis aparece primeiro e em destaque
+// nos três lugares (release no GitHub, What's new do app, aviso no Discord).
+describe("formatWhatsNew (Now free)", () => {
+  it("puts the 'Now free:' items first, under their own heading, and keeps the rest", async () => {
+    const { formatWhatsNew, NOW_FREE_TITLES } = await import("./release-kind.mjs");
+    const section = ["- Fixed: the launch button", "- Now free: Avatars", "- New: a thing", "- **Now free:** WebView"].join("\n");
+    expect(formatWhatsNew(section)).toBe(
+      [`### ${NOW_FREE_TITLES.free}`, "- Avatars", "- WebView", "", "- Fixed: the launch button", "- New: a thing"].join("\n")
+    );
+  });
+
+  it("leaves a section without 'Now free:' items as it was", async () => {
+    const { formatWhatsNew } = await import("./release-kind.mjs");
+    expect(formatWhatsNew("- Fixed: a\n- New: b")).toBe("- Fixed: a\n- New: b");
+    expect(formatWhatsNew("")).toBe("");
+  });
+
+  it("only 'Now free' items: just the block", async () => {
+    const { formatWhatsNew, NOW_FREE_TITLES } = await import("./release-kind.mjs");
+    expect(formatWhatsNew("- Now free: Avatars", NOW_FREE_TITLES.pro)).toBe(`### ${NOW_FREE_TITLES.pro}\n- Avatars`);
+  });
+
+  it("a 'Now free' item is a novelty for the release kind, not a fix", () => {
+    expect(classifyWhatsNew("- Now free: Avatars\n- Fixed: a")).toBe("mixed");
+    expect(classifyWhatsNew("- Now free: Avatars")).toBe("feature");
+  });
+
+  it("the release body puts the block first", () => {
+    const yaml = readFileSync(".github/workflows/release-v4.yml", "utf8");
+    expect(yaml).toContain("formatWhatsNew(whatsNewSection(");
   });
 });

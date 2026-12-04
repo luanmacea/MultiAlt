@@ -1,13 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { FileCheck2, Gavel, Globe, LayoutList, Server, Users, Wrench } from "lucide-react";
+import { Globe, LayoutList, Server, Users, Wrench } from "lucide-react";
 import { useStore } from "../../store";
 import { useTr } from "../../i18n/text";
 import { MAX_ALIAS_LENGTH, type Account } from "../../types";
 import { accountLabel } from "../../utils/accountName";
 import { moderationBadge, moderationLabel } from "../../utils/moderation";
-import { canAcceptByApi, termsLabel } from "../../utils/terms";
 import { IS_PRO_BUILD } from "../../pro/edition";
 import { ProLockedRow } from "../../pro/ProLockedRow";
 import { usePrompt } from "../../hooks/usePrompt";
@@ -15,18 +14,15 @@ import { ClientHealthNote, WrongAccountNote } from "../session/ClientHealthNote"
 import { Select } from "../ui/Select";
 import type { VersionEntry } from "../settings/versions/versionsShared";
 import { AccountAvatar } from "./AccountAvatar";
-import { useConfirm } from "../../hooks/usePrompt";
 import { AccountHistory } from "./AccountHistory";
 import { AccountPanelResizeHandle, useAccountPanelWidth } from "./AccountPanelResizeHandle";
-import { PanelCheckRow } from "./PanelCheckRow";
 import { SidebarSection } from "./SidebarSection";
 import { StatusBadge, STATUS_COLORS } from "./StatusBadge";
+import { AccountReportCard } from "./AccountReportCard";
 
-// Na build PRO o relatório da conta e as exceções de launch chegam sob demanda;
-// na grátis a constante é `false` e o código delas nem entra no pacote.
-const AccountReportCard = IS_PRO_BUILD
-  ? lazy(() => Promise.resolve({} as Record<string, import("react").ComponentType<any> & ((...args: any[]) => any) & Record<string, any>>).then((m) => ({ default: m.AccountReportCard })))
-  : null;
+// Na build PRO as exceções de launch chegam sob demanda; na grátis a constante
+// é `false` e o código delas nem entra no pacote. O relatório da conta ("Check
+// account") é grátis desde 03/12/2026 e vai nas duas builds.
 const AccountLaunchOverrides = IS_PRO_BUILD
   ? lazy(() => Promise.resolve({} as Record<string, import("react").ComponentType<any> & ((...args: any[]) => any) & Record<string, any>>).then((m) => ({ default: m.AccountLaunchOverrides })))
   : null;
@@ -119,94 +115,6 @@ function RobuxChip({ account }: { account: Account }) {
       <span className="acct-chip-robux-mark">R$</span>{" "}
       {store.hideUsernames ? "****" : robux.toLocaleString("en-US")}
     </span>
-  );
-}
-
-/** Banimento e termos, na build grátis (na PRO o relatório da conta junta os dois). */
-function FreeChecks({ account }: { account: Account }) {
-  const store = useStore();
-  const t = useTr();
-  const confirm = useConfirm();
-  const moderation = store.moderationByUserId.get(account.UserID);
-  const terms = store.termsByUserId.get(account.UserID);
-  const note = moderation?.note?.trim();
-
-  const acceptPending = async () => {
-    const ok = await confirm(t("You accept Roblox's updated Terms for {{count}} account(s).", { count: 1 }));
-    if (ok) await store.acceptTerms(account.UserID);
-  };
-
-  return (
-    <>
-      <PanelCheckRow
-        testId="moderation-status"
-        icon={<Gavel size={15} strokeWidth={1.75} />}
-        label={
-          moderation ? (
-            <span className="acct-pcheck-value">{moderationLabel(moderation, t)}</span>
-          ) : (
-            <span className="acct-pcheck-muted">{t("Ban status not checked yet")}</span>
-          )
-        }
-        actions={
-          <button
-            type="button"
-            className="ui-btn ui-btn-secondary ui-btn-sm"
-            title={t("Asks Roblox if this account is banned or warned. Read-only: it doesn't sign anything out.")}
-            onClick={() => void store.checkModeration(account.UserID)}
-          >
-            {t("Check ban status")}
-          </button>
-        }
-      >
-        {note ? <p className="acct-pcheck-note">{t("Moderator note: {{note}}", { note })}</p> : null}
-      </PanelCheckRow>
-
-      <ProLockedRow feature="account_status" layout="stacked" />
-
-      <PanelCheckRow
-        testId="terms-status"
-        icon={<FileCheck2 size={15} strokeWidth={1.75} />}
-        label={
-          <span data-testid="terms-status-text" className={terms?.kind === "pending" ? "acct-pcheck-warn" : "acct-pcheck-muted"}>
-            {termsLabel(terms, t)}
-          </span>
-        }
-        stackActions={terms?.kind === "pending"}
-        actions={
-          <>
-            <button
-              type="button"
-              className="ui-btn ui-btn-secondary ui-btn-sm"
-              title={t("Asks Roblox if this account has updated terms to accept. Read-only: it doesn't sign anything out.")}
-              onClick={() => void store.checkTerms(account.UserID)}
-            >
-              {t("Check terms")}
-            </button>
-            {canAcceptByApi(terms) ? (
-              <button
-                type="button"
-                className="ui-btn ui-btn-tinted ui-btn-sm"
-                title={t("Accepts Roblox's updated Terms of Use and Privacy Policy for this account.")}
-                onClick={() => void acceptPending()}
-              >
-                {t("Accept terms")}
-              </button>
-            ) : null}
-            {terms?.kind === "pending" ? (
-              <button
-                type="button"
-                className="ui-btn ui-btn-ghost ui-btn-sm"
-                title={t('Opens this account\'s browser so you can click "I agree" yourself.')}
-                onClick={() => void store.openAccountBrowser(account.UserID)}
-              >
-                {t("Open in browser")}
-              </button>
-            ) : null}
-          </>
-        }
-      />
-    </>
   );
 }
 
@@ -344,13 +252,7 @@ export function SingleSelectSidebar() {
       <div ref={scrollRef} data-testid="account-sidebar-scroll" className="acct-panel-scroll">
         <SidebarSection title="Checks">
           <div className="acct-pchecks">
-            {AccountReportCard ? (
-              <Suspense fallback={null}>
-                <AccountReportCard account={account} />
-              </Suspense>
-            ) : (
-              <FreeChecks account={account} />
-            )}
+            <AccountReportCard account={account} />
           </div>
         </SidebarSection>
 

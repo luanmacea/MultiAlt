@@ -246,12 +246,15 @@ async fn a_missing_job_id_is_recorded_as_unknown() {
     assert_eq!(account(nexus.server, "alice")["in_game_job_id"], json!("UNKNOWN"));
 }
 
+/// Ideia 70 (02/12/2026): until then a client outside the list was dropped
+/// without a word and "Nexus does not connect" had no explanation anywhere.
+/// Now the script gets `refused <why>` and then the socket closes; the Output
+/// says who tried.
 #[tokio::test]
-async fn unknown_or_malformed_clients_are_dropped_without_a_word() {
+async fn unknown_or_malformed_clients_are_told_why_and_closed() {
     let nexus = Nexus::start("reject", &["alice"]).await;
     for query in [
         "name=stranger&id=1&jobId=j",
-        "name=ALICE&id=1&jobId=j",
         "id=1&jobId=j",
         "name=&id=1",
         "name=alice&jobId=j",
@@ -259,11 +262,72 @@ async fn unknown_or_malformed_clients_are_dropped_without_a_word() {
         "name=alice&id=12ab&jobId=j",
     ] {
         let mut ws = nexus.connect_with(query, None).await.expect("the upgrade itself succeeds");
+        let told = recv(&mut ws, 3000).await.unwrap_or_default();
+        assert!(told.starts_with("refused "), "{query}: {told:?}");
         assert!(closed_by_server(&mut ws).await, "{query} must be closed");
     }
     assert_eq!(account(nexus.server, "alice")["status"], json!("Offline"));
     assert_eq!(nexus.server.get_status().connected_count, 0);
     assert!(nexus.events_named("nexus-account-connected").is_empty());
+}
+
+#[tokio::test]
+async fn an_account_outside_the_list_is_named_in_the_output_once_a_minute() {
+    let nexus = Nexus::start("reject-log", &["alice"]).await;
+    for _ in 0..3 {
+        let mut ws = nexus.connect_with("name=stranger&id=1&jobId=j", None).await.unwrap();
+        let told = recv(&mut ws, 3000).await.unwrap_or_default();
+        assert!(told.contains("not on the Nexus list"), "{told}");
+        assert!(closed_by_server(&mut ws).await);
+    }
+    let lines: Vec<String> = nexus.server.get_log().into_iter().filter(|l| l.contains("stranger")).collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("stranger tried to connect but is not on the Nexus list"), "{lines:?}");
+    let refusals = nexus.server.recent_refusals();
+    assert_eq!(refusals.len(), 1);
+    assert_eq!(refusals[0].name, "stranger");
+    assert_eq!(refusals[0].reason, crate::nexus::websocket::RefusalReason::NotListed);
+    assert_eq!(refusals[0].attempts, 3);
+}
+
+#[tokio::test]
+async fn the_name_in_the_log_is_only_what_a_username_can_hold() {
+    let nexus = Nexus::start("reject-forged", &["alice"]).await;
+    let mut ws = nexus.connect_with("name=evil%0AFake%20line%22&id=1&jobId=j", None).await.unwrap();
+    let _ = recv(&mut ws, 3000).await;
+    let log = nexus.server.get_log().join("\n");
+    assert!(log.contains("evilFakeline tried to connect"), "{log}");
+    assert!(!log.contains('"') && !log.contains("Fake line"), "{log}");
+}
+
+/// Roblox usernames ignore case: `ALICE` is the listed `alice`, and the
+/// session uses the listed spelling (Auto Execute, Online, commands).
+#[tokio::test]
+async fn a_listed_name_in_another_case_connects_as_the_listed_account() {
+    let nexus = Nexus::start("case", &["Alice"]).await;
+    let _ws = nexus.connect_with("name=aLiCe&id=1&jobId=j", None).await.expect("handshake");
+    let server = nexus.server;
+    wait_for(|| account(server, "Alice")["status"] == json!("Online")).await;
+    assert_eq!(nexus.events_named("nexus-account-connected"), vec![json!({ "username": "Alice" })]);
+    assert!(nexus.server.recent_refusals().is_empty());
+}
+
+#[tokio::test]
+async fn adding_a_name_that_differs_only_in_case_is_a_duplicate() {
+    let nexus = Nexus::start("case-add", &["Alice"]).await;
+    assert!(nexus.server.add_account("alice").is_err());
+    assert_eq!(nexus.server.get_accounts().len(), 1);
+}
+
+#[tokio::test]
+async fn a_wrong_password_is_named_in_the_output() {
+    let nexus = Nexus::start("reject-password", &["alice"]).await;
+    nexus.server.set_password_source_for_tests(Arc::new(|| "right".to_string()));
+    let refused = nexus.connect_with("name=alice&id=1&jobId=j&password=wrong", None).await;
+    assert!(refused.is_err(), "the handshake itself is refused");
+    let log = nexus.server.get_log().join("\n");
+    assert!(log.contains("Refused alice: wrong or missing Nexus password"), "{log}");
+    assert_eq!(nexus.server.recent_refusals()[0].reason, crate::nexus::websocket::RefusalReason::WrongPassword);
 }
 
 #[tokio::test]
@@ -566,11 +630,8 @@ async fn garbage_and_unknown_messages_are_ignored_and_the_socket_stays_open() {
 #[tokio::test]
 async fn commands_go_only_to_ticked_accounts_that_are_online() {
     let nexus = Nexus::start("commands", &["alice", "bob", "carol"]).await;
-    for name in ["alice", "carol"] {
-        let mut view = nexus.server.get_accounts().into_iter().find(|a| a.username == name).unwrap();
-        view.is_checked = true;
-        nexus.server.update_account(view);
-    }
+    // The tick has its own write since 02/12/2026 (`set_nexus_ticked`).
+    nexus.server.set_ticked(&["alice".to_string(), "carol".to_string()]);
     let mut alice = nexus.join("alice", "j").await;
     let mut bob = nexus.join("bob", "j").await;
 
@@ -594,7 +655,8 @@ async fn the_control_list_is_saved_in_the_documented_format() {
         nexus.server.add_account("alice"),
         Err("alice is already in the control list".to_string())
     );
-    nexus.server.add_account("Alice").expect("names are case-sensitive");
+    // Roblox usernames ignore case (ideia 70, 02/12/2026): `Alice` is the same account.
+    assert!(nexus.server.add_account("Alice").is_err(), "names ignore case");
     nexus.server.add_account("bob").unwrap();
 
     let text = std::fs::read_to_string(&nexus.file).unwrap();
@@ -603,19 +665,18 @@ async fn the_control_list_is_saved_in_the_documented_format() {
         nexus.saved(),
         json!([
             { "Username": "alice", "AutoExecute": "", "PlaceId": 0, "JobId": "", "RelaunchDelay": 30.0, "AutoRelaunch": false, "IsChecked": false },
-            { "Username": "Alice", "AutoExecute": "", "PlaceId": 0, "JobId": "", "RelaunchDelay": 30.0, "AutoRelaunch": false, "IsChecked": false },
             { "Username": "bob", "AutoExecute": "", "PlaceId": 0, "JobId": "", "RelaunchDelay": 30.0, "AutoRelaunch": false, "IsChecked": false }
         ])
     );
     assert_eq!(
         account(nexus.server, "bob"),
         json!({ "username": "bob", "auto_execute": "", "place_id": 0, "job_id": "", "relaunch_delay": 30.0,
-                "auto_relaunch": false, "is_checked": false, "status": "Offline", "in_game_job_id": "" })
+                "auto_relaunch": false, "is_checked": false, "auto_scripts": [], "status": "Offline", "in_game_job_id": "" })
     );
 
-    nexus.server.remove_accounts(&["alice".to_string(), "bob".to_string(), "ghost".to_string()]);
+    nexus.server.remove_accounts(&["bob".to_string(), "ghost".to_string()]);
     let names: Vec<_> = nexus.server.get_accounts().into_iter().map(|a| a.username).collect();
-    assert_eq!(names, vec!["Alice".to_string()]);
+    assert_eq!(names, vec!["alice".to_string()]);
     assert_eq!(nexus.saved().as_array().unwrap().len(), 1);
 }
 
@@ -640,10 +701,19 @@ async fn update_changes_only_the_editable_fields_of_a_known_account() {
     assert_eq!(now["job_id"], json!("j9"));
     assert_eq!(now["relaunch_delay"], json!(7.0));
     assert_eq!(now["auto_relaunch"], json!(true));
-    assert_eq!(now["is_checked"], json!(true));
+    // Since 02/12/2026 the tick has its own write (`set_nexus_ticked`): an update with a stale copy of the account
+    // must not undo it (audit B3).
+    assert_eq!(now["is_checked"], json!(false));
     assert_eq!(now["status"], json!("Online"));
     assert_eq!(now["in_game_job_id"], json!("live-job"));
-    assert_eq!(nexus.saved()[0]["IsChecked"], json!(true));
+    assert_eq!(nexus.saved()[0]["IsChecked"], json!(false));
+    nexus.server.set_ticked(&["alice".to_string()]);
+    let mut stale = view.clone();
+    stale.is_checked = false;
+    stale.place_id = 100;
+    nexus.server.update_account(stale);
+    assert_eq!(account(nexus.server, "alice")["is_checked"], json!(true));
+    assert_eq!(account(nexus.server, "alice")["place_id"], json!(100));
 
     view.username = "ghost".into();
     nexus.server.update_account(view);
@@ -659,15 +729,20 @@ fn an_existing_file_loads_with_defaults_for_missing_fields() {
     )
     .unwrap();
     let (server, file) = Nexus::idle_at(file);
+    // 01/12/2026: the free-text Auto execute ("a") becomes the library script `legacy-full`, which the account runs
+    // on connect; every other field stays as it was (nexus_script_migration_tests).
     assert_eq!(
         serde_json::to_value(server.get_accounts()).unwrap(),
         json!([
             { "username": "old_alt", "auto_execute": "", "place_id": 0, "job_id": "", "relaunch_delay": 30.0,
-              "auto_relaunch": false, "is_checked": false, "status": "Offline", "in_game_job_id": "" },
-            { "username": "full", "auto_execute": "a", "place_id": 5, "job_id": "j", "relaunch_delay": 2.5,
-              "auto_relaunch": true, "is_checked": true, "status": "Offline", "in_game_job_id": "" }
+              "auto_relaunch": false, "is_checked": false, "auto_scripts": [], "status": "Offline", "in_game_job_id": "" },
+            { "username": "full", "auto_execute": "", "place_id": 5, "job_id": "j", "relaunch_delay": 2.5,
+              "auto_relaunch": true, "is_checked": true, "auto_scripts": ["legacy-full"], "status": "Offline", "in_game_job_id": "" }
         ])
     );
+    let scripts = serde_json::to_value(server.scripts()).unwrap();
+    assert_eq!(scripts, json!([{ "id": "legacy-full", "name": "full auto execute", "content": "a" }]));
+    let _ = std::fs::remove_file(file.with_extension("scripts.json"));
     assert!(!server.is_running());
     assert!(server.get_log().is_empty());
     assert!(server.get_elements().is_empty());
@@ -733,4 +808,75 @@ fn the_embedded_nexus_lua_speaks_the_protocol() {
     ] {
         assert!(lua.contains(needle), "Nexus.lua must contain {needle:?}");
     }
+}
+
+// ---------------------------------------------------------------------------
+// Limits (ideia 71, 02/12/2026)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_message_over_64_kb_is_skipped_with_a_line_and_the_socket_stays() {
+    let nexus = Nexus::start("big", &["alice"]).await;
+    let mut ws = nexus.join("alice", "j").await;
+    let big = "a".repeat(70 * 1024);
+    send(&mut ws, json!({ "Name": "Log", "Payload": { "Content": big } })).await;
+    send(&mut ws, json!({ "Name": "Log", "Payload": { "Content": "small" } })).await;
+    wait_for(|| nexus.server.get_log().iter().any(|l| l == "small")).await;
+    let log = nexus.server.get_log();
+    assert_eq!(log.len(), 2, "{:?}", log.iter().map(|l| &l[..l.len().min(80)]).collect::<Vec<_>>());
+    assert!(log[0].starts_with("Ignored a message from alice: 71 KB, more than the 64 KB limit"), "{}", log[0]);
+    assert_eq!(account(nexus.server, "alice")["status"], json!("Online"));
+}
+
+#[tokio::test]
+async fn a_message_over_1_mb_closes_the_socket_and_says_so() {
+    let nexus = Nexus::start("huge", &["alice"]).await;
+    let mut ws = nexus.join("alice", "j").await;
+    let huge = "a".repeat(1100 * 1024);
+    let _ = ws.send(Message::Text(huge.into())).await;
+    wait_for(|| account(nexus.server, "alice")["status"] == json!("Offline")).await;
+    assert!(nexus.server.get_log().iter().any(|l| l.starts_with("Closed alice: it sent a message over 1024 KB")));
+}
+
+// ---------------------------------------------------------------------------
+// Setup diagnosis (ideia 76, 02/12/2026)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_setup_probe_gets_ok_and_registers_nothing() {
+    let nexus = Nexus::start("probe", &["alice"]).await;
+    let mut ws = nexus.connect_with("probe=1", None).await.expect("handshake");
+    assert_eq!(recv(&mut ws, 2000).await.as_deref(), Some("ok"));
+    assert!(closed_by_server(&mut ws).await);
+    assert_eq!(nexus.server.get_status().connected_count, 0);
+    assert!(nexus.server.get_log().is_empty(), "a probe is not a refusal");
+    assert!(nexus.server.recent_refusals().is_empty());
+}
+
+#[tokio::test]
+async fn the_probe_still_needs_the_password() {
+    let nexus = Nexus::start("probe-password", &["alice"]).await;
+    nexus.server.set_password_source_for_tests(Arc::new(|| "right".to_string()));
+    assert!(nexus.connect_with("probe=1&password=wrong", None).await.is_err());
+    let mut ws = nexus.connect_with("probe=1&password=right", None).await.expect("handshake");
+    assert_eq!(recv(&mut ws, 2000).await.as_deref(), Some("ok"));
+}
+
+#[tokio::test]
+async fn the_executor_a_client_reports_is_kept_while_it_is_connected() {
+    let nexus = Nexus::start("executor", &["alice", "bob"]).await;
+    let _alice = nexus.connect_with("name=alice&id=1&jobId=j&executor=Volt%20(v2)%0A", None).await.unwrap();
+    let _bob = nexus.join("bob", "j").await;
+    let server = nexus.server;
+    wait_for(|| account(server, "alice")["status"] == json!("Online")).await;
+    let executors = nexus.server.connected_executors();
+    assert_eq!(executors.get("alice").cloned().flatten().as_deref(), Some("Volt (v2)"));
+    assert_eq!(executors.get("bob").cloned().flatten(), None, "an older Nexus.lua sends none");
+}
+
+#[test]
+fn the_shipped_nexus_lua_reports_its_executor() {
+    let lua = crate::nexus_lua_asset();
+    assert!(lua.contains("identifyexecutor"), "asks the executor its name");
+    assert!(lua.contains("&executor=%s"), "sends it in the address");
 }

@@ -8,10 +8,15 @@
 
 mod connection;
 mod control_list;
+mod script_library;
 mod server_impl;
 
 pub use control_list::AccountView;
-pub use server_impl::{CustomElement, NexusServer, NexusStatus};
+pub use script_library::NexusScript;
+pub use server_impl::{CustomElement, NexusServer, NexusStatus, RefusalReason};
+pub use server_impl::Refusal;
+#[cfg(test)]
+pub use server_impl::shown_executor as shown_executor_for_tests;
 
 use std::sync::OnceLock;
 
@@ -19,7 +24,7 @@ use std::sync::OnceLock;
 pub fn nexus() -> &'static NexusServer {
     static INSTANCE: OnceLock<NexusServer> = OnceLock::new();
     INSTANCE.get_or_init(|| {
-        let path = crate::data::settings::get_runtime_data_dir().join("AccountControlData.json");
-        NexusServer::new(path)
+        let dir = crate::data::settings::get_runtime_data_dir();
+        NexusServer::new(dir.join("AccountControlData.json"), dir.join("NexusScripts.json"))
     })
 }

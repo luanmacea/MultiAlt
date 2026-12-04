@@ -10,6 +10,7 @@ vi.mock("@tauri-apps/api/event", async () => (await import("../../test-utils/tau
 import { NexusPage } from "./NexusPage";
 import { setStore } from "../../test-utils/renderWithStore";
 import { resetTauriMocks, setInvokeHandler } from "../../test-utils/tauriMocks";
+import { loadNexusSetupMarks } from "../nexus/NexusSetup";
 
 /** Estado do servidor devolvido pelo backend em cada teste. */
 let nexusStatus = { running: false, port: null as number | null, connected_count: 0 };
@@ -21,13 +22,21 @@ function renderDialog() {
   return { store, onLeave };
 }
 
-/** Abre a aba Help, onde mora o texto explicativo. */
-async function openHelp() {
-  await userEvent.click(screen.getByRole("button", { name: "Help" }));
+/** Abre uma aba da página (Setup, Control, Settings). */
+async function openTab(name: string) {
+  await userEvent.click(await screen.findByRole("button", { name }));
+}
+
+/** Abre um passo do setup pelo título (o da vez já abre sozinho). */
+async function openStep(title: string) {
+  const toggle = await screen.findByRole("button", { name: new RegExp(title) });
+  if (toggle.getAttribute("aria-expanded") !== "true") await userEvent.click(toggle);
 }
 
 beforeEach(() => {
   resetTauriMocks();
+  localStorage.clear();
+  loadNexusSetupMarks({}, true);
   nexusStatus = { running: false, port: null, connected_count: 0 };
   setInvokeHandler((cmd) => {
     switch (cmd) {
@@ -57,57 +66,54 @@ describe("NexusPage — identidade", () => {
     expect(screen.getByRole("heading", { name: "Nexus" })).toBeInTheDocument();
   });
 
-  it("keeps Account Control as a subtitle instead of the title", () => {
+  it("says what it is for in a subtitle, not in the title", () => {
     renderDialog();
-    const subtitle = screen.getByText("Account Control");
-    expect(subtitle).toBeInTheDocument();
+    const subtitle = screen.getByText("Control your accounts in game through your script executor");
     expect(subtitle.tagName).not.toMatch(/^H[12]$/);
   });
 });
 
-describe("NexusPage — Help explica o pré-requisito", () => {
-  it("states that a third-party script executor is required", async () => {
+/**
+ * O que a antiga aba Help explicava mora agora no Setup (o passo a passo) e no Control (comandos e endereço):
+ * o dono e um cliente com 71 contas não entendiam o fluxo com o executor (01/12/2026).
+ */
+describe("NexusPage — o Setup explica o pré-requisito", () => {
+  it("opens on Setup while nothing is set up", async () => {
     renderDialog();
-    await openHelp();
-
-    expect(screen.getByRole("heading", { name: "Requirements" })).toBeInTheDocument();
-    expect(screen.getByText(/third-party script executor/i)).toBeInTheDocument();
-    // O executor precisa oferecer WebSocket: o Nexus.lua aborta sem isso.
-    expect(screen.getByText(/WebSocket/i)).toBeInTheDocument();
+    expect(await screen.findByTestId("nexus-setup")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Setup" })).toHaveAttribute("aria-pressed", "true");
   });
 
-  it("says the app only listens and the client connects back to it", async () => {
+  it("says it works through the executor the person already has and that the app only listens", async () => {
     renderDialog();
-    await openHelp();
-
-    expect(screen.getByText(/does not inject/i)).toBeInTheDocument();
+    expect(await screen.findByText(/script executor you already use/i)).toBeInTheDocument();
+    expect(screen.getByText(/doesn't inject anything/i)).toBeInTheDocument();
   });
 
-  it("shows the address the clients connect to, using the live port", async () => {
+  it("names the WebSocket requirement among the reasons an account does not connect", async () => {
+    renderDialog();
+    await openStep("Open an account and let it connect");
+    expect(screen.getByText(/support WebSockets/i)).toBeInTheDocument();
+  });
+
+  it("shows the address the clients connect to under Commands, using the live port", async () => {
     nexusStatus = { running: true, port: 5300, connected_count: 0 };
     renderDialog();
-    await openHelp();
-
+    await openTab("Control");
+    await userEvent.click(screen.getByRole("button", { name: "Commands" }));
     expect(await screen.findByText("ws://localhost:5300/Nexus")).toBeInTheDocument();
   });
 
-  it("ties the Nexus.lua step to the button that saves the file", async () => {
+  it("puts the Save Nexus.lua button in the step that says where the file goes", async () => {
     renderDialog();
-    await openHelp();
-
-    const saveButton = screen.getByRole("button", { name: "Save Nexus.lua" });
-    expect(saveButton).toBeInTheDocument();
-    // O passo tem que citar o botão pelo nome, senão o usuário não liga um ao outro.
-    expect(screen.getByText(/Save Nexus\.lua.*below/i)).toBeInTheDocument();
-    // O botão grava o arquivo ao lado do app e copia o caminho — sem isso o nome engana.
-    expect(screen.getByText(/copies its path to the clipboard/i)).toBeInTheDocument();
+    await openStep("Put Nexus.lua in your executor");
+    expect(screen.getByRole("button", { name: "Save Nexus.lua" })).toBeInTheDocument();
+    expect(screen.getByText(/Copy the file into your executor's autoexec folder/i)).toBeInTheDocument();
   });
 
   /**
    * O clique gravava o arquivo, copiava o caminho e nao dizia nada: sucesso era
-   * silencio e erro era engolido por um `catch {}` vazio. Quem clicava nao sabia
-   * se algo aconteceu — e, com a feature `nexus` desligada no build, o comando
-   * falha e o clique parecia nao fazer nada.
+   * silencio e erro era engolido por um `catch {}` vazio.
    */
   it("says where the file went, and says when it failed", async () => {
     setInvokeHandler((cmd) => {
@@ -116,19 +122,22 @@ describe("NexusPage — Help explica o pré-requisito", () => {
       return [];
     });
     const { store } = renderDialog();
-    await openHelp();
+    await openStep("Put Nexus.lua in your executor");
 
     await userEvent.click(screen.getByRole("button", { name: "Save Nexus.lua" }));
     await waitFor(() =>
       expect(store.addToast).toHaveBeenCalledWith(expect.stringContaining("C:/RAM/Nexus.lua"))
     );
+    // O passo pronto mostra onde o arquivo ficou.
+    expect(await screen.findByText("Saved in C:/RAM/Nexus.lua")).toBeInTheDocument();
 
     setInvokeHandler((cmd) => {
       if (cmd === "export_nexus_lua") throw new Error("feature nexus desligada");
       if (cmd === "get_nexus_status") return { running: false, port: null, connected_count: 0 };
       return [];
     });
-    await userEvent.click(screen.getByRole("button", { name: "Save Nexus.lua" }));
+    await openStep("Put Nexus.lua in your executor");
+    await userEvent.click(screen.getByRole("button", { name: "Save Nexus.lua again" }));
     await waitFor(() =>
       expect(store.addToast).toHaveBeenCalledWith(expect.stringMatching(/Não foi possível|Could not|failed/i))
     );
@@ -136,7 +145,7 @@ describe("NexusPage — Help explica o pré-requisito", () => {
 
   /**
    * Se o comando devolver vazio (ou algo que nao e string), a frase "salvo em
-   * {{path}}" fica pendurada sem caminho — foi o que apareceu ao dirigir a tela.
+   * {{path}}" fica pendurada sem caminho.
    */
   it("does not leave a dangling path when the command returns nothing", async () => {
     setInvokeHandler((cmd) => {
@@ -145,22 +154,20 @@ describe("NexusPage — Help explica o pré-requisito", () => {
       return [];
     });
     const { store } = renderDialog();
-    await openHelp();
+    await openStep("Put Nexus.lua in your executor");
 
     await userEvent.click(screen.getByRole("button", { name: "Save Nexus.lua" }));
     await waitFor(() => expect(store.addToast).toHaveBeenCalled());
     const chamadas = vi.mocked(store.addToast).mock.calls;
     const mensagem = String(chamadas[chamadas.length - 1][0]);
-    // "Nexus.lua saved in  (path copied)" era o que saia: "em" sem caminho nenhum.
-    expect(mensagem).not.toMatch(/in\s*(\(|$)/);
+    expect(mensagem).not.toMatch(/in\s*(\(|$)/);
     expect(mensagem).not.toMatch(/\s{2}/);
     expect(mensagem).toMatch(/Nexus\.lua/);
   });
 
   it("warns that only accounts already in the list may connect", async () => {
     renderDialog();
-    await openHelp();
-
+    await openStep("Choose the accounts");
     expect(screen.getByText(/exact Roblox username/i)).toBeInTheDocument();
   });
 });
@@ -209,7 +216,140 @@ describe("NexusPage — nomes ocultos", () => {
     });
     setStore({ hideUsernames: true, hiddenNameLetters: 0 });
     render(<NexusPage active onLeave={vi.fn()} />);
+    await openTab("Control");
     expect(await screen.findByText("************")).toBeInTheDocument();
     expect(screen.queryByText("secretnexus")).not.toBeInTheDocument();
+  });
+});
+
+/**
+ * Ideia 69 (02/12/2026): o Nexus.lua salvo ficava com a porta 5242 para sempre e nada avisava quando a porta ou a
+ * senha mudavam depois. A página avisa e salva de novo num clique.
+ */
+describe("NexusPage — Nexus.lua salvo com outra porta ou senha", () => {
+  function withScriptState(state: Record<string, unknown>, onExport?: () => void) {
+    setInvokeHandler((cmd) => {
+      switch (cmd) {
+        case "get_nexus_status":
+          return nexusStatus;
+        case "get_nexus_lua_state":
+          return state;
+        case "export_nexus_lua":
+          onExport?.();
+          return "C:/MultiAlt/Nexus.lua";
+        case "get_nexus_accounts":
+        case "get_nexus_elements":
+        case "get_nexus_log":
+          return [];
+        default:
+          return undefined;
+      }
+    });
+  }
+
+  it("says nothing when the file was never saved by this version", async () => {
+    withScriptState({ exported: false, path: "", exported_port: null, port_changed: false, password_changed: false });
+    renderDialog();
+    await screen.findByTestId("nexus-setup");
+    expect(screen.queryByTestId("nexus-lua-stale")).not.toBeInTheDocument();
+  });
+
+  it("warns that the saved file connects to the old port and saves it again", async () => {
+    const state = { exported: true, path: "C:/x", exported_port: 5242, port_changed: true, password_changed: false };
+    withScriptState(state, () => {
+      state.port_changed = false;
+    });
+    const { store } = renderDialog();
+    const notice = await screen.findByTestId("nexus-lua-stale");
+    expect(notice).toHaveTextContent("port 5242");
+    await userEvent.click(screen.getAllByRole("button", { name: "Save Nexus.lua again" })[0]);
+    await waitFor(() => expect(store.addToast).toHaveBeenCalledWith(expect.stringContaining("C:/MultiAlt/Nexus.lua")));
+    await waitFor(() => expect(screen.queryByTestId("nexus-lua-stale")).not.toBeInTheDocument());
+  });
+
+  it("warns when only the password changed", async () => {
+    withScriptState({ exported: true, path: "", exported_port: 5242, port_changed: false, password_changed: true });
+    renderDialog();
+    expect(await screen.findByTestId("nexus-lua-stale")).toHaveTextContent(/password changed/);
+  });
+
+  it("shows the warning on the Control tab too", async () => {
+    withScriptState({ exported: true, path: "", exported_port: 5242, port_changed: true, password_changed: false });
+    renderDialog();
+    await openTab("Control");
+    expect(await screen.findByTestId("nexus-lua-stale")).toBeInTheDocument();
+  });
+});
+
+/** Teste no exe (02/12/2026): a porta mudou com o Nexus ligado e ele continuava ouvindo na velha, sem aviso. */
+describe("NexusPage — port changed while Nexus is on", () => {
+  it("says Nexus still listens on the old port until it restarts, and restarts on a click", async () => {
+    nexusStatus = { running: true, port: 5242, connected_count: 0 };
+    let listening = 5242;
+    setInvokeHandler((cmd) => {
+      switch (cmd) {
+        case "get_nexus_status":
+          return { running: true, port: listening, connected_count: 0 };
+        case "stop_nexus_server":
+          return null;
+        case "start_nexus_server":
+          listening = 6000;
+          return 6000;
+        case "get_nexus_accounts":
+        case "get_nexus_elements":
+        case "get_nexus_log":
+          return [];
+        default:
+          return undefined;
+      }
+    });
+    setStore({ settings: { AccountControl: { NexusPort: "6000" } } });
+    render(<NexusPage active onLeave={vi.fn()} />);
+    const notice = await screen.findByTestId("nexus-port-restart");
+    expect(notice).toHaveTextContent("5242");
+    expect(notice).toHaveTextContent("6000");
+    await userEvent.click(screen.getByRole("button", { name: "Restart Nexus" }));
+    await waitFor(() => expect(screen.queryByTestId("nexus-port-restart")).not.toBeInTheDocument());
+  });
+
+  it("says nothing while the server listens on the configured port", async () => {
+    nexusStatus = { running: true, port: 5242, connected_count: 0 };
+    setStore({ settings: { AccountControl: { NexusPort: "5242" } } });
+    render(<NexusPage active onLeave={vi.fn()} />);
+    await screen.findByTestId("nexus-setup");
+    expect(screen.queryByTestId("nexus-port-restart")).not.toBeInTheDocument();
+  });
+});
+
+/** Teste no exe (02/12/2026): com o setup pronto, o diagnóstico só aparecia atrás do "Change" do passo 4. */
+describe("NexusPage — the diagnosis on the Control tab", () => {
+  it("shows why accounts do not connect on Control too", async () => {
+    nexusStatus = { running: true, port: 5242, connected_count: 0 };
+    setInvokeHandler((cmd) => {
+      switch (cmd) {
+        case "get_nexus_status":
+          return nexusStatus;
+        case "get_nexus_accounts":
+          return [{ username: "alice", auto_execute: "", job_id: "", status: "Offline", in_game_job_id: "", place_id: 0, relaunch_delay: 30, auto_relaunch: false, is_checked: false }];
+        case "get_nexus_diagnosis":
+          return {
+            running: true,
+            port: 5242,
+            executor_version: null,
+            accounts: [{ username: "alice", connected: false, executor: null, client_open: false, wrong_version: false, refusal: null }],
+            strangers: [],
+          };
+        case "get_nexus_elements":
+        case "get_nexus_log":
+          return [];
+        default:
+          return undefined;
+      }
+    });
+    setStore({});
+    render(<NexusPage active onLeave={vi.fn()} />);
+    await openTab("Control");
+    await userEvent.click(await screen.findByRole("button", { name: /Not connecting\?/ }));
+    expect(await screen.findByTestId("nexus-diagnosis")).toHaveTextContent("Roblox is not open for this account.");
   });
 });

@@ -11,6 +11,7 @@ import { clientHealthLabel } from "../../utils/clientHealth";
 import { closedReasonLabel } from "../../utils/closedClients";
 import { formatDuration } from "../../utils/sessionHistory";
 import { NEXT_TRY_CLOCK_FROM_MS, nextTryClock } from "../../utils/autoReconnect";
+import { checkedAgo } from "../../utils/savedCheck";
 
 type Translate = ReturnType<typeof useTr>;
 
@@ -215,8 +216,12 @@ export function CardStatusLine({ account, status }: { account: Account; status: 
     case "offline":
       primary = lastSeenText(account.LastUse, t);
       break;
-    default:
+    default: {
       primary = statusWord(status.kind, account, t, terminated);
+      // Moderação gravada na conta (sobrevive a reabrir o app): diz de quando é a conferência.
+      const ago = status.kind === "banned" || status.kind === "locked" ? checkedAgo(account) : null;
+      if (ago) secondary = t("checked {{time}} ago", { time: ago });
+    }
   }
   if (tooltip.length === 0) tooltip = [primary, typeof secondary === "string" ? secondary : ""];
   const closedEntry = status.kind === "closed" ? store.closedClients?.get(userId) : undefined;
@@ -279,10 +284,11 @@ export function IdleStatusCell({ account, status }: { account: Account; status: 
   const store = useStore();
   const terminated = store.moderationByUserId?.get(account.UserID)?.state === "terminated";
   const word = statusWord(status.kind, account, t, terminated);
+  const ago = status.kind === "banned" || status.kind === "locked" ? checkedAgo(account) : null;
   const color =
     status.tone === "none" ? "var(--status-idle)" : status.tone === "studio" ? "var(--status-studio)" : `var(--status-${status.tone})`;
   return (
-    <span className="acct-status-cell min-w-0">
+    <span className="acct-status-cell min-w-0" title={ago ? `${word} · ${t("checked {{time}} ago", { time: ago })}` : undefined}>
       <span aria-hidden="true" className="acct-status-dot" style={{ background: color }} />
       <span className={`truncate ${status.kind === "offline" ? "text-[var(--ink-muted)]" : `font-semibold ${TONE_TEXT[status.tone]}`}`}>
         {word}

@@ -2,8 +2,9 @@
 // por conta**. Guarda também os launches que ainda não têm PID (para a guarda
 // de versão), os handles de Job da otimização e as bandeiras da fila (cancelar,
 // próxima conta) e do Watcher. Fechar um cliente aqui é sempre da conta pedida
-// e só depois de conferir que o PID ainda é um cliente do Roblox (o Windows
-// reaproveita PIDs). Ver docs/features/launch.md.
+// e só depois de conferir que o PID ainda é um cliente do Roblox **e o mesmo
+// processo** (hora de criação igual à anotada ao rastrear; o Windows reaproveita
+// PIDs). Ver docs/features/launch.md.
 
 /// Um cliente rastreado. Vai para a tela (Sessão, `get_running_instances`) em
 /// snake_case.
@@ -20,6 +21,22 @@ pub struct TrackedProcess {
     /// Roblox ou identificado à mão — ver `external_clients.rs`.
     #[serde(default)]
     pub adopted: bool,
+    /// Hora de criação do processo (ms desde 1970) lida ao rastrear. Um PID
+    /// com outra hora é outro processo que herdou o número: não é desta conta
+    /// (ideia 74, 02/12/2026). `None` = não deu para ler (vale só o PID, como
+    /// antes).
+    #[serde(skip)]
+    pub started_ms: Option<i64>,
+}
+
+/// O processo que está no PID agora é o que foi rastreado? Com as duas horas
+/// lidas, só se forem iguais; sem uma delas, fica valendo o PID (como era
+/// antes desta checagem).
+pub(crate) fn same_process(tracked: Option<i64>, now: Option<i64>) -> bool {
+    match (tracked, now) {
+        (Some(tracked), Some(now)) => tracked == now,
+        _ => true,
+    }
 }
 
 /// Um launch que já começou e ainda não achou o PID. Reserva a versão dele na
@@ -123,6 +140,7 @@ impl ProcessTracker {
             browser_tracker_id,
             version_id,
             adopted: false,
+            started_ms: process_created_ms(pid),
         });
     }
 
@@ -136,6 +154,7 @@ impl ProcessTracker {
             browser_tracker_id,
             version_id: None,
             adopted: true,
+            started_ms: process_created_ms(pid),
         });
     }
 
@@ -219,12 +238,25 @@ impl ProcessTracker {
 
     // ── fechar o cliente de UMA conta ─────────────────────────────────────
 
-    /// O PID rastreado já não é um cliente do Roblox aberto (saiu há tempo, e
-    /// o Windows pode tê-lo dado a outro programa): só esquece a conta.
+    /// A hora de criação anotada para o cliente da conta.
+    fn tracked_started_ms(&self, user_id: i64) -> Option<i64> {
+        tracker_lock(&self.clients).get(&user_id).and_then(|client| client.started_ms)
+    }
+
+    /// O cliente da conta ainda está no PID: é um Roblox vivo e o mesmo
+    /// processo que foi rastreado.
+    fn still_running(&self, user_id: i64, pid: u32) -> bool {
+        is_roblox_pid_alive(pid) && same_process(self.tracked_started_ms(user_id), process_created_ms(pid))
+    }
+
+    /// O PID rastreado já não é o cliente da conta (saiu, e o Windows pode tê-lo
+    /// dado a outro programa ou a outro cliente do Roblox, aberto pelo site):
+    /// só esquece a conta.
     fn forget_if_gone(&self, user_id: i64, pid: u32) -> bool {
         // The tracked client may have exited long ago and Windows may have
-        // reused its PID for an unrelated process: never kill that.
-        if is_roblox_pid_alive(pid) {
+        // reused its PID for an unrelated process, or for another account's
+        // Roblox client: never kill that.
+        if self.still_running(user_id, pid) {
             return false;
         }
         self.untrack(user_id);
@@ -362,12 +394,19 @@ impl ProcessTracker {
     /// solta o Job deles), poda os launches pendentes vencidos e devolve as
     /// contas que saíram.
     pub fn cleanup_dead_processes(&self) -> Vec<i64> {
-        let alive = get_roblox_pids();
+        self.cleanup_dead_processes_with(&get_roblox_pids(), process_created_ms)
+    }
+
+    /// `cleanup_dead_processes` com a lista de PIDs do Roblox e a leitura da
+    /// hora de criação passadas de fora (os testes não tocam processo real).
+    /// Sai quem não está mais vivo e quem está num PID que outro processo
+    /// herdou.
+    fn cleanup_dead_processes_with(&self, alive: &[u32], created: impl Fn(u32) -> Option<i64>) -> Vec<i64> {
         let gone: Vec<TrackedProcess> = {
             let mut clients = tracker_lock(&self.clients);
             let dead: Vec<i64> = clients
                 .values()
-                .filter(|client| !alive.contains(&client.pid))
+                .filter(|client| !alive.contains(&client.pid) || !same_process(client.started_ms, created(client.pid)))
                 .map(|client| client.user_id)
                 .collect();
             dead.iter().filter_map(|user_id| clients.remove(user_id)).collect()
@@ -753,3 +792,72 @@ mod win_tracker_tests {
 #[cfg(test)]
 #[path = "__contract__/b02_tracker_contract_tests.rs"]
 mod b02_tracker_contract_tests;
+
+// Ideia 74 (02/12/2026): fechar a conta conferia só "é um Roblox vivo". Se o
+// cliente dela tinha saído e outro (de outra conta, aberto pelo site) herdou o
+// PID, fechar a conta fechava o cliente errado. Agora vale também a hora de
+// criação do processo.
+#[cfg(test)]
+mod reused_pid_tests {
+    use super::*;
+
+    fn tracked(tracker: &ProcessTracker, user_id: i64, pid: u32, started_ms: Option<i64>) {
+        tracker.insert_tracked(TrackedProcess {
+            pid,
+            user_id,
+            browser_tracker_id: String::new(),
+            version_id: None,
+            adopted: false,
+            started_ms,
+        });
+    }
+
+    #[test]
+    fn the_same_process_needs_the_same_start_time_when_both_are_known() {
+        assert!(same_process(Some(1_000), Some(1_000)));
+        assert!(!same_process(Some(1_000), Some(2_000)), "another process got the PID");
+        assert!(same_process(None, Some(2_000)), "nothing recorded: the PID alone, as before");
+        assert!(same_process(Some(1_000), None), "unreadable now: the PID alone, as before");
+    }
+
+    #[test]
+    fn cleanup_forgets_an_account_whose_pid_now_belongs_to_another_process() {
+        let tracker = ProcessTracker::new();
+        tracked(&tracker, 1, 4_000_000_001, Some(100));
+        tracked(&tracker, 2, 4_000_000_002, Some(200));
+        tracked(&tracker, 3, 4_000_000_003, None);
+        let alive = [4_000_000_001, 4_000_000_002, 4_000_000_003];
+        // Conta 2: o PID está vivo, mas o processo nasceu em outra hora.
+        let created = |pid: u32| match pid {
+            4_000_000_001 => Some(100),
+            4_000_000_002 => Some(999),
+            _ => Some(300),
+        };
+        let gone = tracker.cleanup_dead_processes_with(&alive, created);
+        assert_eq!(gone, vec![2]);
+        assert_eq!(tracker.get_pid(1), Some(4_000_000_001));
+        assert_eq!(tracker.get_pid(2), None);
+        assert_eq!(tracker.get_pid(3), Some(4_000_000_003), "no time recorded: kept, like before");
+    }
+
+    #[test]
+    fn closing_an_account_never_kills_a_pid_another_process_inherited() {
+        let tracker = ProcessTracker::new();
+        // O próprio processo do teste: vivo, mas não é Roblox; e uma hora
+        // anotada que não bate. Nos dois casos a conta é só esquecida.
+        let pid = std::process::id();
+        tracked(&tracker, 7, pid, Some(1));
+        assert!(tracker.forget_if_gone(7, pid));
+        assert_eq!(tracker.get_pid(7), None);
+    }
+
+    #[test]
+    fn tracking_reads_the_start_time_of_the_process() {
+        let tracker = ProcessTracker::new();
+        let pid = std::process::id();
+        tracker.track_with_version(9, pid, String::new(), None);
+        let started = tracker.get_all().into_iter().find(|c| c.user_id == 9).and_then(|c| c.started_ms);
+        assert!(started.is_some(), "the test process has a start time");
+        assert_eq!(started, process_created_ms(pid));
+    }
+}

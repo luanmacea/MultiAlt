@@ -9,8 +9,9 @@ on:
     branches: [main, develop]
   push:
     branches: [main, develop]
-    # Mesma lista do CODE_PATHS do `guard` abaixo: mudou uma, muda a outra.
-    paths: ["src/**", "src-tauri/**", "package.json", "vite.config.ts", ".github/workflows/ci.yml", ".github/scripts/**"]
+    # Mesma lista do CODE_PATHS do `guard` abaixo: mudou uma, muda a outra. `scripts/` e `server/` têm testes que o
+    # `bun run test` roda (o `server/` não existe em todo checkout: aí o caminho só não casa com nada).
+    paths: ["src/**", "src-tauri/**", "scripts/**", "server/**", "package.json", "vite.config.ts", ".github/workflows/ci.yml", ".github/scripts/**"]
 
 # Nenhum job daqui escreve no repositório: o token nasce só com leitura (o `guard` pede o que precisa).
 permissions:
@@ -33,7 +34,7 @@ jobs:
         uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         with:
           script: |
-            const CODE_PATHS = [/^src\//, /^src-tauri\//, /^package\.json$/, /^vite\.config\.ts$/, /^\.github\/workflows\/ci\.yml$/, /^\.github\/scripts\//];
+            const CODE_PATHS = [/^src\//, /^src-tauri\//, /^scripts\//, /^server\//, /^package\.json$/, /^vite\.config\.ts$/, /^\.github\/workflows\/ci\.yml$/, /^\.github\/scripts\//];
             const repo = { owner: context.repo.owner, repo: context.repo.repo };
             if (context.eventName === "pull_request") {
               const files = await github.paginate(github.rest.pulls.listFiles, {
@@ -68,6 +69,9 @@ jobs:
       # job roda igual.
       - run: bun run test:audit
         if: hashFiles('scripts/test-suites.ts') != ''
+      # O teste dos avisos de licença lê o fonte de cada crate (scripts/notices.test.ts): com CI=true, falha sem o cache.
+      - run: cargo fetch --locked
+        working-directory: src-tauri
       - run: bun run test
       # As duas edições: só Nexus e Web API mudam entre elas.
       - name: Build (full edition flags)

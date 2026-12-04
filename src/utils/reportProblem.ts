@@ -1,13 +1,16 @@
 /**
  * "Report a problem" (pedido do dono, 15/11/2026): o texto que a pessoa manda
- * ao dono quando uma conta caiu e não voltou. Duas versões a partir dos mesmos
- * dados (`get_problem_report`, src-tauri/src/commands/problem_report.rs):
+ * ao dono quando uma conta caiu e não voltou. **Um arquivo só** (dono,
+ * 02/12/2026: copiar um texto E anexar um arquivo confundia), montado por
+ * `reportProblemFileText` a partir de `get_problem_report`
+ * (src-tauri/src/commands/problem_report.rs):
  *
- * - **curta** (`reportProblemShortText`): vai para a área de transferência e
- *   cabe numa mensagem do Discord (até `DISCORD_MESSAGE_BUDGET` caracteres);
- * - **completa** (`reportProblemFullText`): vai para o `.txt` em
- *   `<pasta de dados>/logs`, com o trecho do log de cada queda.
+ * - em cima, o **resumo** (`reportProblemSummaryText`): uma linha por queda,
+ *   curto (até `DISCORD_MESSAGE_BUDGET` caracteres), para quem abre o arquivo;
+ * - embaixo, o **completo** (`reportProblemFullText`), com o trecho do log de
+ *   cada queda.
  *
+ * O diálogo mostra esse mesmo texto como prévia e o grava no `.txt`.
  * O texto é em inglês (quem lê é o dono). Contas são "Account N" — o backend
  * já troca nomes e ids; aqui o texto ainda passa por `anonymize` com as contas
  * salvas, para nada escapar. Ver docs/features/history.md, "Report a problem".
@@ -71,13 +74,11 @@ export interface ReportProblemOptions {
   gameName?: (placeId: number) => string | null;
   /** Fuso para as horas (o da pessoa; os testes fixam "UTC"). */
   timeZone?: string;
-  /** Nome do arquivo com o relatório completo (a versão curta aponta para ele). */
-  fileName?: string | null;
   /** Contas salvas: o último filtro (`anonymize`). */
   anonymizeContext?: AnonymizeContext;
 }
 
-/** Uma mensagem do Discord aceita 2000 caracteres; fica uma folga. */
+/** O resumo do topo cabe numa mensagem do Discord (2000 caracteres, com folga). */
 export const DISCORD_MESSAGE_BUDGET = 1900;
 
 /** Como o monitor leu a queda, em palavras (o `reason` do log ou o tipo). */
@@ -255,8 +256,8 @@ export function reportProblemFullText(data: ProblemReportData, options: ReportPr
   return scrub(lines.join("\n"), options);
 }
 
-/** A versão para colar no Discord: cabe numa mensagem; o resto fica no arquivo. */
-export function reportProblemShortText(data: ProblemReportData, options: ReportProblemOptions = {}): string {
+/** O resumo do topo do arquivo: curto, uma linha por queda; o completo vem abaixo. */
+export function reportProblemSummaryText(data: ProblemReportData, options: ReportProblemOptions = {}): string {
   const tz = options.timeZone ?? "UTC";
   const s = data.settings;
   const head = [
@@ -266,15 +267,13 @@ export function reportProblemShortText(data: ProblemReportData, options: ReportP
       ? `No drops recorded in the last ${data.windowHours} h.`
       : `Drops in the last ${data.windowHours} h: ${data.dropsTotal} (newest first)`,
   ];
-  const footer = options.fileName
-    ? `Full report with the Roblox log lines: ${options.fileName} (attach it)`
-    : "Full report with the Roblox log lines: saved in MultiAlt's logs folder";
+  const footer = "Full report with the Roblox log lines below.";
   const lines = [...head];
   let used = head.join("\n").length + footer.length + 2;
   let listed = 0;
   for (const drop of data.drops) {
     const line = `${listed + 1}) ${shortTime(drop.at, tz)} ${drop.account}, ${gameText(drop, options.gameName)}, ${robloxText(drop)} -> ${oneLine(drop.decisionText)}`;
-    // Sobra lugar para o "(+N more in the file)" se ainda houver quedas depois desta.
+    // Sobra lugar para o "(+N more below)" se ainda houver quedas depois desta.
     const reserve = data.dropsTotal - listed - 1 > 0 ? 40 : 0;
     if (used + line.length + 1 + reserve > DISCORD_MESSAGE_BUDGET) break;
     lines.push(line);
@@ -283,7 +282,7 @@ export function reportProblemShortText(data: ProblemReportData, options: ReportP
   }
   const hidden = data.dropsTotal - listed;
   if (hidden > 0) {
-    const more = `(+${hidden} more in the file)`;
+    const more = `(+${hidden} more below)`;
     lines.push(more);
     used += more.length + 1;
   }
@@ -293,4 +292,16 @@ export function reportProblemShortText(data: ProblemReportData, options: ReportP
   }
   lines.push(footer);
   return scrub(lines.join("\n"), options);
+}
+
+/** Separa o resumo do relatório completo dentro do arquivo. */
+const FILE_SEPARATOR = "\n\n" + "-".repeat(60) + "\n\n";
+
+/**
+ * O arquivo que a pessoa manda (e a prévia na tela, que é ele mesmo): o resumo
+ * em cima e o relatório completo embaixo. Cada parte já passou pela limpeza
+ * (`anonymize`); o separador não tem nada a limpar.
+ */
+export function reportProblemFileText(data: ProblemReportData, options: ReportProblemOptions = {}): string {
+  return reportProblemSummaryText(data, options) + FILE_SEPARATOR + reportProblemFullText(data, options);
 }

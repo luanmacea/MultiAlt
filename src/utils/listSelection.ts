@@ -90,3 +90,38 @@ export function startsOnOtherControl(target: Element | null, row: Element): bool
   if (control instanceof HTMLInputElement && control.type === "checkbox") return false;
   return row.contains(control);
 }
+
+/** O que um clique deixa selecionado (na ordem da tela) e a nova âncora do Shift. */
+export interface SelectionResult<K extends ListKey> {
+  selected: K[];
+  anchor: K;
+}
+
+/**
+ * Clique com a regra da lista principal de contas (`handleSelect` em store.tsx), para as listas em que clicar na
+ * linha escolhe a linha (Nexus › Control, 01/12/2026):
+ * - clique: só a clicada fica selecionada;
+ * - Ctrl/Cmd+clique: liga ou desliga a clicada, sem mexer nas outras;
+ * - Shift+clique: o intervalo desde a âncora (a última clicada) substitui a seleção; com Ctrl, soma a ela;
+ * - Shift sem âncora (ou com a âncora fora da lista): como um clique simples.
+ * A clicada vira a âncora em todos os casos.
+ */
+export function selectWithModifiers<K extends ListKey>(
+  order: readonly K[],
+  selected: Iterable<K>,
+  anchor: K | null,
+  key: K,
+  modifiers: { ctrl?: boolean; shift?: boolean } = {}
+): SelectionResult<K> {
+  const current = new Set(selected);
+  let next: Set<K>;
+  const range = modifiers.shift && anchor !== null ? rangeBetween(order, anchor, key) : [];
+  if (range.length > 0) {
+    next = modifiers.ctrl ? applyToSet(current, range, true) : new Set(range);
+  } else if (modifiers.ctrl) {
+    next = applyToSet(current, [key], !current.has(key));
+  } else {
+    next = new Set([key]);
+  }
+  return { selected: order.filter((k) => next.has(k)), anchor: key };
+}

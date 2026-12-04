@@ -17,10 +17,10 @@ function nav(page: string): HTMLElement {
 }
 
 describe("NavSidebar in the free build", () => {
-  it("keeps Live, Avatars, Groups and Discord alerts visible with the PRO badge", () => {
+  it("keeps Live, Groups and Discord alerts visible with the PRO badge", () => {
     setStore();
     render(<NavSidebar />);
-    for (const page of ["live", "avatars", "groups", "discord"]) {
+    for (const page of ["live", "groups", "discord"]) {
       expect(within(nav(page)).getByTestId("pro-badge")).toBeInTheDocument();
     }
     expect(screen.getByRole("button", { name: /^Live/ })).toBeInTheDocument();
@@ -29,7 +29,8 @@ describe("NavSidebar in the free build", () => {
   it("does not badge the free pages", () => {
     setStore();
     render(<NavSidebar />);
-    for (const page of ["accounts", "session", "settings"]) {
+    // Avatars é grátis desde 03/12/2026 (dono).
+    for (const page of ["accounts", "session", "avatars", "settings"]) {
       expect(within(nav(page)).queryByTestId("pro-badge")).toBeNull();
     }
   });

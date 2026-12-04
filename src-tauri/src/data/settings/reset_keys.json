@@ -3,6 +3,7 @@
   "reset": {
     "General": [
       "RestoreRobloxSettingsOnExit",
+      "GridAutoFit",
       "AccountJoinDelay",
       "AccountJoinDelayRandom",
       "AccountJoinDelayMax",
@@ -25,6 +26,8 @@
       "AutoCloseRobloxForMultiRbx",
       "ShowPresence",
       "PresenceUpdateRate",
+      "AutoSessionCheck",
+      "AutoSessionCheckMinutes",
       "ShowAccountNameOnWindow",
       "WarnOnOnlineJoin",
       "WarnOnCopyCredential",
@@ -178,7 +181,6 @@
   },
   "resetProOnly": {
     "General": [
-      "GridAutoFit",
       "ShowProTags",
       "RestrictedBackgroundStyle",
       "ReconnectSameServer",

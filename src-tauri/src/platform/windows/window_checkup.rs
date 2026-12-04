@@ -176,9 +176,7 @@ pub struct CheckupSettings {
     /// `General.GridAlign`: com `Start` a sobra fica à direita e embaixo de
     /// propósito — margens diferentes nos lados não são problema.
     pub grid_align: GridAlign,
-    /// `General.GridAutoFit` gravado.
-    pub best_size_saved: bool,
-    /// Gravado **e** com a licença PRO valendo (`grid_window_style`).
+    /// `General.GridAutoFit` ligado (grátis nas duas edições, `grid_window_style`).
     pub best_size_active: bool,
     /// Tamanho global (`OverrideClientWindowSize`), área útil.
     pub window_size: Option<(u32, u32)>,
@@ -596,7 +594,7 @@ pub fn diagnose(
         if !settings.best_size_active {
             candidates.push((
                 CheckupFix::EnableBestSize,
-                CheckupSettings { best_size_active: true, best_size_saved: true, ..settings.clone() },
+                CheckupSettings { best_size_active: true, ..settings.clone() },
             ));
         }
         candidates
@@ -744,9 +742,6 @@ pub fn diagnose(
 /// Achados que não dependem das janelas, a ordem final e o "tudo certo".
 fn finish(out: &mut Vec<CheckupFinding>, settings: &CheckupSettings) {
     use CheckupSeverity::*;
-    if settings.best_size_saved && !settings.best_size_active {
-        out.push(CheckupFinding::new("best_size_needs_pro", Info).fix(CheckupFix::EnableBestSize));
-    }
     if settings.remember_positions && !settings.watcher_on {
         out.push(CheckupFinding::new("remember_positions_needs_watcher", Info));
     }
@@ -828,11 +823,7 @@ pub fn checkup_report(
         settings.grid_monitors.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",")
     };
     let size = settings.window_size.map(|(w, h)| format!("{w}x{h}")).unwrap_or_else(|| "off".to_string());
-    let best = match (settings.best_size_saved, settings.best_size_active) {
-        (_, true) => "on",
-        (true, false) => "saved on, inactive (no PRO)",
-        _ => "off",
-    };
+    let best = on_off(settings.best_size_active);
     s.push_str("\n**Settings**\n");
     s.push_str(&format!(
         "Grid monitors (saved index): {saved} · gap {} · starts {} · arrange on launch {} · smaller cells {} · borderless {} · best size {best}\n",
@@ -1339,7 +1330,6 @@ mod window_checkup_tests {
             CheckupFix::EnableAutoArrange => s.auto_arrange = true,
             // Com a licença PRO valendo (na grátis o botão abre o upgrade).
             CheckupFix::EnableBestSize => {
-                s.best_size_saved = true;
                 s.best_size_active = true;
             }
         }
@@ -1439,12 +1429,6 @@ mod window_checkup_tests {
             ),
             ("monitor gone", one.to_vec(), vec![], CheckupSettings { grid_monitors: vec![2, 3], ..settings() }),
             (
-                "best size without pro",
-                one.to_vec(),
-                vec![],
-                CheckupSettings { best_size_saved: true, ..settings() },
-            ),
-            (
                 "smaller than cell",
                 one.to_vec(),
                 vec![win(1, 20, 20, 1280, 720), win(2, 20, 760, 500, 260)],
@@ -1484,7 +1468,6 @@ mod window_checkup_tests {
             "larger_than_cell",
             "grid_too_small",
             "saved_monitor_missing",
-            "best_size_needs_pro",
             "smaller_than_cell",
             "auto_arrange_off",
         ] {
@@ -1510,11 +1493,10 @@ mod window_checkup_tests {
     }
 
     #[test]
-    fn best_size_saved_without_pro_and_remember_positions_without_the_watcher_are_explained() {
-        let s = CheckupSettings { best_size_saved: true, remember_positions: true, ..settings() };
+    fn remember_positions_without_the_watcher_is_explained() {
+        let s = CheckupSettings { remember_positions: true, ..settings() };
         let (_, _, findings) = run(&[mon(1, 0, 0, 1920, 1080, 100)], vec![], &s);
         let c = codes(&findings);
-        assert!(c.contains(&"best_size_needs_pro"), "{c:?}");
         assert!(c.contains(&"remember_positions_needs_watcher"), "{c:?}");
     }
 
@@ -1534,7 +1516,7 @@ mod window_checkup_tests {
     #[test]
     fn best_size_grows_the_cell_to_fill_the_monitor() {
         let monitors = [mon(1, 0, 0, 1920, 1080, 100)];
-        let s = CheckupSettings { best_size_active: true, best_size_saved: true, ..settings() };
+        let s = CheckupSettings { best_size_active: true, ..settings() };
         let one = plan_grid(&monitors, &s, 1, &[], &[]);
         let four = plan_grid(&monitors, &s, 4, &[], &[]);
         assert_eq!(one.source, GridPlanSource::BestSize);

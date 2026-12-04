@@ -39,11 +39,16 @@ export interface Account {
    * resolver (RFC 3339). Ausente sem marca. Ver `human_check_mark` no backend.
    */
   HumanCheckAt?: string | null;
+  /**
+   * O último resultado da conferência (moderação e situação), gravado pelo backend com a hora (RFC 3339). Some numa
+   * conferência nova ou num launch. Ver `utils/savedCheck.ts`.
+   */
+  LastCheck?: { At: string; Moderation?: ModerationStatus | null; Standing?: AccountStanding | null } | null;
 }
 /**
  * Moderação da conta, como o backend lê de `usermoderation/v1/not-approved`
- * (ver `commands/moderation.rs`). Só em memória: não vai para o
- * `AccountData.json`.
+ * (ver `commands/moderation.rs`). A última lida também fica na conta
+ * (`Account.LastCheck`), só para a tela.
  */
 /** `locked`: a trava "Account locked — confirm you're human" do site (não é ban). */
 export type ModerationState = "clean" | "warned" | "banned" | "terminated" | "locked";

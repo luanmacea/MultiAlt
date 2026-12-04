@@ -2,6 +2,7 @@
 //
 //   MultiAlt.exe --launch "<conta>" [--place <id>]
 //   MultiAlt.exe --preset "<nome>"
+//   MultiAlt.exe --join "<link do Roblox>" [--launch "<conta>"]
 //
 // Funciona com o app fechado (ele abre e executa) e aberto (o plugin de
 // instância única entrega os argumentos à instância que já roda). Nada de
@@ -22,7 +23,15 @@ enum CliCommand {
     Launch { account: String, place_id: Option<i64> },
     #[serde(rename_all = "camelCase")]
     Preset { name: String },
+    /// Entrar por um link do Roblox (ideia 80, 02/12/2026): com `account`, só ela;
+    /// sem, as contas selecionadas na tela. Quem entende o link é o
+    /// `resolve_join_link`, como no campo Join link.
+    #[serde(rename_all = "camelCase")]
+    Join { link: String, account: Option<String> },
 }
+
+/// O link do `--join` mais longo que se aceita (um link do Roblox cabe com folga).
+const JOIN_LINK_MAX: usize = 2048;
 
 /// Lê os argumentos (o primeiro é o caminho do executável). `Ok(None)`: nada
 /// para fazer (nenhuma das duas opções, ou só opções que este app não conhece —
@@ -32,6 +41,7 @@ fn parse_cli_args(args: &[String]) -> Result<Option<CliCommand>, String> {
     let mut launch: Option<String> = None;
     let mut preset: Option<String> = None;
     let mut place: Option<String> = None;
+    let mut join: Option<String> = None;
 
     let mut iter = args.iter().skip(1);
     while let Some(arg) = iter.next() {
@@ -43,6 +53,7 @@ fn parse_cli_args(args: &[String]) -> Result<Option<CliCommand>, String> {
             "--launch" => &mut launch,
             "--preset" => &mut preset,
             "--place" => &mut place,
+            "--join" => &mut join,
             _ => continue,
         };
         let value = match inline {
@@ -57,6 +68,19 @@ fn parse_cli_args(args: &[String]) -> Result<Option<CliCommand>, String> {
             return Err(format!("{flag} needs a value"));
         }
         *slot = Some(value.trim().to_string());
+    }
+
+    if let Some(link) = join {
+        if link.len() > JOIN_LINK_MAX || link.chars().any(char::is_whitespace) {
+            return Err("--join needs a Roblox link without spaces".to_string());
+        }
+        if preset.is_some() {
+            return Err("Use either --join or --preset, not both".to_string());
+        }
+        if place.is_some() {
+            return Err("--place does not go with --join: the link already says where to go".to_string());
+        }
+        return Ok(Some(CliCommand::Join { link, account: launch }));
     }
 
     match (launch, preset, place) {
@@ -120,6 +144,38 @@ mod cli_tests {
 
     fn args(list: &[&str]) -> Vec<String> {
         std::iter::once("MultiAlt.exe").chain(list.iter().copied()).map(str::to_string).collect()
+    }
+
+    #[test]
+    fn join_takes_a_link_and_optionally_one_account() {
+        let link = "https://www.roblox.com/games/606849621/Jailbreak?privateServerLinkCode=abc";
+        assert_eq!(
+            parse_cli_args(&args(&["--join", link])),
+            Ok(Some(CliCommand::Join { link: link.to_string(), account: None }))
+        );
+        assert_eq!(
+            parse_cli_args(&args(&["--launch", "alt1", "--join", link])),
+            Ok(Some(CliCommand::Join { link: link.to_string(), account: Some("alt1".to_string()) }))
+        );
+        assert_eq!(
+            parse_cli_args(&args(&[&format!("--join={link}")])),
+            Ok(Some(CliCommand::Join { link: link.to_string(), account: None }))
+        );
+    }
+
+    #[test]
+    fn join_refuses_what_it_cannot_use() {
+        assert!(parse_cli_args(&args(&["--join"])).is_err(), "needs a value");
+        assert!(parse_cli_args(&args(&["--join", "vip:abc", "--preset", "x"])).is_err());
+        assert!(parse_cli_args(&args(&["--join", "vip:abc", "--place", "5"])).is_err());
+        assert!(parse_cli_args(&args(&["--join", "a b"])).is_err(), "no spaces");
+        assert!(parse_cli_args(&args(&["--join", &"x".repeat(JOIN_LINK_MAX + 1)])).is_err());
+    }
+
+    #[test]
+    fn join_goes_to_the_screen_as_kind_join() {
+        let json = serde_json::to_value(CliCommand::Join { link: "vip:abc".into(), account: None }).unwrap();
+        assert_eq!(json, serde_json::json!({ "kind": "join", "link": "vip:abc", "account": null }));
     }
 
     #[test]

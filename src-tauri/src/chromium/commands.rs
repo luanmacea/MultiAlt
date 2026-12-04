@@ -32,6 +32,7 @@ pub(super) const ROBLOX_LOGIN_URL: &str = "https://www.roblox.com/login";
 const ROBLOX_HOME_URL: &str = "https://www.roblox.com/home";
 const ROBLOX_COMMUNITIES_URL: &str = "https://www.roblox.com/communities";
 const ROBLOX_NOT_APPROVED_URL: &str = "https://www.roblox.com/not-approved";
+const ROBLOX_APPEALS_URL: &str = "https://www.roblox.com/report-appeals";
 
 /// The "Join Community" button of a group page.
 const GROUP_JOIN_BUTTON_SELECTOR: &str = ".actions-btn-container .actions-btn";
@@ -48,6 +49,10 @@ const LOGIN_USER_READS: u32 = 8;
 const LOGIN_USER_READ_PAUSE: Duration = Duration::from_millis(250);
 /// Looks for the username field before filling the form.
 const LOGIN_FORM_LOOKS: u32 = 40;
+/// The sign-in ended because its window closed (by the person, or the Cancel of
+/// the queue). The screen reads this text (`reloginWindowClosed` in
+/// src/utils/actionReport.ts) to stop the queue.
+const LOGIN_WINDOW_CLOSED: &str = "Login window was closed before sign-in completed";
 /// Looks for the group join button (~20 s at 300 ms).
 const JOIN_BUTTON_LOOKS: u32 = 66;
 /// How long a window gets to close by itself before it is killed.
@@ -521,8 +526,9 @@ pub async fn open_account_browser(
     // Window 2: the one the person uses, without a debug port.
     let start_url = if restriction.unwrap_or(false) {
         ROBLOX_NOT_APPROVED_URL.to_string()
-    } else if appeals.unwrap_or(false) && appeals_allowed() {
-        appeals_url()
+    } else if appeals.unwrap_or(false) {
+        // "See violations" do relatório da conta (grátis desde 03/12/2026).
+        ROBLOX_APPEALS_URL.to_string()
     } else {
         account_browser_start_url(group_id)
     };
@@ -533,14 +539,6 @@ pub async fn open_account_browser(
         watch_private_window(app.clone(), user_id, pid, profile);
     }
     Ok(())
-}
-
-fn appeals_allowed() -> bool {
-    false
-}
-
-fn appeals_url() -> String {
-    ROBLOX_HOME_URL.to_string()
 }
 
 /// Wipes an anonymous profile once its window closes (checked every 2 s).
@@ -670,7 +668,8 @@ pub fn close_login_browser(
     settings: State<'_, SettingsStore>,
     chromium: State<'_, ChromiumManager>,
 ) -> Result<(), String> {
-    chromium.close_login_session();
+    // Counted as a cancel: a sign-in whose window is still opening stops too.
+    chromium.cancel_login();
     if !keeps_browser_data(&settings) {
         wipe_profile_dir(&ChromiumManager::login_profile(&app)?)?;
     }
@@ -694,7 +693,13 @@ async fn sign_in_in_browser(
     settings: &SettingsStore,
     credentials: Option<(&str, &str)>,
 ) -> Result<BrowserSignIn, String> {
+    // Before any wait: a Cancel from here on stops this sign-in, even while its
+    // window is still opening (auditoria N1, 03/12/2026).
+    let cancel_mark = manager.login_cancel_mark();
     let (binary, _) = resolve_browser_binary(app, Some(&manual_binary_path(settings))).await?;
+    if manager.login_cancelled_since(cancel_mark) {
+        return Err(LOGIN_WINDOW_CLOSED.to_string());
+    }
     manager.close_login_session();
     let persistent = keeps_browser_data(settings);
     let stealth = stealth_mode(settings);
@@ -711,6 +716,10 @@ async fn sign_in_in_browser(
 
     let (window, port) = spawn_chrome(&binary, &profile, login_start_url(persistent, stealth), true, stealth).await?;
     manager.track(LOGIN_KEY, window);
+    // Cancelled while the window was opening: nothing was there to close then.
+    if manager.login_cancelled_since(cancel_mark) {
+        return finish(Err(LOGIN_WINDOW_CLOSED.to_string()));
+    }
     let Some(port) = port else {
         return finish(Err(BROWSER_DID_NOT_OPEN.to_string()));
     };
@@ -732,8 +741,8 @@ async fn sign_in_in_browser(
     let mut typed_password: Option<String> = None;
     let mut outcome: Result<BrowserSignIn, String> = Err("Timed out waiting for sign-in".to_string());
     for _ in 0..LOGIN_POLL_TICKS {
-        if !manager.is_alive(LOGIN_KEY) {
-            outcome = Err("Login window was closed before sign-in completed".to_string());
+        if !manager.is_alive(LOGIN_KEY) || manager.login_cancelled_since(cancel_mark) {
+            outcome = Err(LOGIN_WINDOW_CLOSED.to_string());
             break;
         }
         if let Ok(Some(cookie)) = cdp.get_roblosecurity().await {
@@ -912,6 +921,28 @@ pub async fn relogin_account(
 #[cfg(test)]
 mod chromium_login_rules_tests {
     use super::*;
+
+    /// Auditoria N1 (03/12/2026): o Cancelar que chega com a janela ainda
+    /// abrindo para esse login também. A marca é tirada antes da primeira
+    /// espera, conferida logo depois do `track` e a cada volta da espera.
+    #[test]
+    fn a_cancel_while_the_window_opens_still_stops_the_sign_in() {
+        let src = include_str!("commands.rs");
+        let body = &src[src.find("async fn sign_in_in_browser(").unwrap()..];
+        let body = &body[..body.find("
+}
+").unwrap()];
+        let mark = body.find("let cancel_mark = manager.login_cancel_mark();").expect("mark");
+        assert!(mark < body.find(".await").unwrap(), "the mark comes before any wait");
+        let track = body.find("manager.track(LOGIN_KEY, window);").unwrap();
+        let check = body[track..].find("manager.login_cancelled_since(cancel_mark)").expect("checked after track");
+        assert!(check < body[track..].find("CdpClient::connect").unwrap());
+        assert!(body.contains("!manager.is_alive(LOGIN_KEY) || manager.login_cancelled_since(cancel_mark)"));
+        let close = &src[src.find("pub fn close_login_browser(").unwrap()..];
+        assert!(close[..close.find("
+}
+").unwrap()].contains("chromium.cancel_login();"));
+    }
 
     fn sleeper() -> std::process::Child {
         #[cfg(target_os = "windows")]

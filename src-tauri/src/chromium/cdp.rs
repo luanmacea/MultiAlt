@@ -316,29 +316,111 @@ fn focus_and_clear_script(selector: &str) -> String {
     )
 }
 
-/// Fills the Roblox login form and presses the button, in one evaluation.
-/// Values go through the native `value` setter plus an `input` event so React
-/// keeps them. Username and password enter only as JSON string literals.
-fn login_form_script(username: &str, password: &str) -> String {
+/// How many times `fill_login` looks at the form (300 ms apart, ~18 s).
+const LOGIN_FILL_LOOKS: u32 = 60;
+/// Looks in a row with both fields holding our values before pressing the
+/// button. The new Roblox login page (variant `refreshSso*`) re-renders the
+/// form after it appears and wiped values written too early (relato do dono,
+/// 03/12/2026: campos vazios no "Sign in again").
+const LOGIN_FILL_STABLE_LOOKS: u32 = 2;
+
+/// What one look found in a login field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LoginField {
+    /// Not on the page (yet).
+    Missing,
+    /// Was empty (or overwritable) and got our value now.
+    Filled,
+    /// Already holds our value.
+    Ours,
+    /// Holds something else after we filled it: the person is typing.
+    Other,
+}
+
+impl LoginField {
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "missing" => Some(Self::Missing),
+            "filled" => Some(Self::Filled),
+            "ours" => Some(Self::Ours),
+            "other" => Some(Self::Other),
+            _ => None,
+        }
+    }
+}
+
+/// What `fill_login` does after a look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LoginFillStep {
+    /// Look again, carrying this streak.
+    Wait(u32),
+    /// Both fields kept our values long enough: press the button.
+    Submit,
+    /// The person took over: never touch the form again.
+    Leave,
+}
+
+/// Decides the next step from one look and the streak of looks in a row where
+/// both fields already held our values.
+fn login_fill_step(user: LoginField, pass: LoginField, streak: u32) -> LoginFillStep {
+    if user == LoginField::Other || pass == LoginField::Other {
+        return LoginFillStep::Leave;
+    }
+    if user == LoginField::Ours && pass == LoginField::Ours {
+        let streak = streak + 1;
+        return if streak >= LOGIN_FILL_STABLE_LOOKS { LoginFillStep::Submit } else { LoginFillStep::Wait(streak) };
+    }
+    LoginFillStep::Wait(0)
+}
+
+/// One look at the login form: writes our value in each empty field and says,
+/// per field, `missing`, `filled`, `ours` or `other`. Before the first fill
+/// (`overwrite`) a field holding something else (the browser's autofill of
+/// another account) is overwritten, as before; after it, something else means
+/// the person typed, and it stays. Values go through the native `value` setter
+/// plus `input`/`change` events so React keeps them, and enter only as JSON
+/// string literals. Nothing read from the fields leaves the page.
+fn login_fill_look_script(username: &str, password: &str, overwrite: bool) -> String {
     format!(
         "(function () {{\
-           var write = function (selector, text) {{\
+           var look = function (selector, text) {{\
              var field = document.querySelector(selector);\
-             if (!field) {{ return false; }}\
+             if (!field) {{ return 'missing'; }}\
+             if (field.value === text) {{ return 'ours'; }}\
+             if (field.value !== '' && !{overwrite}) {{ return 'other'; }}\
              field.focus();\
              var described = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');\
              described.set.call(field, text);\
              field.dispatchEvent(new Event('input', {{ bubbles: true }}));\
-             return true;\
+             field.dispatchEvent(new Event('change', {{ bubbles: true }}));\
+             return 'filled';\
            }};\
-           var filled = write('#login-username', {user}) && write('#login-password', {pass});\
-           var button = document.querySelector('#login-button');\
-           if (button) {{ button.disabled = false; button.removeAttribute('disabled'); button.click(); }}\
-           return filled && !!button;\
+           return look('#login-username', {user}) + ',' + look('#login-password', {pass});\
          }})()",
         user = js_string(username),
-        pass = js_string(password)
+        pass = js_string(password),
+        overwrite = overwrite,
     )
+}
+
+/// Presses the login button: `#login-button` on the old page, the submit button
+/// of the password's form on the new one (it has no id and starts disabled).
+const LOGIN_SUBMIT_SCRIPT: &str = "(function () {\
+   var pass = document.querySelector('#login-password');\
+   var button = document.querySelector('#login-button')\
+     || (pass && pass.form && pass.form.querySelector('button[type=submit]'))\
+     || document.querySelector('form button[type=submit]');\
+   if (!button) { return false; }\
+   button.disabled = false;\
+   button.removeAttribute('disabled');\
+   button.click();\
+   return true;\
+ })()";
+
+/// Reads the per-field answer of `login_fill_look_script`.
+fn parse_login_look(value: &Value) -> Option<(LoginField, LoginField)> {
+    let (user, pass) = value.as_str()?.split_once(',')?;
+    Some((LoginField::parse(user)?, LoginField::parse(pass)?))
 }
 
 /// Errors that mean the browser went away, which is what closing wanted.
@@ -550,17 +632,99 @@ impl CdpClient {
             if attempt > 0 {
                 tokio::time::sleep(SELECTOR_POLL).await;
             }
-            if matches!(self.eval(&probe).await, Ok(Value::Bool(true))) {
-                return true;
+            match self.eval(&probe).await {
+                Ok(Value::Bool(true)) => return true,
+                // The browser is gone (window closed, Cancel): no point waiting.
+                Err(e) if means_disconnected(&e) => return false,
+                _ => {}
             }
         }
         false
     }
 
-    /// Fills and submits the Roblox login form.
-    pub async fn fill_login(&mut self, username: &str, password: &str) -> Result<(), String> {
-        self.eval(&login_form_script(username, password)).await?;
-        Ok(())
+    /// Fills the Roblox login form until the values stick, then presses the
+    /// button once. Says whether it pressed it. Stops without pressing when
+    /// the person types something else, or after ~18 s.
+    pub async fn fill_login(&mut self, username: &str, password: &str) -> Result<bool, String> {
+        let mut streak = 0;
+        let mut filled_once = false;
+        for attempt in 0..LOGIN_FILL_LOOKS {
+            if attempt > 0 {
+                tokio::time::sleep(SELECTOR_POLL).await;
+            }
+            // A look can fail while the page navigates: just look again. The
+            // browser gone (window closed, Cancel) ends the fill at once.
+            let answer = match self.eval(&login_fill_look_script(username, password, !filled_once)).await {
+                Ok(answer) => answer,
+                Err(e) if means_disconnected(&e) => return Err(e),
+                Err(_) => continue,
+            };
+            let Some((user, pass)) = parse_login_look(&answer) else {
+                continue;
+            };
+            let touched = |field: LoginField| matches!(field, LoginField::Filled | LoginField::Ours);
+            if touched(user) || touched(pass) {
+                filled_once = true;
+            }
+            match login_fill_step(user, pass, streak) {
+                LoginFillStep::Wait(next) => streak = next,
+                LoginFillStep::Leave => return Ok(false),
+                LoginFillStep::Submit => return Ok(self.eval(LOGIN_SUBMIT_SCRIPT).await? == Value::Bool(true)),
+            }
+        }
+        Ok(false)
+    }
+}
+
+#[cfg(test)]
+mod cdp_login_fill_tests {
+    use super::*;
+    use LoginField::*;
+
+    /// Relato do dono (03/12/2026): no login novo do Roblox o "Sign in again"
+    /// deixava os campos vazios. O formulário se redesenha depois de aparecer;
+    /// o app preenche de novo até os valores ficarem, e só então aperta.
+    #[test]
+    fn a_wiped_field_is_filled_again_and_the_button_waits_for_the_values_to_stick() {
+        assert_eq!(login_fill_step(Filled, Filled, 0), LoginFillStep::Wait(0));
+        assert_eq!(login_fill_step(Ours, Ours, 0), LoginFillStep::Wait(1));
+        // Wiped by the re-render: filled again, the streak starts over.
+        assert_eq!(login_fill_step(Filled, Filled, 1), LoginFillStep::Wait(0));
+        assert_eq!(login_fill_step(Ours, Filled, 1), LoginFillStep::Wait(0));
+        assert_eq!(login_fill_step(Ours, Ours, 1), LoginFillStep::Submit);
+        assert_eq!(login_fill_step(Missing, Missing, 0), LoginFillStep::Wait(0));
+    }
+
+    #[test]
+    fn what_the_person_types_is_never_overwritten_nor_submitted() {
+        assert_eq!(login_fill_step(Other, Ours, 1), LoginFillStep::Leave);
+        assert_eq!(login_fill_step(Ours, Other, 1), LoginFillStep::Leave);
+        assert!(login_fill_look_script("user", "pw", false).contains("&& !false"), "after the first fill a different value stays");
+        assert!(login_fill_look_script("user", "pw", true).contains("&& !true"));
+    }
+
+    #[test]
+    fn the_button_of_the_new_login_page_is_found_too() {
+        assert!(LOGIN_SUBMIT_SCRIPT.contains("#login-button"), "old page");
+        assert!(LOGIN_SUBMIT_SCRIPT.contains("button[type=submit]"), "new page: no id, starts disabled");
+        assert!(LOGIN_SUBMIT_SCRIPT.contains("removeAttribute('disabled')"));
+    }
+
+    #[test]
+    fn credentials_enter_the_page_only_as_string_literals() {
+        let (user, pass) = ("a'b\"c", "p'w\\d");
+        let script = login_fill_look_script(user, pass, true);
+        assert!(script.contains(&js_string(user)));
+        assert!(script.contains(&js_string(pass)));
+        assert!(!script.contains("console"), "nothing is logged from the page");
+    }
+
+    #[test]
+    fn the_look_answer_is_read_field_by_field() {
+        assert_eq!(parse_login_look(&json!("ours,filled")), Some((Ours, Filled)));
+        assert_eq!(parse_login_look(&json!("missing,other")), Some((Missing, Other)));
+        assert_eq!(parse_login_look(&json!("weird")), None);
+        assert_eq!(parse_login_look(&json!(true)), None);
     }
 }
 

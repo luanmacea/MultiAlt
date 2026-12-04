@@ -561,6 +561,10 @@ body {
 :root[data-theme-tone="light"] .text-emerald-400 {
   color: #047857;
 }
+/* Selo FULL (versão completa grátis, FullEditionBadge). */
+:root[data-theme-tone="light"] .text-sky-400 {
+  color: #0369a1;
+}
 
 .theme-label {
   color: var(--labels-fg);
@@ -7056,6 +7060,107 @@ button.sess-live:focus-visible {
   padding: 10px 0;
 }
 
+.ver-executor-note {
+  margin: 6px 0;
+  font-size: 12px;
+  color: var(--ink-control);
+}
+
+.ver-executor-change {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
+  font-size: 12px;
+}
+
+.ver-executor-change p {
+  margin: 0;
+  flex: 1 1 220px;
+}
+
+.nx-autoexec-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.nx-autoexec-list li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.nx-autoexec-list code {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.nx-diagnosis ul {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.nx-diagnosis li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.nx-diagnosis li strong {
+  min-width: 110px;
+}
+
+.nx-diagnosis li span {
+  flex: 1 1 240px;
+}
+
+.nx-diagnosis li[data-tone="ok"] span {
+  color: var(--status-ingame-ink);
+}
+
+.nx-diagnosis li[data-tone="bad"] span {
+  color: var(--status-invalid-ink);
+}
+
+.nx-autoexec-kept {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 8px 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.nx-autoexec-kept p {
+  margin: 0;
+}
+
+.nx-autoexec-kept[role="alert"] p {
+  color: var(--status-invalid-ink);
+}
+
+.nx-stale {
+  margin-top: 8px;
+}
+
 .nx-status {
   place-items: center;
   display: inline-flex;
@@ -7140,6 +7245,20 @@ button.sess-live:focus-visible {
   cursor: pointer;
 }
 
+/*
+ * Área de toque da caixinha da linha (Nexus › Control): a altura toda da linha, o recuo da esquerda e o vão até o
+ * ponto de status. Um clique que erra a caixinha por pouco não vira clique na linha, que deixaria só ela marcada.
+ */
+.nx-check-hit {
+  flex: none;
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  margin: 0 -10px 0 -8px;
+  padding: 0 10px 0 8px;
+  cursor: pointer;
+}
+
 .nx-list {
   flex: 1;
   min-height: 0;
@@ -7159,6 +7278,11 @@ button.sess-live:focus-visible {
   cursor: pointer;
   user-select: none;
   transition: background-color var(--motion-fast) ease;
+}
+
+/* A lista ganha o foco pelo clique (Ctrl+A marca todas); o anel fica para os controles de dentro. */
+.nx-list:focus {
+  outline: none;
 }
 
 .nx-row:hover {
@@ -7190,10 +7314,84 @@ button.sess-live:focus-visible {
 }
 
 .nx-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
   padding: 28px 12px;
   font-size: 12.5px;
   color: var(--ink-muted);
   text-align: center;
+}
+
+.nx-empty p {
+  margin: 0;
+}
+
+/* Adicionar todas / remover marcadas, no cabeçalho da lista. */
+.nx-accounts-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-inline-end: -6px;
+}
+
+/* Para quem vai o comando: as marcadas que estão online. */
+.nx-target {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--panel-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+textarea.nx-paste {
+  flex: 1;
+  min-width: 0;
+  height: auto;
+  min-height: 64px;
+  padding: 7px 10px;
+  line-height: 1.45;
+  resize: vertical;
+}
+
+.ui-setup-path:has(textarea) {
+  align-items: flex-start;
+}
+
+/* "Não conecta?": as causas comuns, fechadas até a pessoa pedir. */
+.nx-trouble {
+  max-width: 66ch;
+}
+
+.nx-trouble > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 4px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--accent-color);
+  cursor: pointer;
+  list-style: none;
+}
+
+.nx-trouble > summary::-webkit-details-marker {
+  display: none;
+}
+
+.nx-trouble > summary:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.nx-trouble > summary:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent-color) 85%, transparent);
+  outline-offset: 2px;
+}
+
+.nx-trouble[open] > summary {
+  margin-bottom: 6px;
 }
 
 .nx-add {
@@ -7405,13 +7603,6 @@ textarea.nx-script {
   padding: 4px 32px 40px;
 }
 
-.nx-help-title {
-  margin: 22px 0 8px;
-  font-size: 14px;
-  font-weight: 700;
-  color: var(--ink);
-}
-
 .nx-help-text {
   max-width: 72ch;
   font-size: 13px;
@@ -7421,38 +7612,6 @@ textarea.nx-script {
 
 .nx-help-text + .nx-help-text {
   margin-top: 6px;
-}
-
-.nx-steps {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  counter-reset: nx-step;
-}
-
-.nx-steps > li {
-  display: grid;
-  grid-template-columns: 22px minmax(0, 1fr);
-  gap: 10px;
-  max-width: calc(72ch + 32px);
-  font-size: 13px;
-  line-height: 1.55;
-  color: var(--ink-muted);
-  counter-increment: nx-step;
-}
-
-.nx-steps > li::before {
-  content: counter(nx-step);
-  display: grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--accent-color) 14%, transparent);
-  font-size: 11.5px;
-  font-weight: 700;
-  line-height: 1;
-  color: var(--accent-color);
 }
 
 .nx-commands {
@@ -7478,11 +7637,582 @@ textarea.nx-script {
   white-space: nowrap;
 }
 
-.nx-help-actions {
+/* ---- Setup em passos (SetupGuide: Nexus e Web server, 01/12/2026) ----
+   Os passos ficam no chão da página, sem caixa: uma régua de marcas à esquerda, ligadas por um fio, e o
+   conteúdo à direita. O da vez tem a marca no acento; os prontos, o visto verde. */
+
+.ui-setup {
+  max-width: 720px;
+  padding: 4px 0 24px;
+}
+
+.ui-setup-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.ui-setup-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  min-width: 0;
+}
+
+.ui-setup-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  color: var(--panel-fg);
+}
+
+.ui-setup-progress {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ui-setup-head-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+.ui-setup-intro {
+  max-width: 66ch;
+  margin: 6px 0 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--panel-muted);
+}
+
+.ui-setup-steps {
+  margin: 18px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ui-setup-step {
+  position: relative;
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  column-gap: 14px;
+  align-items: start;
+  padding: 0 0 22px;
+}
+
+/* O fio que liga uma marca à seguinte. */
+.ui-setup-step:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 13.5px;
+  top: 34px;
+  bottom: 6px;
+  width: 1px;
+  background: var(--hairline-strong);
+}
+
+.ui-setup-step[data-state="done"]:not(:last-child)::before {
+  background: color-mix(in srgb, var(--status-ingame) 38%, transparent);
+}
+
+.ui-setup-mark {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1.5px solid var(--hairline-strong);
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+  transition:
+    background-color var(--motion-fast) ease,
+    border-color var(--motion-fast) ease,
+    color var(--motion-fast) ease;
+}
+
+.ui-setup-step[data-current="true"] .ui-setup-mark {
+  border-color: color-mix(in srgb, var(--accent-color) 80%, transparent);
+  background: color-mix(in srgb, var(--accent-color) 14%, transparent);
+  color: var(--accent-color);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent-color) 10%, transparent);
+}
+
+.ui-setup-step[data-state="done"] .ui-setup-mark {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--status-ingame) 20%, transparent);
+  color: var(--status-ingame-ink);
+}
+
+.ui-setup-main {
+  min-width: 0;
+  padding-top: 4px;
+}
+
+.ui-setup-step-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.ui-setup-toggle {
+  display: inline-flex;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  font: inherit;
+  color: var(--panel-fg);
+  text-align: start;
+  cursor: pointer;
+}
+
+.ui-setup-toggle:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent-color) 85%, transparent);
+  outline-offset: 2px;
+}
+
+.ui-setup-step[data-state="done"]:not([data-open="true"]) .ui-setup-toggle {
+  color: var(--ink-muted);
+  font-weight: 600;
+}
+
+.ui-setup-desc,
+.ui-setup-summary {
+  max-width: 66ch;
+  margin: 3px 0 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--panel-muted);
+}
+
+.ui-setup-summary {
+  color: var(--status-ingame-ink);
+}
+
+.ui-setup-body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 12px;
+  animation: ui-setup-open 180ms var(--motion-ease) both;
+}
+
+@keyframes ui-setup-open {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-setup-body {
+    animation: none;
+  }
+}
+
+.ui-setup-change {
+  margin-top: 1px;
+}
+
+/* Peças de dentro de um passo. */
+/* O interruptor solto (Toggle fora de Settings) tem 8px de respiro: alinha com os botões do passo. */
+.ui-setup-body > [role="switch"] {
+  margin-inline-start: -8px;
+}
+
+.ui-setup-row {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
-  margin-top: 24px;
+}
+
+.ui-setup-note {
+  max-width: 66ch;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--panel-muted);
+}
+
+.ui-setup-note strong {
+  color: var(--panel-fg);
+  font-weight: 600;
+}
+
+.ui-setup-path {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  max-width: 600px;
+}
+
+.ui-setup-path code {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  overflow: hidden;
+  border: 1px solid var(--field-border, var(--hairline-strong));
+  border-radius: var(--round-control);
+  background: var(--surface-well);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 30px;
+  color: var(--ink-control);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-setup-wait {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--status-launching-ink);
+}
+
+.ui-setup-wait::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--status-launching);
+  animation: ui-setup-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes ui-setup-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-setup-wait::before {
+    animation: none;
+  }
+}
+
+.ui-setup-help {
+  max-width: 66ch;
+  margin: 0;
+  padding-inline-start: 18px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--panel-muted);
+}
+
+.ui-setup-ready {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-inline-start: 42px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--status-ingame) 28%, transparent);
+  border-radius: var(--round-card);
+  background: color-mix(in srgb, var(--status-ingame) 7%, transparent);
+  animation: ui-setup-open 220ms var(--motion-ease) both;
+}
+
+.ui-setup-ready p {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--status-ingame-ink);
+}
+
+
+/* ---- Página Web Server (01/12/2026): o setup usa o SetupGuide; estas são as peças próprias dela. ---- */
+
+.ws-error {
+  max-width: 66ch;
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--status-invalid-ink);
+}
+
+.ws-warn {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--status-launching-ink);
+}
+
+.ws-password {
+  font-family: var(--font-mono);
+  letter-spacing: 0.02em;
+}
+
+/* As permissões são linhas de settings dentro do passo: ocupam a largura toda. */
+.ws-permissions {
+  width: 100%;
+  max-width: 600px;
+}
+
+.ws-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 760px;
+}
+
+.ws-example {
+  width: 100%;
+  max-width: 600px;
+}
+
+.ws-example-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.ws-example-seg {
+  height: 30px;
+}
+
+.ws-example-seg .ui-seg-item {
+  font-size: 12px;
+}
+
+.ws-routes {
+  width: 100%;
+  max-width: 600px;
+}
+
+.ws-routes-list {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 8px 16px;
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.ws-routes-list dt {
+  color: var(--panel-muted);
+}
+
+.ws-routes-list dd {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  min-width: 0;
+}
+
+.ws-routes-list code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink-control);
+  overflow-wrap: anywhere;
+}
+
+.ws-code {
+  margin: 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  border: 1px solid var(--field-border, var(--hairline-strong));
+  border-radius: var(--round-control);
+  background: var(--surface-well);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ink-control);
+  white-space: pre;
+  tab-size: 2;
+}
+
+/* ---- Settings › Versions: versão mantida e o atalho do executor (01/12/2026) ---- */
+
+.ver-folder {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 600px;
+}
+
+.ver-folder code {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink-control);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ver-executor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-width: 600px;
+}
+
+.ver-executor-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ver-mono {
+  font-family: var(--font-mono);
+}
+
+.ver-problem {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--status-invalid-ink);
+}
+
+.ver-done p {
+  margin: 0 0 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--status-ingame-ink);
+}
+
+/* ---- Nexus › Control › Scripts: editor em abas (01/12/2026) ---- */
+
+.nx-scripts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nx-script-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--hairline);
+  scrollbar-width: thin;
+}
+
+.nx-script-tab {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  max-width: 180px;
+  height: 30px;
+  margin-bottom: -1px;
+  padding: 0 10px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: var(--round-chip) var(--round-chip) 0 0;
+  background: none;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  cursor: pointer;
+  transition: color var(--motion-fast) ease, background-color var(--motion-fast) ease;
+}
+
+.nx-script-tab:hover {
+  background: color-mix(in srgb, var(--panel-fg) 5%, transparent);
+  color: var(--panel-fg);
+}
+
+.nx-script-tab[aria-selected="true"] {
+  border-bottom-color: var(--accent-color);
+  color: var(--panel-fg);
+}
+
+.nx-script-tab:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent-color) 85%, transparent);
+  outline-offset: -2px;
+}
+
+.nx-script-tab-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nx-script-dirty {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--status-launching);
+}
+
+.nx-script-editor {
+  height: 220px;
+  overflow: hidden;
+  border: 1px solid var(--field-border, var(--hairline-strong));
+  border-radius: var(--round-control);
+  background: var(--surface-well);
+}
+
+.nx-script-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.nx-script-bar-spacer {
+  flex: 1;
+}
+
+.nx-script-accounts,
+.nx-auto-scripts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  padding: 8px 10px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--round-control);
+}
+
+.nx-script-account {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--panel-fg);
+  cursor: pointer;
+}
+
+.nx-scripts-empty {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+  color: var(--panel-muted);
+}
+
+.nx-scripts-empty p {
+  max-width: 60ch;
+  margin: 0;
 }
 
 } /* fim do @layer components das páginas Scripts e Nexus */

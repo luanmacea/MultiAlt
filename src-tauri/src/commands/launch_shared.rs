@@ -421,22 +421,17 @@ pub(crate) fn grid_layout_settings(settings: &SettingsStore) -> (Vec<usize>, i32
 /// janelas sem moldura (`General.GridBorderless`) — as duas desligadas por
 /// padrão, só para clientes que o app abriu. Ver docs/features/performance.md.
 ///
-/// "Best size for each monitor" (`General.GridAutoFit`) é **PRO**
-/// (`ProFeature::BestWindowSize`, decisão do dono de 13/11/2026): sem a
-/// licença valendo — build grátis ou vencida — a grade usa o tamanho
-/// configurado, na automática do launch e no botão Arrange in grid (os dois
-/// passam por aqui). A escolha gravada fica para quando a licença voltar.
-///
-/// Na build grátis o `GridAutoFit` nem é lido aqui, e os ramos da grade que
-/// aplicam o melhor tamanho não são compilados (platform/windows/windowing.rs;
-/// auditoria de 19/11/2026, A-06). O checkup das janelas continua lendo a
-/// chave só para avisar que ela está gravada sem o PRO (`best_size_needs_pro`).
+/// "Best size for each monitor" (`General.GridAutoFit`) é **grátis** nas duas
+/// edições (decisão do dono, 03/12/2026; até aí era PRO,
+/// `best_window_size`): a grade lê a chave sem perguntar pela
+/// licença, na automática do launch e no botão Arrange in grid (os dois
+/// passam por aqui).
 #[cfg(target_os = "windows")]
 pub(crate) fn grid_window_style(settings: &SettingsStore) -> platform::windows::GridWindowStyle {
     platform::windows::GridWindowStyle {
         allow_small: settings.get_bool("General", "GridAllowSmallWindows"),
         borderless: settings.get_bool("General", "GridBorderless"),
-        auto_fit: false,
+        auto_fit: settings.get_bool("General", "GridAutoFit"),
         // `General.GridAlign`: `start` (padrão, canto de cima à esquerda) ou
         // `center`. Vale no launch, no botão, na prévia e no checkup.
         align: platform::windows::GridAlign::from_setting(&settings.get_string("General", "GridAlign")),
@@ -1380,6 +1375,8 @@ enum OutdatedVersionChoice {
     UseCurrent,
     /// Abrir a atual e deixar de usar a velha (padrão e contas).
     SwitchToCurrent,
+    /// Abrir a velha e mantê-la: o executor da pessoa precisa dela; não pergunta mais (01/12/2026).
+    Keep,
 }
 
 impl OutdatedVersionChoice {
@@ -1388,37 +1385,197 @@ impl OutdatedVersionChoice {
         match choice {
             "open-old" => Self::OpenOld,
             "switch" => Self::SwitchToCurrent,
+            "keep" => Self::Keep,
             _ => Self::UseCurrent,
         }
     }
 }
 
-/// Resposta pendente do "abrir versão antiga?" (`outdated-version-confirm`).
-/// Uma por vez: uma pergunta nova responde "atual" à anterior.
+/// A pergunta "abrir versão antiga?" (`outdated-version-confirm`) na tela: de qual versão é e quem espera a resposta.
 #[cfg(target_os = "windows")]
-static OUTDATED_VERSION_ANSWER: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<OutdatedVersionChoice>>> =
-    std::sync::Mutex::new(None);
+struct PendingOutdatedQuestion {
+    version_id: String,
+    waiters: Vec<tokio::sync::oneshot::Sender<OutdatedVersionChoice>>,
+}
 
-/// Versões que a pessoa mandou abrir mesmo velhas, com a hora: numa fila de
-/// várias contas na mesma versão, a pergunta aparece uma vez só.
+/// A pergunta pendente. Uma na tela por vez.
 #[cfg(target_os = "windows")]
-static OUTDATED_VERSION_ALLOWED: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
+static OUTDATED_VERSION_ANSWER: std::sync::Mutex<Option<PendingOutdatedQuestion>> = std::sync::Mutex::new(None);
+
+/// Entra na pergunta desta versão. Devolve por onde a resposta chega e se a pergunta tem de ir para a tela agora.
+/// A mesma versão já perguntada, com alguém ainda esperando: entra na fila dela e espera a mesma resposta (dono,
+/// 02/12/2026 — antes a segunda abertura respondia "atual" à primeira, que abria a build nova). Versão diferente: a
+/// pergunta nova toma a tela e quem esperava a anterior fica sem resposta (abre a atual, sem lembrar nada).
+#[cfg(target_os = "windows")]
+fn join_outdated_question(version_id: &str) -> (tokio::sync::oneshot::Receiver<OutdatedVersionChoice>, bool) {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut pending = OUTDATED_VERSION_ANSWER.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(question) = pending.as_mut() {
+        question.waiters.retain(|waiter| !waiter.is_closed());
+        if question.version_id == version_id && !question.waiters.is_empty() {
+            question.waiters.push(tx);
+            return (rx, false);
+        }
+    }
+    // A pergunta anterior sai da tela sem resposta: os que esperavam são largados (o canal fecha na hora, então
+    // ninguém fica esperando o teto), e `ask_outdated_version` devolve `None` — abre a atual e nada é lembrado.
+    // Mandar `UseCurrent` aqui virava "a pessoa escolheu a atual" e ficava lembrado (auditoria B1, 02/12/2026).
+    let previous = pending.replace(PendingOutdatedQuestion { version_id: version_id.to_owned(), waiters: vec![tx] });
+    drop(pending);
+    drop(previous);
+    (rx, true)
+}
+
+/// A resposta da pessoa vai para todos que esperam a pergunta da tela. `false`: ninguém mais esperava.
+#[cfg(target_os = "windows")]
+fn answer_outdated_question(choice: OutdatedVersionChoice) -> bool {
+    let pending = OUTDATED_VERSION_ANSWER.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let mut delivered = false;
+    for waiter in pending.map(|p| p.waiters).unwrap_or_default() {
+        delivered |= waiter.send(choice).is_ok();
+    }
+    delivered
+}
+
+/// Quem está abrindo, para a pergunta da versão velha (dono, 02/12/2026).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OutdatedPrompt {
+    /// A pessoa clicou (launch avulso, lote da tela, preset pelo botão): o aviso aparece de novo toda vez, salvo
+    /// "Keep". `batch`: o clique — várias contas do mesmo clique recebem uma pergunta por versão.
+    Manual { batch: u64 },
+    /// Sem a pessoa (reconexão, preset agendado, Auto Rejoin): vale a última resposta dela para a conta e a versão.
+    /// Sem resposta ainda, `can_ask` pergunta (reconexão, preset agendado) ou abre a atual (Auto Rejoin). `attempt`:
+    /// a tentativa da reconexão nesta queda (1 nos outros caminhos).
+    Unattended { can_ask: bool, attempt: u32 },
+}
+
+/// A resposta da pessoa, do jeito que fica lembrada: a versão antiga ou a atual.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RememberedAnswer {
+    Old,
+    Current,
+}
+
+impl RememberedAnswer {
+    fn from_choice(choice: OutdatedVersionChoice) -> Self {
+        match choice {
+            OutdatedVersionChoice::OpenOld | OutdatedVersionChoice::Keep => RememberedAnswer::Old,
+            OutdatedVersionChoice::UseCurrent | OutdatedVersionChoice::SwitchToCurrent => RememberedAnswer::Current,
+        }
+    }
+}
+
+/// Tentativas da reconexão, numa mesma queda, com a build velha lembrada; depois delas a próxima abre a atual. Uma
+/// build que o Roblox passa a recusar não fica sendo reaberta para sempre (a reconexão não tem teto de tentativas).
+const OLD_BUILD_RECONNECT_TRIES: u32 = 3;
+
+/// A última resposta de cada conta para cada versão velha, desde que o app abriu. Só na memória: com o app reaberto,
+/// os caminhos automáticos voltam ao de antes (perguntar, ou a atual no Auto Rejoin).
+#[cfg(target_os = "windows")]
+static LAST_OUTDATED_ANSWER: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<(i64, String), RememberedAnswer>>,
 > = std::sync::LazyLock::new(Default::default);
 
-/// Quanto vale um "sim" para a mesma versão.
+/// A resposta do clique mais recente em cada versão (`OutdatedPrompt::Manual`): as outras contas do mesmo clique.
 #[cfg(target_os = "windows")]
-const OUTDATED_VERSION_ALLOW_TTL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+static BATCH_OUTDATED_ANSWER: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, (u64, RememberedAnswer)>>,
+> = std::sync::LazyLock::new(Default::default);
 
-/// `choice`: "open-old", "current" ou "switch".
+static NEXT_LAUNCH_BATCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Um clique novo de abrir (uma conta ou várias).
+pub(crate) fn next_launch_batch() -> u64 {
+    NEXT_LAUNCH_BATCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Guarda a resposta da pessoa para esta conta e versão; uma resposta nova substitui a anterior.
+#[cfg(target_os = "windows")]
+fn remember_answer(user_id: i64, version_id: &str, answer: RememberedAnswer) {
+    LAST_OUTDATED_ANSWER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert((user_id, version_id.to_owned()), answer);
+}
+
+#[cfg(target_os = "windows")]
+fn last_answer(user_id: i64, version_id: &str) -> Option<RememberedAnswer> {
+    LAST_OUTDATED_ANSWER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&(user_id, version_id.to_owned()))
+        .copied()
+}
+
+#[cfg(target_os = "windows")]
+fn remember_batch_answer(batch: u64, version_id: &str, answer: RememberedAnswer) {
+    BATCH_OUTDATED_ANSWER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(version_id.to_owned(), (batch, answer));
+}
+
+#[cfg(target_os = "windows")]
+fn batch_answer(batch: u64, version_id: &str) -> Option<RememberedAnswer> {
+    BATCH_OUTDATED_ANSWER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(version_id)
+        .filter(|(stored, _)| *stored == batch)
+        .map(|(_, answer)| *answer)
+}
+
+/// O que fazer com uma versão do catálogo que ficou velha, antes de perguntar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OutdatedDecision {
+    /// Mantida de propósito (`keep_outdated`): abre sem perguntar, em todo caminho.
+    OpenKept,
+    /// A pessoa mandou abrir a velha (neste clique, ou como última resposta num caminho automático).
+    OpenConfirmed,
+    /// A pessoa escolheu a atual (neste clique, ou como última resposta num caminho automático).
+    CurrentAnswered,
+    /// A reconexão já tentou `OLD_BUILD_RECONNECT_TRIES` vezes com a velha nesta queda: abre a atual, com aviso.
+    OldKeepsFailing,
+    Ask,
+    /// Ninguém respondeu e o caminho não pode perguntar (Auto Rejoin): a atual.
+    UseCurrent,
+}
+
+/// `kept`: marcada para manter. `last`: a última resposta da pessoa para esta conta e versão. `batch`: a resposta
+/// dada neste mesmo clique (outra conta do lote). Regras do dono (02/12/2026): o manual pergunta sempre (salvo
+/// "Keep"); o automático usa a última resposta, a velha ou a atual, até a próxima abertura manual; sem resposta,
+/// como antes.
+fn decide_outdated(
+    kept: bool,
+    prompt: OutdatedPrompt,
+    last: Option<RememberedAnswer>,
+    batch: Option<RememberedAnswer>,
+) -> OutdatedDecision {
+    if kept {
+        return OutdatedDecision::OpenKept;
+    }
+    match prompt {
+        OutdatedPrompt::Manual { .. } => match batch {
+            Some(RememberedAnswer::Old) => OutdatedDecision::OpenConfirmed,
+            Some(RememberedAnswer::Current) => OutdatedDecision::CurrentAnswered,
+            None => OutdatedDecision::Ask,
+        },
+        OutdatedPrompt::Unattended { can_ask, attempt } => match last {
+            Some(RememberedAnswer::Old) if attempt > OLD_BUILD_RECONNECT_TRIES => OutdatedDecision::OldKeepsFailing,
+            Some(RememberedAnswer::Old) => OutdatedDecision::OpenConfirmed,
+            Some(RememberedAnswer::Current) => OutdatedDecision::CurrentAnswered,
+            None if can_ask => OutdatedDecision::Ask,
+            None => OutdatedDecision::UseCurrent,
+        },
+    }
+}
+
+/// `choice`: "open-old", "current", "switch" ou "keep".
 #[tauri::command]
 fn answer_outdated_version_confirm(choice: String) -> bool {
     #[cfg(target_os = "windows")]
     {
-        let pending = OUTDATED_VERSION_ANSWER.lock().unwrap_or_else(|e| e.into_inner()).take();
-        pending
-            .map(|tx| tx.send(OutdatedVersionChoice::parse(&choice)).is_ok())
-            .unwrap_or(false)
+        answer_outdated_question(OutdatedVersionChoice::parse(&choice))
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -1427,42 +1584,19 @@ fn answer_outdated_version_confirm(choice: String) -> bool {
     }
 }
 
-/// Pergunta na tela o que fazer com a versão velha. Sem resposta em 2 min,
-/// vale "atual": o launch nunca trava por isso (regra nº 1).
+/// Pergunta na tela o que fazer com a versão velha. `None`: ninguém respondeu em 2 min (ou não deu para mostrar) —
+/// quem chama abre a atual, e o launch nunca trava por isso (regra nº 1). Outra abertura da mesma versão enquanto a
+/// pergunta está na tela espera a mesma resposta.
 #[cfg(target_os = "windows")]
 async fn ask_outdated_version(
     app: &tauri::AppHandle,
     outdated: &platform::windows::OutdatedVersion,
-) -> OutdatedVersionChoice {
-    let now = std::time::Instant::now();
-    if let Ok(mut allowed) = OUTDATED_VERSION_ALLOWED.lock() {
-        allowed.retain(|_, at| now.duration_since(*at) < OUTDATED_VERSION_ALLOW_TTL);
-        if allowed.contains_key(&outdated.version_id) {
-            return OutdatedVersionChoice::OpenOld;
-        }
+) -> Option<OutdatedVersionChoice> {
+    let (rx, show) = join_outdated_question(&outdated.version_id);
+    if show && app.emit("outdated-version-confirm", outdated).is_err() {
+        return None;
     }
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    let previous = OUTDATED_VERSION_ANSWER
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .replace(tx);
-    if let Some(previous) = previous {
-        let _ = previous.send(OutdatedVersionChoice::UseCurrent);
-    }
-    let choice = if app.emit("outdated-version-confirm", outdated).is_ok() {
-        match tokio::time::timeout(LAUNCH_ANYWAY_WAIT, rx).await {
-            Ok(Ok(choice)) => choice,
-            _ => OutdatedVersionChoice::UseCurrent,
-        }
-    } else {
-        OutdatedVersionChoice::UseCurrent
-    };
-    if choice == OutdatedVersionChoice::OpenOld {
-        if let Ok(mut allowed) = OUTDATED_VERSION_ALLOWED.lock() {
-            allowed.insert(outdated.version_id.clone(), std::time::Instant::now());
-        }
-    }
-    choice
+    tokio::time::timeout(LAUNCH_ANYWAY_WAIT, rx).await.ok().and_then(Result::ok)
 }
 
 /// Pasta de onde o cliente abre (`windows::client_dir`) e se o launch vai
@@ -1485,9 +1619,12 @@ pub(crate) async fn resolve_client_dir(
     if source != platform::windows::ClientSource::RegistryChannel
         || platform::windows::old_join_folder_is_current(&dir).await
     {
-        if source == platform::windows::ClientSource::Production {
-            log_bootstrapper_use(app, user_id, &dir);
-        }
+        let bootstrapper = if source == platform::windows::ClientSource::Production {
+            log_bootstrapper_use(app, user_id, &dir)
+        } else {
+            None
+        };
+        emit_launch_log(app, user_id, "info", "version", client_folder_line(version_id, &dir, bootstrapper.as_deref()));
         return (use_old_join, dir);
     }
     emit_launch_log(
@@ -1501,8 +1638,38 @@ pub(crate) async fn resolve_client_dir(
         ),
     );
     let dir = platform::windows::client_dir(platform::windows::ClientSource::Production, base_path).await;
-    log_bootstrapper_use(app, user_id, &dir);
+    let bootstrapper = log_bootstrapper_use(app, user_id, &dir);
+    emit_launch_log(app, user_id, "info", "version", client_folder_line(None, &dir, bootstrapper.as_deref()));
     (false, dir)
+}
+
+/// A linha que todo launch escreve no Console: a versão e a pasta de onde o cliente abriu (catálogo, Roblox ou
+/// bootstrapper). Pedido do suporte (01/12/2026): o launch normal não dizia nada sobre versão, e era isso que um
+/// cliente com executor precisava mostrar. `version_id`: a versão do catálogo; sem ela, o nome da pasta
+/// (`version-…`) diz a build.
+fn client_folder_line(version_id: Option<&str>, dir: &str, bootstrapper: Option<&str>) -> LogMsg {
+    let folder_name = std::path::Path::new(dir.trim_end_matches(['\\', '/']))
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    match (version_id, bootstrapper) {
+        (Some(version), _) => log_msg!(
+            "Opening Roblox {{version}} from the Versions list: {{folder}}",
+            version = version,
+            folder = dir
+        ),
+        (None, Some(name)) => log_msg!(
+            "Opening Roblox {{version}} from {{name}}: {{folder}}",
+            version = folder_name,
+            name = name,
+            folder = dir
+        ),
+        (None, None) => log_msg!(
+            "Opening Roblox {{version}} from the Roblox install: {{folder}}",
+            version = folder_name,
+            folder = dir
+        ),
+    }
 }
 
 /// Lê `General.RobloxBuildSource`/`RobloxBuildSourcePath` e diz ao launch de
@@ -1516,43 +1683,43 @@ pub(crate) fn apply_roblox_build_source(settings: &SettingsStore) {
     // (`resolve_client_dir`; regra nº 1: nunca recusa).
     let read = |key: &str| settings.get("General", key).ok().flatten().unwrap_or_default();
     let local = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);
+    let roaming = std::env::var_os("APPDATA").map(std::path::PathBuf::from);
     platform::windows::set_bootstrapper_source(platform::windows::bootstrapper_versions_dir(
         &read("RobloxBuildSource"),
         &read("RobloxBuildSourcePath"),
         local.as_deref(),
+        roaming.as_deref(),
     ));
 }
 
-/// Console da conta: abriu pela pasta do bootstrapper escolhido, ou ela não tem
-/// a build atual e abriu a normal (nunca recusa — regra nº 1).
+/// Console da conta: a pasta do bootstrapper escolhido não tem a build atual e abriu a normal (nunca recusa — regra
+/// nº 1). Devolve o nome do bootstrapper quando o cliente abre da pasta dele, para a linha da versão
+/// (`client_folder_line`).
 #[cfg(target_os = "windows")]
-fn log_bootstrapper_use(app: &tauri::AppHandle, user_id: i64, client_dir: &str) {
+fn log_bootstrapper_use(app: &tauri::AppHandle, user_id: i64, client_dir: &str) -> Option<String> {
     match platform::windows::bootstrapper_use(client_dir) {
-        platform::windows::BootstrapperUse::NotChosen => {}
-        platform::windows::BootstrapperUse::InUse(name) => emit_launch_log(
-            app,
-            user_id,
-            "info",
-            "version",
-            log_msg!("Opening Roblox from {{name}}", name = name.as_str()),
-        ),
-        platform::windows::BootstrapperUse::Missing(name) => emit_launch_log(
-            app,
-            user_id,
-            "warn",
-            "version",
-            log_msg!(
-                "{{name}} has no build of the current Roblox version, so this account opens with the regular Roblox build. Open {{name}} once to update it.",
-                name = name.as_str()
-            ),
-        ),
+        platform::windows::BootstrapperUse::NotChosen => None,
+        platform::windows::BootstrapperUse::InUse(name) => Some(name),
+        platform::windows::BootstrapperUse::Missing(name) => {
+            emit_launch_log(
+                app,
+                user_id,
+                "warn",
+                "version",
+                log_msg!(
+                    "{{name}} has no build of the current Roblox version, so this account opens with the regular Roblox build. Open {{name}} once to update it.",
+                    name = name.as_str()
+                ),
+            );
+            None
+        }
     }
 }
 
 /// A pasta do Roblox para o launch (`resolve_roblox_install_path_with_notice`),
-/// conferindo antes se a versão do catálogo escolhida ficou velha. Velha: com
-/// `ask`, pergunta na tela; sem `ask` (Auto Rejoin), ou com "atual", abre a
-/// build atual. O motivo vai para o Console desta conta.
+/// conferindo antes se a versão do catálogo escolhida ficou velha (`decide_outdated`): "Keep" abre sem perguntar;
+/// o clique pergunta; os caminhos automáticos usam a última resposta da pessoa para a conta e a versão. O motivo vai
+/// para o Console desta conta.
 #[cfg(target_os = "windows")]
 pub(crate) async fn resolve_launch_install(
     app: &tauri::AppHandle,
@@ -1560,7 +1727,7 @@ pub(crate) async fn resolve_launch_install(
     account_version: Option<&str>,
     settings: &SettingsStore,
     catalog: &data::versions::VersionsCatalogStore,
-    ask: bool,
+    prompt: OutdatedPrompt,
 ) -> (String, Option<String>) {
     let (path, id, notices) = platform::windows::resolve_roblox_install_path_with_notice(account_version, settings, catalog);
     for notice in notices {
@@ -1569,12 +1736,84 @@ pub(crate) async fn resolve_launch_install(
     let Some(outdated) = platform::windows::outdated_catalog_version(id.as_deref(), settings, catalog).await else {
         return (path, id);
     };
-    let choice = if ask {
-        ask_outdated_version(app, &outdated).await
-    } else {
-        OutdatedVersionChoice::UseCurrent
+    let kept = catalog.find(&outdated.version_id).is_some_and(|entry| entry.keep_outdated);
+    let version = outdated.version_id.as_str();
+    let batch = match prompt {
+        OutdatedPrompt::Manual { batch } => batch_answer(batch, version),
+        OutdatedPrompt::Unattended { .. } => None,
     };
+    // A resposta da pessoa que esta abertura usa (dada agora, ou neste mesmo clique): vira a última desta conta.
+    let mut answered: Option<RememberedAnswer> = batch;
+    let choice = match decide_outdated(kept, prompt, last_answer(user_id, version), batch) {
+        OutdatedDecision::OpenKept => {
+            emit_launch_log(
+                app,
+                user_id,
+                "info",
+                "version",
+                log_msg!(
+                    "Opening Roblox {{version}}, which you keep on purpose (the current one is {{current}}).",
+                    version = outdated.version_id.as_str(),
+                    current = outdated.current.as_str()
+                ),
+            );
+            return (path, id);
+        }
+        OutdatedDecision::OpenConfirmed => OutdatedVersionChoice::OpenOld,
+        OutdatedDecision::CurrentAnswered | OutdatedDecision::UseCurrent => OutdatedVersionChoice::UseCurrent,
+        OutdatedDecision::OldKeepsFailing => {
+            emit_launch_log(
+                app,
+                user_id,
+                "warn",
+                "version",
+                log_msg!(
+                    "Roblox {{version}} did not get this account back into the game after {{tries}} tries, so this reconnection opens the current Roblox ({{current}}). The next time you open the account yourself, MultiAlt asks again.",
+                    version = version,
+                    tries = OLD_BUILD_RECONNECT_TRIES,
+                    current = outdated.current.as_str()
+                ),
+            );
+            return (platform::windows::get_roblox_path().unwrap_or_default(), None);
+        }
+        OutdatedDecision::Ask => match ask_outdated_version(app, &outdated).await {
+            Some(choice) => {
+                let answer = RememberedAnswer::from_choice(choice);
+                if let OutdatedPrompt::Manual { batch } = prompt {
+                    remember_batch_answer(batch, version, answer);
+                }
+                answered = Some(answer);
+                choice
+            }
+            None => OutdatedVersionChoice::UseCurrent,
+        },
+    };
+    if let Some(answer) = answered {
+        remember_answer(user_id, version, answer);
+    }
     let line = match choice {
+        OutdatedVersionChoice::Keep => {
+            let kept = catalog.set_keep_outdated(&outdated.version_id, true);
+            announce_versions_changed(app);
+            emit_launch_log(
+                app,
+                user_id,
+                "info",
+                "version",
+                match kept {
+                    Ok(()) => log_msg!(
+                        "Keeping Roblox {{version}} on purpose: it opens without asking from now on. Undo it in Settings > Versions.",
+                        version = outdated.version_id.as_str()
+                    ),
+                    Err(e) => log_msg!(
+                        "Opening Roblox {{version}}, but it could not be saved as kept: {{error}}",
+                        version = outdated.version_id.as_str(),
+                        error = e
+                    ),
+                },
+            );
+            return (path, id);
+        }
         OutdatedVersionChoice::OpenOld => {
             emit_launch_log(
                 app,
@@ -3846,23 +4085,38 @@ mod client_window_plan_tests {
         assert_eq!(grid_window_style(&settings).align, GridAlign::Start);
     }
 
-    /// Build grátis: o `GridAutoFit` gravado nunca liga a célula automática,
-    /// nem no launch nem no botão Arrange in grid; o resto da grade continua.
+    /// "Best size for each monitor" é grátis nas duas edições (03/12/2026): a
+    /// grade lê o `GridAutoFit` gravado e nunca pergunta pela licença, valendo
+    /// ou não, e o resto da grade continua.
     #[cfg(target_os = "windows")]
     #[test]
-    fn the_free_build_ignores_a_saved_best_size_for_each_monitor() {
+    fn the_best_size_for_each_monitor_is_free_and_ignores_the_license() {
         let settings = temp_settings("grid-auto-fit-free");
         settings.set("General", "GridAutoFit", "true").unwrap();
         settings.set("General", "GridBorderless", "true").unwrap();
         for forced in [Some(true), Some(false), None] {
             crate::license::set_test_pro(forced);
             let style = grid_window_style(&settings);
-            assert!(!style.auto_fit);
-            assert!(!style.small_cells(), "sem o automático, a célula respeita o mínimo");
+            assert!(style.auto_fit, "licence state {forced:?}");
+            assert!(style.small_cells());
             assert!(style.borderless);
         }
+        settings.set("General", "GridAutoFit", "false").unwrap();
+        crate::license::set_test_pro(Some(true));
+        assert!(!grid_window_style(&settings).auto_fit);
         crate::license::set_test_pro(None);
-        assert!(settings.get_bool("General", "GridAutoFit"));
+    }
+
+    /// Pelo fonte: a leitura do `GridAutoFit` não tem `cfg` de edição nem
+    /// chamada à licença.
+    #[test]
+    fn the_grid_reads_the_best_size_option_without_asking_the_license() {
+        let source = include_str!("launch_shared.rs").replace("\r\n", "\n");
+        let body = &source[source.find("pub(crate) fn grid_window_style(").unwrap()..];
+        let body = &body[..body.find("\n}\n").unwrap()];
+        assert!(body.contains("auto_fit: settings.get_bool(\"General\", \"GridAutoFit\"),"));
+        assert!(!body.contains("cfg(feature"));
+        assert!(!body.contains("license"));
     }
 
     #[test]
@@ -3992,6 +4246,10 @@ mod launch_anyway_tests {
 mod outdated_version_choice_tests {
     use super::*;
 
+    /// A pergunta pendente é uma só no processo: os testes que mexem nela não rodam juntos.
+    #[cfg(target_os = "windows")]
+    static OUTDATED_QUESTION_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn an_unknown_answer_opens_the_current_roblox() {
         assert_eq!(OutdatedVersionChoice::parse("open-old"), OutdatedVersionChoice::OpenOld);
@@ -3999,6 +4257,232 @@ mod outdated_version_choice_tests {
         assert_eq!(OutdatedVersionChoice::parse("current"), OutdatedVersionChoice::UseCurrent);
         assert_eq!(OutdatedVersionChoice::parse(""), OutdatedVersionChoice::UseCurrent);
         assert_eq!(OutdatedVersionChoice::parse("yes"), OutdatedVersionChoice::UseCurrent);
+        assert_eq!(OutdatedVersionChoice::parse("keep"), OutdatedVersionChoice::Keep);
+    }
+
+    const MANUAL: OutdatedPrompt = OutdatedPrompt::Manual { batch: 7 };
+    const AUTO_REJOIN: OutdatedPrompt = OutdatedPrompt::Unattended { can_ask: false, attempt: 1 };
+    const RECONNECT: OutdatedPrompt = OutdatedPrompt::Unattended { can_ask: true, attempt: 1 };
+    const OLD: Option<RememberedAnswer> = Some(RememberedAnswer::Old);
+    const CURRENT: Option<RememberedAnswer> = Some(RememberedAnswer::Current);
+
+    /// Cliente PRO com o Volt (01/12/2026): o executor só roda numa versão velha. "Keep" abre sem perguntar em todo
+    /// caminho, inclusive no manual.
+    #[test]
+    fn a_kept_version_opens_everywhere_without_asking() {
+        for prompt in [MANUAL, AUTO_REJOIN, RECONNECT, OutdatedPrompt::Unattended { can_ask: true, attempt: 9 }] {
+            for last in [None, OLD, CURRENT] {
+                assert_eq!(decide_outdated(true, prompt, last, None), OutdatedDecision::OpenKept);
+            }
+        }
+    }
+
+    /// Dono, 02/12/2026: a abertura manual mostra o aviso de novo toda vez, mesmo depois de um "anyway" (só o "Keep"
+    /// não pergunta). A resposta anterior da conta não conta para ela.
+    #[test]
+    fn a_manual_launch_asks_again_even_after_open_anyway() {
+        for last in [None, OLD, CURRENT] {
+            assert_eq!(decide_outdated(false, MANUAL, last, None), OutdatedDecision::Ask);
+        }
+    }
+
+    /// Um clique em várias contas é uma abertura manual: a pergunta sai uma vez por versão e a resposta vale para as
+    /// outras contas do mesmo clique.
+    #[test]
+    fn one_click_on_several_accounts_asks_once_per_version() {
+        assert_eq!(decide_outdated(false, MANUAL, None, OLD), OutdatedDecision::OpenConfirmed);
+        assert_eq!(decide_outdated(false, MANUAL, OLD, CURRENT), OutdatedDecision::CurrentAnswered);
+    }
+
+    /// Os caminhos automáticos usam a última resposta da pessoa para aquela conta e versão, a antiga ou a atual.
+    #[test]
+    fn an_automatic_launch_uses_the_last_answer() {
+        for prompt in [AUTO_REJOIN, RECONNECT] {
+            assert_eq!(decide_outdated(false, prompt, OLD, None), OutdatedDecision::OpenConfirmed);
+            assert_eq!(decide_outdated(false, prompt, CURRENT, None), OutdatedDecision::CurrentAnswered);
+        }
+        // Sem resposta ainda (app reaberto): como antes — a reconexão e o preset agendado perguntam, o Auto Rejoin
+        // abre a atual.
+        assert_eq!(decide_outdated(false, RECONNECT, None, None), OutdatedDecision::Ask);
+        assert_eq!(decide_outdated(false, AUTO_REJOIN, None, None), OutdatedDecision::UseCurrent);
+    }
+
+    /// Uma resposta nova (a da próxima abertura manual) substitui a anterior, para a conta e a versão dela; a outra
+    /// conta e a outra versão não mudam.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_new_answer_replaces_the_previous_one() {
+        let version = "LIVE:version-replace-answer-test";
+        let other_version = "LIVE:version-replace-answer-other";
+        remember_answer(9_001, version, RememberedAnswer::Old);
+        remember_answer(9_002, version, RememberedAnswer::Old);
+        remember_answer(9_001, other_version, RememberedAnswer::Old);
+        assert_eq!(last_answer(9_001, version), OLD);
+        remember_answer(9_001, version, RememberedAnswer::Current);
+        assert_eq!(last_answer(9_001, version), CURRENT);
+        assert_eq!(last_answer(9_002, version), OLD);
+        assert_eq!(last_answer(9_001, other_version), OLD);
+        assert_eq!(last_answer(9_003, version), None);
+        assert_eq!(decide_outdated(false, AUTO_REJOIN, last_answer(9_001, version), None), OutdatedDecision::CurrentAnswered);
+    }
+
+    /// O que vira resposta lembrada: "anyway" e "Keep" são a antiga; "atual" e "trocar" são a atual. A pergunta sem
+    /// resposta (2 min) não é resposta da pessoa e não é lembrada.
+    #[test]
+    fn what_the_person_answered_is_what_is_remembered() {
+        assert_eq!(RememberedAnswer::from_choice(OutdatedVersionChoice::OpenOld), RememberedAnswer::Old);
+        assert_eq!(RememberedAnswer::from_choice(OutdatedVersionChoice::Keep), RememberedAnswer::Old);
+        assert_eq!(RememberedAnswer::from_choice(OutdatedVersionChoice::UseCurrent), RememberedAnswer::Current);
+        assert_eq!(RememberedAnswer::from_choice(OutdatedVersionChoice::SwitchToCurrent), RememberedAnswer::Current);
+    }
+
+    /// As respostas de um clique ficam com o clique: outro clique na mesma versão pergunta de novo.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn the_answer_of_one_click_does_not_carry_to_the_next_click() {
+        let version = "LIVE:version-batch-answer-test";
+        let first = next_launch_batch();
+        let second = next_launch_batch();
+        assert_ne!(first, second);
+        remember_batch_answer(first, version, RememberedAnswer::Old);
+        assert_eq!(batch_answer(first, version), OLD);
+        assert_eq!(batch_answer(second, version), None);
+        assert_eq!(batch_answer(first, "LIVE:version-batch-answer-other"), None);
+    }
+
+    /// Ressalva da auditoria (02/12/2026): uma build que o Roblox passa a recusar fazia a reconexão (sem teto de
+    /// tentativas) reabrir a build velha para sempre. Depois de `OLD_BUILD_RECONNECT_TRIES` tentativas sem voltar ao
+    /// jogo, a próxima da mesma queda abre a atual, com aviso no log; a queda seguinte (tentativa 1) volta à antiga.
+    #[test]
+    fn a_reconnect_that_keeps_failing_on_the_old_build_opens_the_current_one() {
+        for attempt in 1..=OLD_BUILD_RECONNECT_TRIES {
+            let prompt = OutdatedPrompt::Unattended { can_ask: true, attempt };
+            assert_eq!(decide_outdated(false, prompt, OLD, None), OutdatedDecision::OpenConfirmed, "attempt {attempt}");
+        }
+        let next = OutdatedPrompt::Unattended { can_ask: true, attempt: OLD_BUILD_RECONNECT_TRIES + 1 };
+        assert_eq!(decide_outdated(false, next, OLD, None), OutdatedDecision::OldKeepsFailing);
+        // Só a build velha lembrada: a atual não tem para onde cair, e "Keep" é escolha de propósito.
+        assert_eq!(decide_outdated(false, next, CURRENT, None), OutdatedDecision::CurrentAnswered);
+        assert_eq!(decide_outdated(true, next, OLD, None), OutdatedDecision::OpenKept);
+    }
+
+    /// Quem abre como: o clique (launch avulso, lote) é manual; reconexão e Auto Rejoin são automáticos (o preset
+    /// agendado tem a trava dele em launch_preset_runs.rs). Nenhum caminho resolve a pasta por conta própria.
+    #[test]
+    fn each_path_says_whether_it_is_manual() {
+        let botting = include_str!("botting.rs");
+        let cycle = botting.split("async fn launch_account_for_cycle(").nth(1).expect("launch_account_for_cycle");
+        assert!(cycle.contains("OutdatedPrompt::Unattended { can_ask: false, attempt: 1 }"));
+        let reconnect = include_str!("reconnect.rs");
+        let attempt = reconnect.split("async fn run_reconnect_attempt(").nth(1).expect("run_reconnect_attempt");
+        assert!(attempt.contains("OutdatedPrompt::Unattended { can_ask: true, attempt }"));
+        let launch = include_str!("launch.rs");
+        let single = launch.split("async fn launch_roblox(").nth(1).expect("launch_roblox");
+        assert!(single.contains("batch: next_launch_batch(),"));
+        assert!(single.contains("request.outdated_prompt(),"));
+        let queue = launch.split("async fn run_launch_queue_windows(").nth(1).expect("queue");
+        assert!(queue.contains("request.outdated_prompt()"));
+    }
+
+    /// Duas aberturas da mesma versão velha ao mesmo tempo (a fila de uma conta e a reconexão de outra, 02/12/2026):
+    /// a segunda respondia "atual" à primeira, que abria a build nova antes de a pessoa responder. As duas esperam a
+    /// mesma pergunta, que vai uma vez só para a tela, e recebem a mesma resposta.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn two_launches_of_the_same_old_version_wait_for_the_same_answer() {
+        let _guard = OUTDATED_QUESTION_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let version = "LIVE:version-same-question-test";
+        let (mut first, show_first) = join_outdated_question(version);
+        let (mut second, show_second) = join_outdated_question(version);
+        assert!(show_first);
+        assert!(!show_second, "a pergunta da mesma versão já está na tela");
+        assert!(first.try_recv().is_err(), "a primeira não pode receber \"atual\" da segunda");
+        assert!(answer_outdated_question(OutdatedVersionChoice::OpenOld));
+        assert_eq!(first.try_recv().ok(), Some(OutdatedVersionChoice::OpenOld));
+        assert_eq!(second.try_recv().ok(), Some(OutdatedVersionChoice::OpenOld));
+    }
+
+    /// Quem esperava desistiu (os 2 min passaram): a próxima abertura da mesma versão pergunta de novo, em vez de
+    /// esperar uma pergunta que ninguém mais responde para ela. E uma versão diferente continua tomando a tela.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_question_nobody_waits_for_is_asked_again_and_another_version_takes_the_screen() {
+        let _guard = OUTDATED_QUESTION_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let version = "LIVE:version-gave-up-question-test";
+        let (gave_up, _) = join_outdated_question(version);
+        drop(gave_up);
+        let (mut again, show_again) = join_outdated_question(version);
+        assert!(show_again);
+
+        let (mut other, show_other) = join_outdated_question("LIVE:version-other-question-test");
+        assert!(show_other);
+        assert_eq!(
+            again.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed),
+            "a pergunta tirada da tela não é resposta da pessoa"
+        );
+        assert!(answer_outdated_question(OutdatedVersionChoice::Keep));
+        assert_eq!(other.try_recv().ok(), Some(OutdatedVersionChoice::Keep));
+        assert!(!answer_outdated_question(OutdatedVersionChoice::OpenOld), "nada mais pendente");
+    }
+
+    /// Auditoria B1 (02/12/2026): a pergunta de uma versão empurrada da tela pela de outra versão mandava
+    /// `UseCurrent`, igual a um clique, e isso ficava lembrado como a resposta da pessoa — daí em diante a reconexão e
+    /// o Auto Rejoin daquela conta abriam a atual sem perguntar (o executor não injeta). Agora quem esperava fica
+    /// **sem resposta**, na hora (o canal fecha: ninguém espera os 2 min por uma pergunta que saiu da tela), e o
+    /// caminho abre a atual sem lembrar nada, como no tempo esgotado.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_question_pushed_off_the_screen_is_no_answer_and_never_waits() {
+        let _guard = OUTDATED_QUESTION_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut reconnect, _) = join_outdated_question("LIVE:version-pushed-off-a");
+        let (mut same_version, joined) = join_outdated_question("LIVE:version-pushed-off-a");
+        assert!(!joined);
+        let (mut click, show_click) = join_outdated_question("LIVE:version-pushed-off-b");
+        assert!(show_click);
+        for displaced in [&mut reconnect, &mut same_version] {
+            assert_eq!(displaced.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Closed));
+        }
+        assert!(answer_outdated_question(OutdatedVersionChoice::OpenOld));
+        assert_eq!(click.try_recv().ok(), Some(OutdatedVersionChoice::OpenOld));
+
+        // O que `ask_outdated_version` faz com o canal fechado: `None` (abre a atual, nada lembrado), sem esperar.
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let (rx, _) = join_outdated_question("LIVE:version-pushed-off-c");
+        let _ = join_outdated_question("LIVE:version-pushed-off-d");
+        let started = std::time::Instant::now();
+        let got = rt.block_on(async { tokio::time::timeout(LAUNCH_ANYWAY_WAIT, rx).await.ok().and_then(Result::ok) });
+        assert_eq!(got, None);
+        assert!(started.elapsed() < std::time::Duration::from_secs(1), "a pergunta deslocada não espera o teto");
+        answer_outdated_question(OutdatedVersionChoice::UseCurrent);
+    }
+
+    /// O caminho inteiro: com a resposta vindo de uma pergunta deslocada (`None`), nada é lembrado — nem para a
+    /// conta (caminhos automáticos) nem para o clique (as outras contas do lote).
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn no_answer_is_never_remembered() {
+        let source = include_str!("launch_shared.rs");
+        let ask = source.find("OutdatedDecision::Ask => match ask_outdated_version(app, &outdated).await {").unwrap();
+        let none = source[ask..].find("None => OutdatedVersionChoice::UseCurrent,").unwrap();
+        assert!(!source[ask + none..ask + none + 80].contains("remember"), "sem resposta não grava nada");
+    }
+
+    /// Todo launch diz no Console qual versão abriu e de que pasta (suporte, 01/12/2026).
+    #[test]
+    fn every_launch_names_the_version_and_the_folder() {
+        let catalog = client_folder_line(Some("LIVE:version-2c6fd5e09aaf4cfa"), "C:/MultiAlt/Versions/LIVE/version-2c6fd5e09aaf4cfa", None);
+        assert_eq!(catalog.key(), "Opening Roblox {{version}} from the Versions list: {{folder}}");
+        assert_eq!(catalog.params()["version"], "LIVE:version-2c6fd5e09aaf4cfa");
+
+        let install = client_folder_line(None, "C:\\Users\\p\\AppData\\Local\\Roblox\\Versions\\version-abc123\\", None);
+        assert_eq!(install.key(), "Opening Roblox {{version}} from the Roblox install: {{folder}}");
+        assert_eq!(install.params()["version"], "version-abc123");
+
+        let bloxstrap = client_folder_line(None, "C:/Bloxstrap/Versions/version-def456", Some("Bloxstrap"));
+        assert_eq!(bloxstrap.key(), "Opening Roblox {{version}} from {{name}}: {{folder}}");
+        assert_eq!(bloxstrap.params()["name"], "Bloxstrap");
+        assert_eq!(bloxstrap.params()["version"], "version-def456");
     }
 }
 
@@ -4109,3 +4593,222 @@ mod moderated_ticket_tests {
 #[cfg(all(test, target_os = "windows"))]
 #[path = "__contract__/b02_launch_shared_contract_tests.rs"]
 mod b02_launch_shared_contract_tests;
+
+// ── "Por que esta conta não entra neste jogo?" (ideia 83, 02/12/2026) ───────
+//
+// Junto com cada launch, sem atrasá-lo nem recusá-lo (regra nº 1), o app
+// pergunta ao Roblox se a conta pode jogar aquele jogo
+// (`games/v1/games/multiget-playability-status`, com o cookie, sem refresh de
+// sessão) e, quando não pode, diz o motivo no Console da conta. O launch segue
+// do mesmo jeito: o Roblox é quem decide na hora de entrar.
+
+/// Por que o Roblox diz que a conta não pode jogar, agrupado no que a pessoa
+/// consegue resolver.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PlayabilityBlock {
+    Private,
+    FriendsOnly,
+    GroupOnly,
+    Purchase,
+    AccountRestricted,
+    AgeCheck,
+    ParentalControls,
+    Region,
+    Unavailable,
+    /// Outro motivo: o nome que o Roblox mandou.
+    Other(String),
+}
+
+/// O nome do status a partir do número (a API manda nome ou número, conforme a
+/// implantação). Os números são os do enum público `PlayabilityStatus`.
+fn playability_status_name(value: &serde_json::Value) -> Option<String> {
+    if let Some(name) = value.as_str() {
+        return Some(name.trim().to_string()).filter(|n| !n.is_empty());
+    }
+    let name = match value.as_i64()? {
+        0 => "UnplayableOtherReason",
+        1 => "Playable",
+        2 => "GuestProhibited",
+        3 => "GameUnapproved",
+        4 => "IncorrectConfiguration",
+        5 => "UniverseRootPlaceIsPrivate",
+        6 => "InsufficientPermissionFriendsOnly",
+        7 => "InsufficientPermissionGroupOnly",
+        8 => "DeviceRestricted",
+        9 => "UnderReview",
+        10 => "PurchaseRequired",
+        11 => "AccountRestricted",
+        12 => "TemporarilyUnavailable",
+        13 => "PlaceHasNoPublishedVersion",
+        14 => "ComplianceBlocked",
+        15 => "ContextualPlayabilityRegionalAvailability",
+        16 => "ContextualPlayabilityRegionalCompliance",
+        17 => "ContextualPlayabilityAgeRecommendationParentalControls",
+        18 => "ContextualPlayabilityExperienceBlockedParentalControls",
+        19 => "ContextualPlayabilityAgeGated",
+        20 => "ContextualPlayabilityUnverifiedSeventeenPlusUser",
+        21 => "FiatPurchaseRequired",
+        22 => "FiatPurchaseDeviceRestricted",
+        23 => "ContextualPlayabilityUnrated",
+        24 => "ContextualPlayabilityAgeGatedByDescriptor",
+        26 => "ContextualPlayabilityAgeCheckRequired",
+        27 => "ContextualPlayabilityRequireParentApproval",
+        28 => "ContextualPlayabilityCoreGated",
+        other => return Some(format!("status {other}")),
+    };
+    Some(name.to_string())
+}
+
+/// A resposta do `multiget-playability-status` para `universe_id`: `None` =
+/// pode jogar (ou a resposta não diz nada que se use).
+fn playability_block(doc: &serde_json::Value, universe_id: i64) -> Option<PlayabilityBlock> {
+    let entry = doc
+        .as_array()?
+        .iter()
+        .find(|e| e.get("universeId").and_then(|v| v.as_i64()) == Some(universe_id))?;
+    let playable = entry.get("isPlayable").and_then(|v| v.as_bool())?;
+    let status = entry.get("playabilityStatus").and_then(playability_status_name).unwrap_or_default();
+    let purchase = matches!(status.as_str(), "PurchaseRequired" | "FiatPurchaseRequired");
+    if playable && !purchase {
+        return None;
+    }
+    Some(match status.as_str() {
+        "UniverseRootPlaceIsPrivate" => PlayabilityBlock::Private,
+        "InsufficientPermissionFriendsOnly" => PlayabilityBlock::FriendsOnly,
+        "InsufficientPermissionGroupOnly" => PlayabilityBlock::GroupOnly,
+        "PurchaseRequired" | "FiatPurchaseRequired" | "FiatPurchaseDeviceRestricted" => PlayabilityBlock::Purchase,
+        "AccountRestricted" => PlayabilityBlock::AccountRestricted,
+        "ContextualPlayabilityAgeGated"
+        | "ContextualPlayabilityAgeGatedByDescriptor"
+        | "ContextualPlayabilityCoreGated"
+        | "ContextualPlayabilityAgeCheckRequired"
+        | "ContextualPlayabilityUnverifiedSeventeenPlusUser" => PlayabilityBlock::AgeCheck,
+        "ContextualPlayabilityAgeRecommendationParentalControls"
+        | "ContextualPlayabilityExperienceBlockedParentalControls"
+        | "ContextualPlayabilityRequireParentApproval" => PlayabilityBlock::ParentalControls,
+        "ComplianceBlocked" | "ContextualPlayabilityRegionalAvailability" | "ContextualPlayabilityRegionalCompliance" => {
+            PlayabilityBlock::Region
+        }
+        "UnderReview" | "TemporarilyUnavailable" | "GameUnapproved" | "PlaceHasNoPublishedVersion" | "IncorrectConfiguration" => {
+            PlayabilityBlock::Unavailable
+        }
+        "" => PlayabilityBlock::Other("unknown".to_string()),
+        other => PlayabilityBlock::Other(other.chars().filter(|c| c.is_ascii_alphanumeric() || *c == ' ').take(60).collect()),
+    })
+}
+
+/// A linha do Console para o motivo.
+fn playability_line(block: &PlayabilityBlock) -> LogMsg {
+    match block {
+        PlayabilityBlock::Private => log_msg!("This account may not get into this game: the game is private."),
+        PlayabilityBlock::FriendsOnly => log_msg!("This account may not get into this game: only friends of the owner can join."),
+        PlayabilityBlock::GroupOnly => log_msg!("This account may not get into this game: only members of its group can join."),
+        PlayabilityBlock::Purchase => log_msg!("This account may not get into this game: it has to be bought first."),
+        PlayabilityBlock::AccountRestricted => log_msg!("This account may not get into this game: Roblox restricted this account."),
+        PlayabilityBlock::AgeCheck => log_msg!("This account may not get into this game: it needs an age check on the account."),
+        PlayabilityBlock::ParentalControls => log_msg!("This account may not get into this game: parental controls block it."),
+        PlayabilityBlock::Region => log_msg!("This account may not get into this game: it is not available in this region."),
+        PlayabilityBlock::Unavailable => log_msg!("This account may not get into this game: the game is under review or unavailable right now."),
+        PlayabilityBlock::Other(status) => {
+            log_msg!("This account may not get into this game (Roblox says {{status}}).", status = status.as_str())
+        }
+    }
+}
+
+/// A mesma conta no mesmo jogo é conferida no máximo uma vez a cada 10 min
+/// (a fila e o Auto Rejoin abrem a mesma conta várias vezes).
+static PLAYABILITY_CHECKED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<(i64, i64), std::time::Instant>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+const PLAYABILITY_RECHECK: std::time::Duration = std::time::Duration::from_secs(600);
+
+fn playability_due(user_id: i64, place_id: i64) -> bool {
+    let Ok(mut checked) = PLAYABILITY_CHECKED.lock() else { return false };
+    let now = std::time::Instant::now();
+    checked.retain(|_, at| now.duration_since(*at) < PLAYABILITY_RECHECK);
+    if checked.contains_key(&(user_id, place_id)) {
+        return false;
+    }
+    checked.insert((user_id, place_id), now);
+    true
+}
+
+/// Confere, em paralelo ao launch, se a conta pode jogar o jogo do place e, se
+/// não puder, diz o motivo no Console. Qualquer erro (rede, cookie, resposta
+/// estranha) fica calado: isto só informa.
+pub(crate) fn spawn_playability_note(app: &tauri::AppHandle, store: &AccountStore, user_id: i64, place_id: i64) {
+    if place_id <= 0 || !playability_due(user_id, place_id) {
+        return;
+    }
+    let Ok(cookie) = get_cookie(store, user_id) else { return };
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let Ok(universe_id) = api::roblox::get_universe_of_place(place_id).await else { return };
+        let url = format!("{}/v1/games/multiget-playability-status?universeIds={universe_id}", api::endpoints::host("games"));
+        let client = api::http_client::client();
+        let Ok(response) = client.get(url).header("Cookie", format!(".ROBLOSECURITY={cookie}")).send().await else { return };
+        if !response.status().is_success() {
+            return;
+        }
+        let Ok(doc) = response.json::<serde_json::Value>().await else { return };
+        if let Some(block) = playability_block(&doc, universe_id) {
+            emit_launch_log(&app, user_id, "warn", "playability", playability_line(&block));
+        }
+    });
+}
+
+#[cfg(test)]
+mod playability_note_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_playable_game_says_nothing() {
+        let doc = json!([{ "universeId": 7, "isPlayable": true, "playabilityStatus": "Playable" }]);
+        assert_eq!(playability_block(&doc, 7), None);
+        assert_eq!(playability_block(&json!([]), 7), None, "nothing about this game: nothing to say");
+        assert_eq!(playability_block(&json!({ "error": 1 }), 7), None);
+    }
+
+    #[test]
+    fn each_reason_maps_to_what_the_person_can_do_with_names_or_numbers() {
+        let cases = [
+            (json!("UniverseRootPlaceIsPrivate"), PlayabilityBlock::Private),
+            (json!(6), PlayabilityBlock::FriendsOnly),
+            (json!("InsufficientPermissionGroupOnly"), PlayabilityBlock::GroupOnly),
+            (json!(11), PlayabilityBlock::AccountRestricted),
+            (json!("ContextualPlayabilityUnverifiedSeventeenPlusUser"), PlayabilityBlock::AgeCheck),
+            (json!(18), PlayabilityBlock::ParentalControls),
+            (json!("ComplianceBlocked"), PlayabilityBlock::Region),
+            (json!(9), PlayabilityBlock::Unavailable),
+            (json!("SomethingNew"), PlayabilityBlock::Other("SomethingNew".into())),
+            (json!(99), PlayabilityBlock::Other("status 99".into())),
+        ];
+        for (status, want) in cases {
+            let doc = json!([{ "universeId": 7, "isPlayable": false, "playabilityStatus": status }]);
+            assert_eq!(playability_block(&doc, 7), Some(want), "{status}");
+        }
+    }
+
+    #[test]
+    fn a_game_to_buy_is_reported_even_when_marked_playable() {
+        let doc = json!([{ "universeId": 7, "isPlayable": true, "playabilityStatus": "PurchaseRequired" }]);
+        assert_eq!(playability_block(&doc, 7), Some(PlayabilityBlock::Purchase));
+    }
+
+    #[test]
+    fn the_same_account_and_game_is_checked_at_most_every_ten_minutes() {
+        assert!(playability_due(-77, 1234));
+        assert!(!playability_due(-77, 1234));
+        assert!(playability_due(-77, 5678), "another game is another check");
+    }
+
+    #[test]
+    fn the_check_never_holds_or_refuses_the_launch() {
+        let source = include_str!("launch_shared.rs");
+        let body = &source[source.find("pub(crate) fn spawn_playability_note(").unwrap()..];
+        let body = &body[..body.find("\n}\n").unwrap()];
+        assert!(body.contains("tauri::async_runtime::spawn("), "runs beside the launch");
+        assert!(!body.contains("run_with_session_retry") && !body.contains("refresh_account_session"), "never refreshes the session");
+        assert!(!body.contains("return Err"), "only informs");
+    }
+}

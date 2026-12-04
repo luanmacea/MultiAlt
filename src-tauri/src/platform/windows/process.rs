@@ -141,6 +141,31 @@ pub fn was_terminated_by_app(pid: u32) -> bool {
         .unwrap_or(false)
 }
 
+/// Quando o processo `pid` foi criado (ms desde 1970). É o que separa um
+/// cliente do processo que herdou o PID dele depois que ele saiu (o Windows
+/// reaproveita PIDs). `None` = o processo não existe ou não deu para ler.
+pub fn process_created_ms(pid: u32) -> Option<i64> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetProcessTimes, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: o handle é aberto e fechado aqui mesmo; as estruturas são nossas.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let mut created: FILETIME = std::mem::zeroed();
+        let mut exited: FILETIME = std::mem::zeroed();
+        let mut kernel: FILETIME = std::mem::zeroed();
+        let mut user: FILETIME = std::mem::zeroed();
+        let ok = GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user);
+        CloseHandle(handle);
+        if ok == 0 {
+            return None;
+        }
+        Some(filetime_to_unix_ms(created.dwLowDateTime, created.dwHighDateTime))
+    }
+}
+
 /// Encerra o processo `pid`. Anota o PID como "fechado pelo app" **antes** de
 /// tentar, para o monitor de quedas não confundir com queda. Quem pode chamar
 /// está na tabela do §8.4 da spec do B02 (uma conta, Close All, RAM legado e o
