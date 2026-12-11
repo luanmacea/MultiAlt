@@ -42,7 +42,7 @@ export function WindowManagementPage({ active, onLeave }: { active: boolean; onL
       bodyClassName="overflow-y-auto px-6 py-5"
     >
       <div className="wm-page">
-        {isWindows ? <ArrangeNowBar /> : null}
+        {isWindows ? <ArrangeNowBar withWindowTools /> : null}
         {isWindows ? <WindowCheckup /> : null}
         {/* Duas colunas em tela larga (tamanho e lembrar | grade e minimizar);
             uma só em tela estreita. A página fica no centro (14/11/2026). */}

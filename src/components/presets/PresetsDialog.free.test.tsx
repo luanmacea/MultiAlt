@@ -116,6 +116,9 @@ describe("Launch presets in the free build", () => {
     expect(within(locked).getByTestId("pro-badge")).toBeInTheDocument();
     expect(screen.queryByRole("switch", { name: /Open at a set time/ })).toBeNull();
     expect(screen.queryByRole("switch", { name: /Close at a set time/ })).toBeNull();
+    // O preset ao ligar o Windows também aparece travado (nunca escondido).
+    expect(within(locked).getByText(/when Windows starts/)).toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: /Open when Windows starts/ })).toBeNull();
     await userEvent.click(within(locked).getByRole("button", { name: "Unlock with PRO" }));
     expect(openUpgradeDialog).toHaveBeenCalledWith("launch_presets");
 

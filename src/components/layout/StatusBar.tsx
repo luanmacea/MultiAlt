@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Sparkles } from "lucide-react";
 import { IS_PRO_BUILD } from "../../pro/edition";
 import { openUpgradeDialog } from "../../pro/upgradeDialogState";
@@ -8,6 +8,11 @@ import { TONE_STYLES } from "../../utils/toastTone";
 import { useTr } from "../../i18n/text";
 import { StatusBadge, STATUS_COLORS, type StatusKind } from "../accounts/StatusBadge";
 import { Tooltip } from "../ui/Tooltip";
+
+/** "Controle pelo celular ligado" (PRO): só a build PRO carrega o código. */
+const PhoneRemoteIndicatorPro = IS_PRO_BUILD
+  ? lazy(() => Promise.resolve({} as Record<string, import("react").ComponentType<any> & ((...args: any[]) => any) & Record<string, any>>).then((m) => ({ default: m.PhoneRemoteIndicator })))
+  : null;
 
 /**
  * O texto de ajuda do chip do gerador. O mesmo chip cobre o gerador pago (gasta
@@ -204,6 +209,12 @@ export function StatusBar() {
             <span>{t("auto rejoin")}</span>
             <span className="tabular-nums theme-muted">{`${t("next")} ${countdown(nextRestart, now)}`}</span>
           </span>
+        ) : null}
+
+        {PhoneRemoteIndicatorPro ? (
+          <Suspense fallback={null}>
+            <PhoneRemoteIndicatorPro />
+          </Suspense>
         ) : null}
 
         {generatorStatus?.active ? (

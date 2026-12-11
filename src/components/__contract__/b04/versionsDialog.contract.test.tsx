@@ -83,10 +83,12 @@ describe("VersionsDialog contract — opening", () => {
     }
   });
 
-  it("credits the downloader and the catalog source", () => {
+  // 09/12/2026 (decisão do dono, de propósito): a lista vem do Roblox; a de
+  // terceiros não tem link na tela padrão, só o aviso ao lado do botão.
+  it("credits the downloader and links no third-party list", () => {
     open();
     expect(screen.getByRole("link", { name: "latte-soft/rdd" })).toHaveAttribute("href", "https://github.com/latte-soft/rdd");
-    expect(screen.getByRole("link", { name: "weao.xyz" })).toHaveAttribute("href", "https://weao.xyz");
+    expect(screen.getAllByRole("link")).toHaveLength(1);
   });
 
   it("shows nickname, else reported version, else the short hash", async () => {

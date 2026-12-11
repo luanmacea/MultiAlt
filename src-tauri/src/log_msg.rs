@@ -147,9 +147,726 @@ pub(crate) fn launch_log_payload(user_id: Option<i64>, level: &str, step: &str, 
     payload
 }
 
+// ── Registro em memória das linhas do Console ────────────────────────────────
+
+/// Quantas linhas o registro guarda (as mais antigas saem primeiro).
+pub(crate) const LAUNCH_LOG_CAPACITY: usize = 2000;
+
+/// Uma linha guardada no backend: o que o evento `launch-log` levou, mais um
+/// número de sequência para a tela pedir só o que ainda não viu.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LaunchLogLine {
+    /// Cresce de 1 em 1 e nunca se repete na vida do app.
+    pub seq: u64,
+    /// Milissegundos desde 1970.
+    pub ts_ms: u64,
+    pub user_id: Option<i64>,
+    pub level: String,
+    pub step: String,
+    /// A frase em inglês com `{{parametros}}` (ausente nas linhas cruas).
+    pub key: Option<String>,
+    pub params: Option<Value>,
+    /// A mesma frase já montada em inglês.
+    pub message: String,
+}
+
+/// O cookie da conta começa assim; nunca pode ficar guardado nem na tela.
+const COOKIE_MARKER: &str = "_|WARNING:-DO-NOT-SHARE-THIS";
+
+/// Troca por `[hidden]` qualquer cookie `.ROBLOSECURITY` que apareça no texto
+/// (até o próximo espaço ou aspas). As linhas já são chave + parâmetros sem
+/// segredo; isto é a rede de segurança para texto de fora (erro do Roblox, do Windows).
+///
+/// Também esconde a URL de webhook do Discord (`[webhook]`) e o valor de um
+/// `Bearer` (`[token]`): a cópia anônima da Depuração mascara de novo na tela
+/// (logView.ts), mas o anel nunca deve guardar esses segredos.
+///
+/// E o código de servidor privado (auditoria 08/12/2026, V1): `vip:<código>`,
+/// `linkCode=` (e `privateServerLinkCode=`), `accessCode=` e `share?code=`.
+pub(crate) fn redact_secrets(text: &str) -> String {
+    let text = mask_from_marker(text, COOKIE_MARKER, false, "[hidden]");
+    let text = mask_webhooks(&text);
+    let mut text = mask_from_marker(&text, "Bearer ", true, "Bearer [token]");
+    for marker in PRIVATE_SERVER_MARKERS {
+        text = mask_value_after(&text, marker);
+    }
+    text
+}
+
+/// Onde começa o código de um servidor privado (sem diferenciar maiúscula).
+const PRIVATE_SERVER_MARKERS: [&str; 4] = ["vip:", "linkcode=", "accesscode=", "share?code="];
+
+/// O texto traz o código de um servidor privado (um dos marcadores acima)?
+pub(crate) fn mentions_private_server_code(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    PRIVATE_SERVER_MARKERS.iter().any(|m| lower.contains(m))
+}
+
+fn is_code_end(c: char) -> bool {
+    is_secret_end(c) || matches!(c, ')' | ']' | ',' | ';')
+}
+
+/// Mantém o marcador como estava escrito e troca o valor por `[hidden]`.
+fn mask_value_after(text: &str, marker: &str) -> String {
+    let hay = text.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    while let Some(found) = hay[pos..].find(marker) {
+        let value_start = pos + found + marker.len();
+        let end = text[value_start..].find(is_code_end).map_or(text.len(), |e| value_start + e);
+        out.push_str(&text[pos..value_start]);
+        if end > value_start {
+            out.push_str("[hidden]");
+        }
+        pos = end;
+    }
+    out.push_str(&text[pos..]);
+    out
+}
+
+fn is_secret_end(c: char) -> bool {
+    c.is_whitespace() || c == '"' || c == '\'' || c == '<' || c == '>'
+}
+
+/// Troca cada `marker` + o que vem até o próximo espaço/aspas por `replacement`.
+/// Com `ignore_case`, o marcador casa sem diferenciar maiúscula (só ASCII).
+fn mask_from_marker(text: &str, marker: &str, ignore_case: bool, replacement: &str) -> String {
+    let hay = if ignore_case { text.to_ascii_lowercase() } else { text.to_string() };
+    let needle = if ignore_case { marker.to_ascii_lowercase() } else { marker.to_string() };
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    while let Some(found) = hay[pos..].find(&needle) {
+        let start = pos + found;
+        let value_start = start + needle.len();
+        let end = text[value_start..].find(is_secret_end).map_or(text.len(), |e| value_start + e);
+        if end == value_start {
+            // "Bearer " sem valor: nada a esconder.
+            out.push_str(&text[pos..value_start]);
+            pos = value_start;
+            continue;
+        }
+        out.push_str(&text[pos..start]);
+        out.push_str(replacement);
+        pos = end;
+    }
+    out.push_str(&text[pos..]);
+    out
+}
+
+/// `http(s)://[sub.]discord(app).com/api/webhooks/...` inteiro vira `[webhook]`.
+fn mask_webhooks(text: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    while let Some(found) = lower[pos..].find("/api/webhooks/") {
+        let path_at = pos + found;
+        // Volta até o começo da URL (o "http").
+        let url_start = lower[pos..path_at].rfind("http").map(|i| pos + i);
+        let Some(url_start) = url_start.filter(|&s| {
+            let host = &lower[s..path_at];
+            !host.contains(char::is_whitespace) && (host.contains("discord.com") || host.contains("discordapp.com"))
+        }) else {
+            out.push_str(&text[pos..path_at + 1]);
+            pos = path_at + 1;
+            continue;
+        };
+        let end = text[path_at..].find(is_secret_end).map_or(text.len(), |e| path_at + e);
+        out.push_str(&text[pos..url_start]);
+        out.push_str("[webhook]");
+        pos = end;
+    }
+    out.push_str(&text[pos..]);
+    out
+}
+
+fn redact_value(value: &Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(redact_secrets(text)),
+        Value::Array(items) => Value::Array(items.iter().map(redact_value).collect()),
+        Value::Object(map) => Value::Object(map.iter().map(|(k, v)| (k.clone(), redact_value(v))).collect()),
+        other => other.clone(),
+    }
+}
+
+/// Anel de linhas com tamanho fixo. Puro (sem relógio global): os testes o
+/// usam direto; o app tem um só, em [`record_launch_log`].
+pub(crate) struct LaunchLogRing {
+    capacity: usize,
+    next_seq: u64,
+    lines: std::collections::VecDeque<LaunchLogLine>,
+}
+
+impl LaunchLogRing {
+    pub(crate) fn new(capacity: usize) -> Self {
+        Self { capacity: capacity.max(1), next_seq: 1, lines: std::collections::VecDeque::new() }
+    }
+
+    pub(crate) fn push(&mut self, ts_ms: u64, user_id: Option<i64>, level: &str, step: &str, msg: &LogMsg) {
+        self.prune(ts_ms);
+        let raw = msg.is_raw();
+        let line = LaunchLogLine {
+            seq: self.next_seq,
+            ts_ms,
+            user_id,
+            level: level.to_string(),
+            step: step.to_string(),
+            key: (!raw).then(|| msg.key().to_string()),
+            params: (!raw).then(|| redact_value(&Value::Object(msg.params().clone()))),
+            message: redact_secrets(&msg.render()),
+        };
+        self.next_seq += 1;
+        if self.lines.len() == self.capacity {
+            self.lines.pop_front();
+        }
+        self.lines.push_back(line);
+    }
+
+    /// Tira as linhas com mais de [`CONSOLE_RETENTION_MS`] (pedido do dono,
+    /// 08/12/2026: o Console guarda 24 horas, não acumula).
+    pub(crate) fn prune(&mut self, now_ms: u64) {
+        while self.lines.front().is_some_and(|l| l.ts_ms.saturating_add(CONSOLE_RETENTION_MS) < now_ms) {
+            self.lines.pop_front();
+        }
+    }
+
+    /// Apaga as linhas (botão Clear). Os números continuam de onde estavam:
+    /// a tela esconde por número e um número repetido sumiria da tela.
+    pub(crate) fn clear(&mut self) {
+        self.lines.clear();
+    }
+
+    /// Junta as linhas lidas do arquivo (de antes de o app abrir) com as que já
+    /// entraram nesta execução, que ganham números depois das antigas.
+    fn adopt(&mut self, mut loaded: Vec<LaunchLogLine>, now_ms: u64) {
+        loaded.retain(|l| l.ts_ms.saturating_add(CONSOLE_RETENTION_MS) >= now_ms);
+        loaded.sort_by_key(|l| l.seq);
+        let mut next = loaded.last().map_or(1, |l| l.seq + 1);
+        let mut lines: std::collections::VecDeque<LaunchLogLine> = loaded.into();
+        for mut line in std::mem::take(&mut self.lines) {
+            line.seq = next;
+            next += 1;
+            lines.push_back(line);
+        }
+        while lines.len() > self.capacity {
+            lines.pop_front();
+        }
+        self.lines = lines;
+        self.next_seq = self.next_seq.max(next);
+    }
+
+    /// As linhas com `seq` maior que `since` (todas quando `None`), em ordem.
+    pub(crate) fn since(&self, since: Option<u64>) -> Vec<LaunchLogLine> {
+        let after = since.unwrap_or(0);
+        self.lines.iter().filter(|l| l.seq > after).cloned().collect()
+    }
+}
+
+// ── O Console em arquivo (sobrevive a fechar o app) ──────────────────────────
+
+/// O arquivo do Console na pasta de dados: uma linha JSON por linha do Console,
+/// já sem cookie, token nem webhook (a mesma redação do anel).
+pub(crate) const CONSOLE_FILE: &str = "RAMConsole.jsonl";
+/// Quanto tempo uma linha fica (pedido do dono, 08/12/2026).
+pub(crate) const CONSOLE_RETENTION_MS: u64 = 24 * 3_600_000;
+/// A cada tantas linhas acrescentadas, o arquivo é reescrito a partir do anel
+/// (o que passou de 24 h ou de 2000 linhas sai).
+pub(crate) const COMPACT_EVERY: usize = 200;
+/// Teto do arquivo, por segurança.
+pub(crate) const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
+pub(crate) struct ConsoleFile {
+    path: std::path::PathBuf,
+    appended: usize,
+}
+
+impl ConsoleFile {
+    /// Lê o arquivo (linha estragada é pulada), junta com o anel e reescreve.
+    /// Erro de disco nunca derruba nada: o Console segue só na memória.
+    pub(crate) fn open(path: std::path::PathBuf, ring: &mut LaunchLogRing, now_ms: u64) -> Self {
+        // Redação de novo ao ler: linhas gravadas antes de uma regra nova (o
+        // código de servidor privado, V1) saem limpas na reescrita logo abaixo.
+        let loaded = std::fs::read_to_string(&path)
+            .map(|text| {
+                text.lines()
+                    .filter_map(|l| serde_json::from_str::<LaunchLogLine>(l).ok())
+                    .map(|mut l| {
+                        l.message = redact_secrets(&l.message);
+                        l.params = l.params.as_ref().map(redact_value);
+                        l
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        ring.adopt(loaded, now_ms);
+        let mut file = Self { path, appended: 0 };
+        let _ = file.rewrite(ring);
+        file
+    }
+
+    /// Acrescenta a linha que acabou de entrar no anel. De tempos em tempos (ou
+    /// perto do teto) reescreve o arquivo inteiro a partir do anel.
+    pub(crate) fn append(&mut self, line: &LaunchLogLine, ring: &LaunchLogRing) {
+        self.appended += 1;
+        let Ok(mut text) = serde_json::to_string(line) else { return };
+        text.push('\n');
+        let size = std::fs::metadata(&self.path).map_or(0, |m| m.len());
+        if self.appended >= COMPACT_EVERY || size + text.len() as u64 > MAX_FILE_BYTES {
+            let _ = self.rewrite(ring);
+            return;
+        }
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&self.path) {
+            let _ = f.write_all(text.as_bytes());
+        }
+    }
+
+    /// Apaga o arquivo junto com o anel (botão Clear). A tela limpa sempre; o
+    /// erro diz que o arquivo não pôde ser apagado (auditoria V3).
+    pub(crate) fn clear(&mut self, ring: &mut LaunchLogRing) -> Result<(), String> {
+        ring.clear();
+        self.rewrite(ring)
+    }
+
+    /// Tira o que passou de 24 h do anel e, se algo saiu, do arquivo. Roda por
+    /// relógio: com o app aberto e quieto a linha velha também sai (V3).
+    pub(crate) fn expire(&mut self, ring: &mut LaunchLogRing, now_ms: u64) -> Result<(), String> {
+        let before = ring.lines.len();
+        ring.prune(now_ms);
+        if ring.lines.len() == before {
+            return Ok(());
+        }
+        self.rewrite(ring)
+    }
+
+    /// O arquivo vira o que o anel tem (as mais novas que cabem no teto), por
+    /// troca atômica (arquivo temporário + renomear).
+    fn rewrite(&mut self, ring: &LaunchLogRing) -> Result<(), String> {
+        self.appended = 0;
+        let mut rows: Vec<String> = ring.lines.iter().filter_map(|l| serde_json::to_string(l).ok()).collect();
+        let mut total: u64 = rows.iter().map(|r| r.len() as u64 + 1).sum();
+        let mut skip = 0;
+        while total > MAX_FILE_BYTES && skip < rows.len() {
+            total -= rows[skip].len() as u64 + 1;
+            skip += 1;
+        }
+        rows.drain(..skip);
+        let mut text = rows.join("\n");
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        let tmp = self.path.with_extension("jsonl.tmp");
+        if let Err(e) = std::fs::write(&tmp, text) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("console_file_write: {e}"));
+        }
+        replace_file(&tmp, &self.path, &mut |from, to| std::fs::rename(from, to)).map_err(|e| format!("console_file_locked: {e}"))
+    }
+}
+
+/// Troca `path` por `tmp`. O `rename` falhando (antivírus segurando o
+/// arquivo), apaga o arquivo e tenta de novo; o temporário nunca fica.
+/// Dá certo quando o conteúdo velho sumiu (auditoria V3).
+fn replace_file(
+    tmp: &std::path::Path,
+    path: &std::path::Path,
+    rename: &mut impl FnMut(&std::path::Path, &std::path::Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    if rename(tmp, path).is_ok() {
+        return Ok(());
+    }
+    let removed = match std::fs::remove_file(path) {
+        Ok(()) => true,
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    let second = rename(tmp, path);
+    if second.is_err() {
+        let _ = std::fs::remove_file(tmp);
+    }
+    match second {
+        Ok(()) => Ok(()),
+        Err(_) if removed && !path.exists() => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+fn console_file() -> &'static std::sync::Mutex<Option<ConsoleFile>> {
+    static FILE: std::sync::OnceLock<std::sync::Mutex<Option<ConsoleFile>>> = std::sync::OnceLock::new();
+    FILE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Liga o Console em arquivo (no começo do app, com a pasta de dados pronta):
+/// as linhas das últimas 24 h voltam para a tela.
+pub(crate) fn init_launch_log_file(dir: &std::path::Path) {
+    let Ok(mut ring) = global_launch_log().lock() else { return };
+    let file = ConsoleFile::open(dir.join(CONSOLE_FILE), &mut ring, now_ms());
+    if let Ok(mut slot) = console_file().lock() {
+        *slot = Some(file);
+    }
+    drop(ring);
+    // As 24 h valem com o app aberto e quieto também (auditoria V3).
+    static EXPIRY: std::sync::Once = std::sync::Once::new();
+    EXPIRY.call_once(|| {
+        let _ = std::thread::Builder::new().name("console-expiry".into()).spawn(|| loop {
+            std::thread::sleep(CONSOLE_EXPIRY_EVERY);
+            expire_launch_log();
+        });
+    });
+}
+
+/// De quanto em quanto o Console confere as linhas de mais de 24 h.
+const CONSOLE_EXPIRY_EVERY: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+fn expire_launch_log() {
+    let Ok(mut ring) = global_launch_log().lock() else { return };
+    if let Ok(mut slot) = console_file().lock() {
+        match slot.as_mut() {
+            Some(file) => {
+                let _ = file.expire(&mut ring, now_ms());
+            }
+            None => ring.prune(now_ms()),
+        }
+    }
+}
+
+/// Botão Clear do Console: a tela e o arquivo.
+pub(crate) fn clear_launch_log() -> Result<(), String> {
+    let Ok(mut ring) = global_launch_log().lock() else { return Err("console_busy".into()) };
+    match console_file().lock() {
+        Ok(mut slot) => match slot.as_mut() {
+            Some(file) => file.clear(&mut ring),
+            None => {
+                ring.clear();
+                Ok(())
+            }
+        },
+        Err(_) => {
+            ring.clear();
+            Ok(())
+        }
+    }
+}
+
+fn global_launch_log() -> &'static std::sync::Mutex<LaunchLogRing> {
+    static RING: std::sync::OnceLock<std::sync::Mutex<LaunchLogRing>> = std::sync::OnceLock::new();
+    RING.get_or_init(|| std::sync::Mutex::new(LaunchLogRing::new(LAUNCH_LOG_CAPACITY)))
+}
+
+/// Guarda a linha no registro do app (chamado junto de cada `launch-log`).
+pub(crate) fn record_launch_log(user_id: Option<i64>, level: &str, step: &str, msg: &LogMsg) {
+    let ts_ms = now_ms();
+    if let Ok(mut ring) = global_launch_log().lock() {
+        ring.push(ts_ms, user_id, level, step, msg);
+        // Sempre nesta ordem (anel, depois arquivo), como no Clear.
+        if let (Ok(mut slot), Some(line)) = (console_file().lock(), ring.lines.back().cloned()) {
+            if let Some(file) = slot.as_mut() {
+                file.append(&line, &ring);
+            }
+        }
+    }
+}
+
+/// As linhas guardadas depois de `since` (todas sem ele).
+pub(crate) fn launch_log_since(since: Option<u64>) -> Vec<LaunchLogLine> {
+    global_launch_log().lock().map(|ring| ring.since(since)).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod console_file_tests {
+    use super::*;
+
+    const HOUR: u64 = 3_600_000;
+
+    fn dir(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("mpr-console-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn line(ring: &mut LaunchLogRing, ts: u64, text: &'static str) {
+        ring.push(ts, None, "info", "remote", &LogMsg::new(text));
+    }
+
+    /// Pedido do dono (08/12/2026): o Console não some ao fechar o app.
+    #[test]
+    fn lines_survive_a_restart_and_keep_counting_from_where_they_were() {
+        let d = dir("restart");
+        let path = d.join(CONSOLE_FILE);
+        let now = 100 * HOUR;
+        let mut ring = LaunchLogRing::new(10);
+        let mut file = ConsoleFile::open(path.clone(), &mut ring, now);
+        for n in 0..3 {
+            line(&mut ring, now + n, "Waiting");
+            file.append(ring.since(None).last().unwrap(), &ring);
+        }
+        let mut again = LaunchLogRing::new(10);
+        line(&mut again, now + 10, "Started before the file was read");
+        let _ = ConsoleFile::open(path, &mut again, now + 20);
+        let lines = again.since(None);
+        assert_eq!(lines.iter().map(|l| l.seq).collect::<Vec<_>>(), vec![1, 2, 3, 4], "old lines first, then the new one, numbers keep growing");
+        assert_eq!(lines[3].message, "Started before the file was read");
+    }
+
+    /// 24 horas e não mais: o que passou disso sai ao abrir e enquanto o app roda.
+    #[test]
+    fn lines_older_than_a_day_go_away() {
+        let d = dir("day");
+        let path = d.join(CONSOLE_FILE);
+        let start = 100 * HOUR;
+        let mut ring = LaunchLogRing::new(10);
+        let mut file = ConsoleFile::open(path.clone(), &mut ring, start);
+        line(&mut ring, start, "Old");
+        file.append(ring.since(None).last().unwrap(), &ring);
+        line(&mut ring, start + 23 * HOUR, "Young");
+        file.append(ring.since(None).last().unwrap(), &ring);
+        ring.prune(start + 25 * HOUR);
+        assert_eq!(ring.since(None).iter().map(|l| l.message.as_str()).collect::<Vec<_>>(), vec!["Young"]);
+        let mut reopened = LaunchLogRing::new(10);
+        let _ = ConsoleFile::open(path, &mut reopened, start + 25 * HOUR);
+        assert_eq!(reopened.since(None).iter().map(|l| l.message.as_str()).collect::<Vec<_>>(), vec!["Young"]);
+    }
+
+    /// Auditoria 08/12/2026 (V3): com o app aberto e quieto, a linha velha sai
+    /// do arquivo pelo relógio, sem esperar linha nova.
+    #[test]
+    fn an_idle_console_still_drops_lines_past_a_day() {
+        let d = dir("idle");
+        let path = d.join(CONSOLE_FILE);
+        let mut ring = LaunchLogRing::new(10);
+        let mut file = ConsoleFile::open(path.clone(), &mut ring, HOUR);
+        line(&mut ring, HOUR, "Old");
+        file.append(ring.since(None).last().unwrap(), &ring);
+        assert!(std::fs::read_to_string(&path).unwrap().contains("Old"));
+        file.expire(&mut ring, HOUR + 23 * HOUR).unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().contains("Old"), "still inside the day");
+        file.expire(&mut ring, HOUR + 25 * HOUR).unwrap();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("Old"));
+        assert!(ring.since(None).is_empty());
+    }
+
+    /// V3: o Clear que não consegue apagar o arquivo avisa, em vez de calar.
+    #[test]
+    fn a_clear_that_cannot_rewrite_the_file_says_so() {
+        let d = dir("clear-fail");
+        let path = d.join(CONSOLE_FILE);
+        let mut ring = LaunchLogRing::new(10);
+        let mut file = ConsoleFile::open(path.clone(), &mut ring, HOUR);
+        line(&mut ring, HOUR, "Keep me");
+        file.append(ring.since(None).last().unwrap(), &ring);
+        // O temporário vira uma pasta: a escrita dele falha.
+        let tmp = path.with_extension("jsonl.tmp");
+        std::fs::create_dir_all(tmp.join("x")).unwrap();
+        // E o arquivo, uma pasta com conteúdo: nem renomear nem apagar.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir_all(path.join("x")).unwrap();
+        assert!(file.clear(&mut ring).is_err());
+        assert!(ring.since(None).is_empty(), "the screen is cleared anyway");
+    }
+
+    /// V3: o `rename` falhando (antivírus segurando o arquivo), o arquivo é
+    /// apagado direto e o temporário não fica para trás.
+    #[test]
+    fn a_failed_rename_falls_back_to_deleting_the_file() {
+        let d = dir("rename-fail");
+        let path = d.join(CONSOLE_FILE);
+        let tmp = path.with_extension("jsonl.tmp");
+        std::fs::write(&path, "old").unwrap();
+        std::fs::write(&tmp, "").unwrap();
+        assert!(replace_file(&tmp, &path, &mut |_, _| Err(std::io::Error::other("held"))).is_ok());
+        assert!(!path.exists(), "the old file is gone");
+        assert!(!tmp.exists(), "no temp file left behind");
+    }
+
+    #[test]
+    fn clear_empties_the_screen_and_the_file() {
+        let d = dir("clear");
+        let path = d.join(CONSOLE_FILE);
+        let mut ring = LaunchLogRing::new(10);
+        let mut file = ConsoleFile::open(path.clone(), &mut ring, HOUR);
+        line(&mut ring, HOUR, "Something");
+        file.append(ring.since(None).last().unwrap(), &ring);
+        file.clear(&mut ring).unwrap();
+        assert!(ring.since(None).is_empty());
+        let mut reopened = LaunchLogRing::new(10);
+        let _ = ConsoleFile::open(path, &mut reopened, HOUR);
+        assert!(reopened.since(None).is_empty());
+        line(&mut ring, HOUR + 1, "After");
+        assert!(ring.since(None)[0].seq > 1, "in the same run, numbers never repeat after a clear (the screen hides by number)");
+    }
+
+    #[test]
+    fn the_file_has_a_size_ceiling_and_never_keeps_a_cookie() {
+        let d = dir("cap");
+        let path = d.join(CONSOLE_FILE);
+        let mut ring = LaunchLogRing::new(50);
+        let mut file = ConsoleFile::open(path.clone(), &mut ring, HOUR);
+        let secret = format!("x {COOKIE_MARKER}ABCDEF y");
+        for n in 0..400u64 {
+            ring.push(HOUR + n, None, "info", "remote", &LogMsg::raw(secret.clone()));
+            file.append(ring.since(None).last().unwrap(), &ring);
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("ABCDEF"), "the cookie never reaches the disk");
+        assert!(text.lines().count() <= 50 + COMPACT_EVERY, "rewritten from the ring before it grows past it");
+        assert!(text.len() as u64 <= MAX_FILE_BYTES);
+    }
+
+    /// Auditoria 08/12/2026 (V1): linhas gravadas antes da correção com o
+    /// código de um servidor privado saem limpas do arquivo ao abrir o app.
+    #[test]
+    fn opening_cleans_private_server_codes_written_before() {
+        let d = dir("vip-migrate");
+        let path = d.join(CONSOLE_FILE);
+        std::fs::write(&path, "{\"seq\":3,\"tsMs\":3600000,\"userId\":1,\"level\":\"info\",\"step\":\"s\",\"key\":\"Account {{n}} — place {{place}} ({{target}})\",\"params\":{\"target\":\"server vip:CODE123\"},\"message\":\"Account 1/3 — place 9 (server vip:CODE123)\"}
+").unwrap();
+        let mut ring = LaunchLogRing::new(10);
+        let _ = ConsoleFile::open(path.clone(), &mut ring, HOUR);
+        let lines = ring.since(None);
+        assert_eq!(lines.len(), 1, "the line stays, without the code");
+        assert!(!lines[0].message.contains("CODE123"), "{}", lines[0].message);
+        assert!(!lines[0].params.as_ref().unwrap().to_string().contains("CODE123"));
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("CODE123"), "rewritten on disk");
+    }
+
+    #[test]
+    fn a_broken_file_is_skipped_line_by_line() {
+        let d = dir("broken");
+        let path = d.join(CONSOLE_FILE);
+        std::fs::write(&path, "not json
+{\"seq\":7,\"tsMs\":3600000,\"userId\":null,\"level\":\"info\",\"step\":\"s\",\"key\":null,\"params\":null,\"message\":\"ok\"}
+").unwrap();
+        let mut ring = LaunchLogRing::new(10);
+        let _ = ConsoleFile::open(path, &mut ring, HOUR);
+        let lines = ring.since(None);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].seq, 7);
+    }
+}
+
+#[cfg(test)]
+mod launch_log_ring_tests {
+    use super::*;
+
+    fn push(ring: &mut LaunchLogRing, n: i64) {
+        ring.push(n as u64, Some(n), "info", "step", &log_msg!("Waiting {{seconds}}s", seconds = n));
+    }
+
+    #[test]
+    fn lines_come_back_in_order_with_growing_sequence_numbers() {
+        let mut ring = LaunchLogRing::new(10);
+        for n in 1..=3 {
+            push(&mut ring, n);
+        }
+        let all = ring.since(None);
+        assert_eq!(all.iter().map(|l| l.seq).collect::<Vec<_>>(), vec![1, 2, 3]);
+        assert_eq!(all[2].message, "Waiting 3s");
+        assert_eq!(all[2].key.as_deref(), Some("Waiting {{seconds}}s"));
+    }
+
+    #[test]
+    fn the_oldest_lines_leave_when_the_ring_is_full() {
+        let mut ring = LaunchLogRing::new(3);
+        for n in 1..=5 {
+            push(&mut ring, n);
+        }
+        assert_eq!(ring.since(None).iter().map(|l| l.seq).collect::<Vec<_>>(), vec![3, 4, 5]);
+    }
+
+    #[test]
+    fn since_returns_only_newer_lines_and_survives_eviction() {
+        let mut ring = LaunchLogRing::new(3);
+        for n in 1..=5 {
+            push(&mut ring, n);
+        }
+        assert_eq!(ring.since(Some(4)).iter().map(|l| l.seq).collect::<Vec<_>>(), vec![5]);
+        assert!(ring.since(Some(5)).is_empty());
+        // Um `since` mais velho que o anel devolve o que ainda existe.
+        assert_eq!(ring.since(Some(1)).len(), 3);
+    }
+
+    #[test]
+    fn a_debug_line_is_stored_with_its_level() {
+        let mut ring = LaunchLogRing::new(4);
+        ring.push(1, None, "debug", "memory", &LogMsg::new("Memory trim scheduled"));
+        assert_eq!(ring.since(None)[0].level, "debug");
+    }
+
+    #[test]
+    fn a_webhook_or_bearer_token_is_never_stored() {
+        let mut ring = LaunchLogRing::new(5);
+        ring.push(
+            1,
+            None,
+            "error",
+            "discord",
+            &LogMsg::raw("POST https://discord.com/api/webhooks/123456789012345678/AbC-dEf_123 failed"),
+        );
+        ring.push(
+            2,
+            None,
+            "error",
+            "discord",
+            &log_msg!("Failed: {{reason}}", reason = "to https://discordapp.com/api/webhooks/1/ZZtop-xy_9".to_string()),
+        );
+        ring.push(3, None, "error", "auth", &LogMsg::raw("Authorization: Bearer eyJhbGciOi.abc.def rejected"));
+        let dump = serde_json::to_string(&ring.since(None)).unwrap();
+        assert!(!dump.contains("AbC-dEf_123"), "{dump}");
+        assert!(!dump.contains("123456789012345678"), "{dump}");
+        assert!(!dump.contains("ZZtop-xy_9"), "{dump}");
+        assert!(!dump.contains("eyJhbGciOi"), "{dump}");
+        assert!(dump.contains("POST [webhook] failed"), "{dump}");
+        assert!(dump.contains("Bearer [token] rejected"), "{dump}");
+    }
+
+    #[test]
+    fn a_cookie_in_a_param_or_in_raw_text_is_never_stored() {
+        let cookie = "_|WARNING:-DO-NOT-SHARE-THIS.--Sharing-this-will-allow-someone-to-log-in-as-you|_ABCDEF123";
+        let mut ring = LaunchLogRing::new(5);
+        ring.push(1, Some(1), "error", "auth", &log_msg!("Failed: {{reason}}", reason = format!("bad {cookie} end")));
+        ring.push(2, Some(1), "error", "auth", &LogMsg::raw(format!("Roblox said {cookie}")));
+        ring.push(
+            3,
+            Some(1),
+            "error",
+            "auth",
+            &log_msg!("Failed: {{reason}}", reason = log_msg!("Nested {{c}}", c = cookie.to_string())),
+        );
+        let dump = serde_json::to_string(&ring.since(None)).unwrap();
+        assert!(!dump.contains("ABCDEF123"), "{dump}");
+        assert!(!dump.contains("DO-NOT-SHARE"), "{dump}");
+        assert!(dump.contains("[hidden]"));
+        assert!(dump.contains("bad [hidden] end"));
+    }
+}
+
+
 #[cfg(test)]
 mod log_msg_tests {
     use super::*;
+
+    /// Auditoria 08/12/2026 (V1): o código de um servidor privado nunca fica
+    /// no anel nem no arquivo, venha de onde vier o texto.
+    #[test]
+    fn private_server_codes_are_hidden() {
+        let cases = [
+            ("Account 1 (server vip:ABC123)", "Account 1 (server vip:[hidden])"),
+            ("join VIP:Zz-9_x now", "join VIP:[hidden] now"),
+            ("https://www.roblox.com/games/1/x?privateServerLinkCode=SECRET&a=b", "https://www.roblox.com/games/1/x?privateServerLinkCode=[hidden]"),
+            ("roblox://placeId=1&linkCode=SECRET", "roblox://placeId=1&linkCode=[hidden]"),
+            ("accessCode=SECRET, next", "accessCode=[hidden], next"),
+            ("https://www.roblox.com/share?code=SECRET&type=Server", "https://www.roblox.com/share?code=[hidden]"),
+        ];
+        for (input, want) in cases {
+            assert_eq!(redact_secrets(input), want, "{input}");
+        }
+        assert_eq!(redact_secrets("vip: nothing after"), "vip: nothing after", "no value, nothing to hide");
+        assert_eq!(redact_secrets("public server"), "public server");
+    }
 
     #[test]
     fn the_english_message_has_the_values_in_place() {

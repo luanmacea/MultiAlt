@@ -85,7 +85,7 @@ describe("feature flags (VITE_ENABLE_*)", () => {
     expect(flags.ENABLE_WEBSERVER).toBe(true);
     expect(flags.ENABLE_AVATAR_BATCH).toBe(true);
     expect(flags.ENABLE_ACCOUNT_GENERATOR).toBe(false);
-    expect(flags.ENABLE_HELP_BUTTON).toBe(false);
+    expect(flags.ENABLE_HELP_BUTTON).toBe(true);
     expect(flags.ENABLE_GROUPS).toBe(true);
   });
 

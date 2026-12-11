@@ -9,7 +9,7 @@
         ["UpdaterFeatureChannel", "$EDITION"],
         ["AccountJoinDelay", "8"],
         ["AsyncJoin", "false"],
-        ["WaitForGameJoin", "true", "Multi-launch: start the next account as soon as the previous one is in the game (never before AccountJoinDelay's 8 s floor, at most 20 s)"],
+        ["WaitForGameJoin", "true", "Multi-launch: start the next account as soon as the previous one is in the game (never before AccountJoinDelay, or 8 s if the delay is longer; at most 20 s)"],
         ["ClearRobloxSignInBeforeLaunch", "true", "Before a launch with no Roblox client open, remove the last signed-in account from Roblox's appStorage.json (the name a captcha could show)"],
         ["WrongAccountQueue", "ask", "Multi-launch: when a client opens as a different Roblox account, ask whether to keep launching (ask), keep launching (continue) or stop the queue (stop)"],
         ["EnableMultiRbx", "true", "Launch: keep several Roblox clients open at once, wherever they are opened from, while this app is open"],
@@ -52,6 +52,7 @@
         ["GridAlign", "start", "Where the window grid starts on each monitor: start (top-left corner) or center"],
         ["StartOnPCStartup", "false"],
         ["MinimizeToTray", "false"],
+        ["SecureDns", "false", "Ask Cloudflare/Google DNS-over-HTTPS for Roblox addresses (MultiAlt and its login browser only), falling back to the Windows DNS"],
         ["ThemeWindowsNavbar", "true"],
         ["RestrictedBackgroundStyle", "warp"],
         ["ShowProTags", "true", "PRO build: show the PRO tag on features you can use (tags on locked features always show)"],
@@ -223,7 +224,7 @@
         ["SignupUsernamePrefix", ""],
         ["SignupUsernameNumbered", "false"],
         ["SignupUsernameNext", "1"],
-        ["SignupAutoSubmit", "true"]
+        ["SignupLowerLockRisk", "false"]
       ]
     },
     {
@@ -266,7 +267,8 @@
       "rows": [
         ["PersistentProfile", "false"],
         ["StealthMode", "true"],
-        ["ManualBinaryPath", ""]
+        ["ManualBinaryPath", ""],
+        ["ImportLowerLockRisk", "false"]
       ]
     },
     {

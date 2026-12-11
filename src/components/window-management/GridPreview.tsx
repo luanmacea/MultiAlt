@@ -15,6 +15,7 @@ const PLAN_KEYS: readonly string[] = [
   "ClientWindowWidth",
   "ClientWindowHeight",
   "GridAutoFit",
+  "GridKeepLandscape",
 ];
 
 /** Células desenhadas no máximo: além disso a prévia vira poeira. */

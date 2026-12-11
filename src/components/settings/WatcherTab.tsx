@@ -4,11 +4,10 @@ import * as platform from "../../utils/platform";
 import { useTr } from "../../i18n/text";
 import { SettingsCallout, SettingsPane } from "./settingsLayout";
 import { type UseSettingsReturn } from "../../hooks/useSettings";
-import { Divider } from "../ui/Divider";
 import { NumberField } from "../ui/NumberField";
-import { SectionLabel } from "../ui/SectionLabel";
 import { TextField } from "../ui/TextField";
 import { Toggle } from "../ui/Toggle";
+import { SettingsGroup } from "./SettingsGroup";
 
 /**
  * Settings › Watcher: as regras do laço de `src-tauri/src/commands/watcher.rs`.
@@ -57,7 +56,7 @@ export function WatcherTab({ s }: { s: UseSettingsReturn }) {
         <p>{t("Memory and window title checks only start 30 seconds after a client opens.")}</p>
       </SettingsCallout>
 
-      <SectionLabel>Scanner</SectionLabel>
+      <SettingsGroup id="watcher-scanner" title={t("Scanner")}>
       <Toggle
         label="Turn on the Watcher"
         description="Starts the scan loop. With it off, nothing below runs."
@@ -85,8 +84,8 @@ export function WatcherTab({ s }: { s: UseSettingsReturn }) {
         />
       )}
 
-      <Divider></Divider>
-      <SectionLabel aside={undefined}>Connection</SectionLabel>
+      </SettingsGroup>
+      <SettingsGroup id="watcher-connection" title={t("Connection")} aside={undefined}>
       <Toggle
         label="Close when the connection drops"
         description="Closes a client that reports a lost connection and stays that way past the timeout below."
@@ -106,8 +105,8 @@ export function WatcherTab({ s }: { s: UseSettingsReturn }) {
         disabled={!offlineRule}
       />
 
-      <Divider />
-      <SectionLabel>Process Behavior</SectionLabel>
+      </SettingsGroup>
+      <SettingsGroup id="watcher-process-behavior" title={t("Process Behavior")}>
       <Toggle
         label="Close on a beta build"
         description="Closes a client that lands on the Roblox Beta app instead of staying in the game."
@@ -121,8 +120,8 @@ export function WatcherTab({ s }: { s: UseSettingsReturn }) {
         onChange={flip("CloseIfNotResponding")}
       />
 
-      <Divider />
-      <SectionLabel>Memory and title</SectionLabel>
+      </SettingsGroup>
+      <SettingsGroup id="watcher-memory-and-title" title={t("Memory and title")}>
       <Toggle
         label="Close when memory is low"
         description="Closes a client whose memory drops below the threshold, the usual sign of one that froze."
@@ -158,6 +157,7 @@ export function WatcherTab({ s }: { s: UseSettingsReturn }) {
       />
 
       <MovedToWindowManagement what={t("Keep window positions")} />
+      </SettingsGroup>
     </SettingsPane>
   );
 }

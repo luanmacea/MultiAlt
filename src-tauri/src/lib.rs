@@ -15,17 +15,23 @@ mod log_msg;
 mod api;
 mod chromium;
 mod data;
+mod discord_presence;
 mod ipc_guard;
 mod license;
+// Mods de aparência (docs/features/mods.md), nas duas builds.
+mod mods;
 mod nav_guard;
 #[cfg(feature = "nexus")]
 mod nexus;
 mod platform;
 mod python;
 mod roblox_log;
+mod run_progress;
 mod uninstall;
 #[cfg(target_os = "windows")]
 mod webview_recovery;
+#[cfg(target_os = "windows")]
+mod window_drag;
 
 use std::path::Path;
 use std::collections::{HashMap, HashSet};
@@ -52,7 +58,7 @@ use data::settings::{
 };
 use data::versions::{get_versions_catalog_path, VersionsCatalogStore};
 use data::avatars::AvatarStore;
-use data::settings::get_avatars_path;
+use data::settings::{get_avatars_path, get_notes_path};
 
 // ── Comandos (fragmentos `include!`, ver o topo) ───────────────────────────
 // Nas duas builds.
@@ -65,6 +71,7 @@ include!("commands/agreements.rs");
 include!("commands/announcements.rs");
 include!("commands/backups.rs");
 include!("commands/botting.rs");
+include!("commands/cleanup.rs");
 include!("commands/cli.rs");
 include!("commands/client_health.rs");
 include!("commands/clipboard.rs");
@@ -82,13 +89,19 @@ include!("commands/installer_guard.rs");
 include!("commands/isolation.rs");
 include!("commands/keep_awake.rs");
 include!("commands/launch.rs");
+include!("commands/launch_batch_server.rs");
 include!("commands/launch_memory.rs");
+include!("commands/launch_retry.rs");
+include!("commands/launch_rate_limit.rs");
+include!("commands/autostart_args.rs");
+include!("commands/auto_clicker.rs");
 include!("commands/launch_presets.rs");
 include!("commands/launch_shared.rs");
 include!("commands/moderation.rs");
 include!("commands/pc_specs.rs");
 include!("commands/platform_info.rs");
 include!("commands/problem_report.rs");
+include!("commands/process_usage.rs");
 include!("commands/quick_login.rs");
 include!("commands/recent_games.rs");
 include!("commands/recheck_invalid.rs");
@@ -103,6 +116,8 @@ include!("commands/usage_report.rs");
 include!("commands/versions.rs");
 include!("commands/watcher.rs");
 include!("commands/window_checkup.rs");
+// Vaga fixa / fora da grade / preencher por conta e o "desfazer arrumação" (grátis).
+include!("commands/window_layout.rs");
 include!("commands/window_minimize.rs");
 // Foto da janela de uma conta (pré-visualização do AFK clicks e do editor de gravações).
 include!("commands/window_snapshot.rs");
@@ -110,17 +125,35 @@ include!("commands/window_snapshot.rs");
 include!("commands/session_watch.rs");
 // Avatares grátis: catálogo, avatares salvos e o lote (as duas builds desde 03/12/2026).
 include!("commands/avatars.rs");
+// Página Notes: abas, PIN de tela, .txt (as duas builds).
+include!("commands/notes.rs");
+// Fileiras do Descobrir no formato da página Charts (as duas builds).
+include!("commands/discover_charts.rs");
+// Gêneros do Descobrir (lote RAM+, onda 7; as duas builds).
+include!("commands/game_genres.rs");
+// Página Mods: pacotes de aparência na pasta de versão do Roblox (as duas builds).
+include!("commands/mods.rs");
 // Actions › "Check Accounts" e "Make Friends" em lote (as duas builds desde 03/12/2026).
 include!("commands/account_check.rs");
+// Checagens automáticas desligadas por padrão: termos pendentes e varredura (lote RAM+, onda 6).
+include!("commands/auto_checks.rs");
+// "Check emails" em lote, e-mail mascarado (lote RAM+, onda 6).
+include!("commands/email_check.rs");
 include!("commands/friend_link.rs");
 // Aba Webview da Choose Game: o roblox.com logado na conta (as duas builds desde 03/12/2026).
 include!("commands/roblox_web.rs");
 // Relatório "Check account" de uma conta (as duas builds desde 03/12/2026).
 include!("commands/account_report.rs");
+include!("commands/cpu_control.rs");
+include!("commands/live_measure.rs");
+// Preview ao vivo da Sessão (grátis, 06/12/2026): motor DWM com dono `Session`.
+include!("commands/session_preview.rs");
+include!("commands/memory_ceiling.rs");
+include!("commands/memory_growth.rs");
 
 // Só na grátis: os moldes vazios que respondem no lugar dos arquivos PRO.
-include!("commands/cpu_control_free_stub.rs");
-include!("commands/memory_ceiling_free_stub.rs");
+include!("commands/launch_settle_free_stub.rs");
+include!("commands/advanced_client_settings_free_stub.rs");
 include!("commands/recordings_free_stub.rs");
 include!("commands/webhook_free_stub.rs");
 
@@ -130,9 +163,26 @@ fn live_cleanup() {}
 /// Nanossegundos do relógio de parede desde 1970. Serve para nomes que não se
 /// repetem (pastas e arquivos temporários dos testes) e de semente quando a
 /// fonte de aleatoriedade do sistema falha. Relógio antes de 1970 vira 0.
+///
+/// Nunca devolve o mesmo valor duas vezes no processo: o relógio do Windows
+/// avança em passos de ~0,5 ms, e dois testes em paralelo recebiam o mesmo nome
+/// de arquivo (mesmo `.json.tmp`), e um deles falhava ao gravar.
 pub(crate) fn unix_nanos() -> u128 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST: AtomicU64 = AtomicU64::new(0);
     let now = std::time::SystemTime::now();
-    now.duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos())
+    let wall = now.duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
+    // Parte baixa de 64 bits basta para ordenar; a alta vem do relógio.
+    let high = wall >> 64;
+    let low = wall as u64;
+    let mut prev = LAST.load(Ordering::Relaxed);
+    loop {
+        let next = low.max(prev.saturating_add(1));
+        match LAST.compare_exchange_weak(prev, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return (high << 64) | u128::from(next),
+            Err(seen) => prev = seen,
+        }
+    }
 }
 
 /// O que o app desfaz do Multi Roblox quando fecha.
@@ -158,6 +208,25 @@ fn exit_cleanup_plan(multi_rbx_enabled: bool, roblox_clients: usize) -> ExitClea
         return ExitCleanup::Nothing;
     }
     ExitCleanup::ReleaseSingleton
+}
+
+/// A coarse Windows clock gave two parallel tests the same temp-file name.
+#[cfg(test)]
+mod unix_nanos_tests {
+    use super::*;
+
+    #[test]
+    fn every_call_from_any_thread_returns_a_different_value() {
+        let handles: Vec<_> = (0..4)
+            .map(|_| std::thread::spawn(|| (0..5000).map(|_| unix_nanos()).collect::<Vec<_>>()))
+            .collect();
+        let mut all = std::collections::HashSet::new();
+        for h in handles {
+            for n in h.join().unwrap() {
+                assert!(all.insert(n), "unix_nanos returned {n} twice");
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -422,6 +491,20 @@ fn cleanup_multi_roblox_on_exit(app: &AppHandle<Wry>) {
     }
 }
 
+/// Ao fechar: grava a lista de contas se a última gravação tinha falhado (a
+/// memória pode ter uma senha ou um cookie que o disco não tem). Sem falha
+/// pendente não grava nada.
+fn flush_accounts_on_exit(app: &AppHandle<Wry>) {
+    let Some(store) = app.try_state::<AccountStore>() else {
+        return;
+    };
+    match store.flush_unsaved_on_exit() {
+        Some(Ok(())) => eprintln!("Saved the pending account changes before closing"),
+        Some(Err(e)) => eprintln!("Could not save the pending account changes before closing: {e}"),
+        None => {}
+    }
+}
+
 /// Os ganchos de saída rodaram? O Tauri manda `ExitRequested` e depois `Exit`;
 /// o que estiver aqui roda uma vez só, no primeiro dos dois que chegar.
 static EXIT_HOOKS_DONE: AtomicBool = AtomicBool::new(false);
@@ -432,13 +515,19 @@ fn on_app_exit(app: &AppHandle<Wry>) {
     if EXIT_HOOKS_DONE.swap(true, Ordering::SeqCst) {
         return;
     }
+    // Primeiro: gravação de contas que falhou e ainda não foi refeita. Não
+    // fecha nada, só grava (RAM+ item B).
+    flush_accounts_on_exit(app);
     python::shutdown_on_exit();
     live_cleanup();
+    session_preview_cleanup();
     // O foco e o controle de CPU leem o rastreamento: vêm antes da limpeza
     // do Multi Roblox, que o esvazia.
     #[cfg(target_os = "windows")]
     {
         release_focus_follow_on_exit(app);
+        // O teste do "medir ao vivo" em andamento volta antes de o controle de CPU soltar os clientes.
+        live_measure_release_on_exit(app);
         release_cpu_control_on_exit(app);
         restore_roblox_settings_on_exit(app);
         cleanup_multi_roblox_on_exit(app);
@@ -491,6 +580,8 @@ fn leave_webview_safe_mode(app: AppHandle<Wry>) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         webview_recovery::leave_safe_mode()?;
+        // `restart()` não manda `RunEvent::Exit`: grava antes o pendente das contas.
+        flush_accounts_on_exit(&app);
         app.restart();
     }
     #[cfg(not(target_os = "windows"))]
@@ -504,7 +595,71 @@ fn leave_webview_safe_mode(app: AppHandle<Wry>) -> Result<(), String> {
 /// nome novo, quem já tinha a opção ligada ficaria com duas
 /// (docs/rebrand-multialt.md).
 fn autostart_plugin() -> tauri::plugin::TauriPlugin<Wry> {
-    tauri_plugin_autostart::Builder::new().app_name("Roblox Account Manager").build()
+    // `--autostart`: o app sabe que foi o Windows que o abriu
+    // (commands/autostart_args.rs, preset de inicialização).
+    tauri_plugin_autostart::Builder::new()
+        .app_name("Roblox Account Manager")
+        .arg(AUTOSTART_ARG)
+        .build()
+}
+
+/// Janela do app numa cópia de teste (pasta de dados forçada): perfil do
+/// WebView2 dentro da pasta dela, para o teste nunca mexer no localStorage do
+/// app do dono. No app normal não muda nada.
+pub(crate) fn with_test_webview_profile<'a, R: tauri::Runtime, M: Manager<R>>(
+    builder: tauri::WebviewWindowBuilder<'a, R, M>,
+) -> tauri::WebviewWindowBuilder<'a, R, M> {
+    match data::settings::forced_webview_base() {
+        Some(base) => builder.data_directory(base.join("EBWebView")),
+        None => builder,
+    }
+}
+
+/// A janela principal. Sai do tauri.conf.json (`create: false`) e é criada
+/// aqui para passar por [`with_test_webview_profile`].
+fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
+    let config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|w| w.label == "main")
+        .cloned()
+        .expect("tauri.conf.json has the main window");
+    let builder = with_test_webview_profile(tauri::WebviewWindowBuilder::from_config(app, &config)?);
+    // Cópia de teste dirigida por um driver (E2E, boot check): a janela nasce sem foco e é minimizada logo em
+    // seguida, para o teste nunca ficar na frente de quem está jogando. Sem a variável, nada muda.
+    let minimized = test_minimized_requested(std::env::var_os(TEST_MINIMIZED_ENV).as_deref(), data::settings::data_dir_is_forced());
+    let builder = if minimized { builder.focused(false) } else { builder };
+    let window = builder.build()?;
+    if minimized {
+        let _ = window.minimize();
+    }
+    Ok(())
+}
+
+/// Variável que só os drivers de teste ligam (`.github/scripts/spawn-minimized.mjs`).
+const TEST_MINIMIZED_ENV: &str = "MULTIALT_TEST_MINIMIZED";
+
+/// A janela principal abre minimizada e sem foco? Só com `MULTIALT_TEST_MINIMIZED=1` **e** a pasta de dados
+/// forçada (`RAM_DATA_DIR`, ou seja, uma cópia de teste): num app de verdade, a variável sozinha não faz nada.
+fn test_minimized_requested(flag: Option<&std::ffi::OsStr>, data_dir_forced: bool) -> bool {
+    data_dir_forced && flag.is_some_and(|v| v == "1")
+}
+
+#[cfg(test)]
+mod test_minimized_tests {
+    use super::test_minimized_requested;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn only_a_forced_data_folder_with_the_flag_set_to_1_opens_minimized() {
+        assert!(test_minimized_requested(Some(OsStr::new("1")), true));
+        assert!(!test_minimized_requested(Some(OsStr::new("1")), false), "an installed app ignores the variable");
+        assert!(!test_minimized_requested(None, true));
+        assert!(!test_minimized_requested(Some(OsStr::new("0")), true));
+        assert!(!test_minimized_requested(Some(OsStr::new("")), true));
+    }
 }
 
 /// O contexto do app (config, ícones, telas embutidas): um só, para o app e
@@ -544,11 +699,16 @@ pub fn run() {
         Err(e) => eprintln!("Warning: Failed to check encryption: {e}"),
     }
 
-    let app = tauri::Builder::default()
-        // A instância única vem primeiro (exigência do plugin). A segunda
-        // cópia não abre janela: devolve a primeira à frente e passa os
-        // argumentos (`MultiAlt.exe --launch ...`).
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+    let builder = tauri::Builder::default();
+    // A instância única vem primeiro (exigência do plugin). A segunda
+    // cópia não abre janela: devolve a primeira à frente e passa os
+    // argumentos (`MultiAlt.exe --launch ...`). Com a pasta de dados forçada
+    // (`RAM_DATA_DIR`: testes, driver E2E, boot check) a cópia roda sozinha:
+    // nunca entrega nada ao app aberto no PC, que tem outra pasta (04/12/2026).
+    let builder = if data::settings::data_dir_is_forced() {
+        builder
+    } else {
+        builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             // A tela de desinstalação pede para esta cópia fechar (caminho
             // normal: nenhum cliente do Roblox fecha junto).
             if uninstall::app::wants_quit_for_uninstall(&args) {
@@ -558,6 +718,8 @@ pub fn run() {
             show_main_window(app);
             handle_cli_args(app, &args);
         }))
+    };
+    let app = builder
         .plugin(
             tauri_plugin_window_state::Builder::new()
                 .with_filter(ipc_guard::tracks_window_state)
@@ -588,11 +750,24 @@ pub fn run() {
             license::init();
             license::gate::reevaluate(license::now_unix(), false);
             license::spawn_refresh_loop();
+            // O Console das últimas 24 h volta para a tela (e passa a ir para o arquivo).
+            log_msg::init_launch_log_file(&data::settings::get_runtime_data_dir());
+            // DNS seguro (Settings › App › Network) logo depois da licença (que é sempre o primeiro passo), antes das outras chamadas de rede.
+            if let Ok(Some(value)) = app.state::<SettingsStore>().get(api::secure_dns::SETTING_SECTION, api::secure_dns::SETTING_KEY) {
+                api::secure_dns::apply_setting(&value);
+            }
+            // Erros de rede com a cadeia inteira na página Console (ticket 0051), sem cookie.
+            let net_app = app.handle().clone();
+            api::net_diag::set_sink(Box::new(move |level, line| emit_session_log(&net_app, level, "network", line)));
+            create_main_window(app.handle())?;
             // Conferir as sessões sozinho (as duas builds, ligado por padrão).
             start_session_watch(app.handle().clone());
+            start_auto_checks(app.handle().clone());
 
             // Avatares salvos (as duas builds desde 03/12/2026).
             app.manage(AvatarStore::new(get_avatars_path()));
+            // Bloco de notas (as duas builds).
+            app.manage(data::notes::NotesStore::new(get_notes_path()));
 
             #[cfg(target_os = "windows")]
             {
@@ -601,6 +776,10 @@ pub fn run() {
                 platform::windows::set_build_install_app_handle(app.handle().clone());
             }
             data::accounts::forward_vault_key_warning(app.handle(), &app.state::<AccountStore>());
+            data::accounts::watch_account_saves(app.handle(), &app.state::<AccountStore>());
+            // Perfis do site (aba Webview) de contas removidas que o WebView2
+            // ainda segurava: saem agora, antes de qualquer webview do site.
+            roblox_web::sweep_on_start(app.handle());
             // Fecha o que a execução anterior deixou aberto antes de o
             // monitor de quedas começar a anotar.
             start_session_history(app.handle());
@@ -619,6 +798,14 @@ pub fn run() {
             // `MultiAlt.exe --launch ...` com o app fechado: o pedido espera a
             // tela buscá-lo (`take_cli_command`).
             handle_cli_args(app.handle(), &std::env::args().collect::<Vec<_>>());
+            // A entrada "Iniciar com o Windows" de quem já a tinha ganha o
+            // `--autostart`; e, aberto por ela, o preset de inicialização (PRO)
+            // espera o atraso, as contas e a licença (commands/autostart_args.rs).
+            refresh_autostart_entry(app.handle());
+            start_startup_preset(app.handle().clone());
+            // Settings › Checks and cleanup: presos e build nova, os dois
+            // intervalos opcionais (desligados por padrão; nunca no launch).
+            start_cleanup_loops(app.handle().clone());
             #[cfg(target_os = "windows")]
             start_caption_color_loop(app.handle().clone());
 
@@ -659,6 +846,11 @@ pub fn run() {
                 }
                 Err(e) => eprintln!("Tray menu unavailable: {e}"),
             }
+
+            // Handler do Play do site apontando para uma build que sumiu: volta
+            // para uma instalada (sem nenhuma, só avisa no log). Nunca toca o canal.
+            #[cfg(target_os = "windows")]
+            tauri::async_runtime::spawn_blocking(platform::windows::repair_dangling_protocol_handler);
 
             // A lista de FastFlags permitidas se atualiza sozinha; o launch nunca espera.
             #[cfg(target_os = "windows")]
@@ -764,6 +956,7 @@ pub fn run() {
             validate_cookie,
             // commands/account_check.rs
             check_accounts,
+            check_accounts_email,
             // commands/account_profile.rs
             get_account_age_voice,
             get_account_sessions,
@@ -775,6 +968,7 @@ pub fn run() {
             // commands/afk_point_picker.rs
             afk_point_picker_done,
             afk_trigger_now,
+            afk_note_app_activity,
             get_afk_keys,
             get_afk_mode_status,
             set_afk_accounts,
@@ -788,16 +982,43 @@ pub fn run() {
             get_announcements,
             get_key_notices,
             open_announcement_link,
+            // commands/auto_clicker.rs
+            get_auto_clicker_status,
+            start_auto_clicker,
+            stop_auto_clicker,
             // commands/avatar_batch.rs
             avatar_apply_batch,
             avatar_cancel_batch,
             avatar_copy_to_accounts,
             get_avatar_batch_state,
+            // commands/mods.rs
+            mods_apply,
+            mods_import,
+            mods_inspect,
+            mods_list,
+            mods_remove_pack,
+            mods_reorder,
+            mods_restore,
+            mods_set_enabled,
+            // commands/notes.rs
+            notes_clear_pin,
+            notes_export_txt,
+            notes_get,
+            notes_import_txt,
+            notes_lock,
+            notes_save,
+            notes_set_pin,
+            notes_unlock,
             // commands/avatars.rs
             avatar_delete,
             avatar_free_catalog,
             avatar_list_saved,
             avatar_save,
+            // commands/game_genres.rs
+            get_game_genres,
+            // commands/discover_charts.rs
+            get_discover_sort_content,
+            get_discover_sorts,
             // commands/backups.rs
             backups_info,
             create_backup,
@@ -823,6 +1044,12 @@ pub fn run() {
             // commands/closed_clients.rs
             dismiss_closed_client,
             get_closed_clients,
+            // commands/cpu_control.rs
+            get_cpu_control_info,
+            // commands/live_measure.rs
+            live_measure_start,
+            live_measure_status,
+            live_measure_cancel,
             // commands/diagnostics.rs
             diagnose_mutex_holder,
             kill_legacy_ram_processes,
@@ -833,6 +1060,7 @@ pub fn run() {
             identify_external_client,
             // commands/fastflag_allowlist.rs
             get_fastflag_allowlist,
+            preview_fast_flags,
             // commands/friend_link.rs
             get_friend_link_state,
             make_selected_friends,
@@ -877,6 +1105,16 @@ pub fn run() {
             cmd_kill_roblox,
             focus_roblox_window,
             get_launch_queue,
+            get_launch_log,
+            clear_launch_log,
+            get_cleanup_gate,
+            find_stuck_processes,
+            close_stuck_processes,
+            measure_cleanup,
+            run_cleanup,
+            get_roblox_status,
+            get_roblox_client_card,
+            download_roblox_update,
             get_running_instances,
             launch_multiple,
             launch_roblox,
@@ -895,12 +1133,19 @@ pub fn run() {
             answer_multi_roblox_confirm,
             answer_multi_roblox_off,
             answer_outdated_version_confirm,
+            answer_roblox_build_unsupported,
+            answer_roblox_update_confirm,
             answer_version_conflict_confirm,
+            // commands/session_preview.rs
+            session_preview_set,
+            session_preview_clear,
             // commands/moderation.rs
             check_account_moderation,
             check_account_standing,
             // commands/pc_specs.rs
             get_pc_specs,
+            // commands/process_usage.rs
+            get_system_usage,
             // commands/platform_info.rs
             get_platform_capabilities,
             // commands/problem_report.rs
@@ -933,6 +1178,10 @@ pub fn run() {
             roblox_web::roblox_web_set_theme,
             roblox_web::roblox_web_set_zoom,
             roblox_web::roblox_web_site_presence,
+            // discord_presence.rs
+            discord_presence::get_discord_presence_status,
+            discord_presence::set_discord_presence,
+            discord_presence::stop_discord_presence,
             // commands/services.rs
             add_nexus_account,
             clear_nexus_log,
@@ -1005,6 +1254,7 @@ pub fn run() {
             versions_set_default,
             versions_set_label,
             versions_set_keep_outdated,
+            versions_third_party_hashes,
             versions_uninstall,
             // commands/watcher.rs
             start_watcher,
@@ -1012,6 +1262,13 @@ pub fn run() {
             // commands/window_checkup.rs
             plan_window_grid,
             run_window_checkup,
+            // commands/window_layout.rs
+            set_account_window_placement,
+            undo_window_arrange,
+            window_arrange_undo_available,
+            bring_all_windows_to_front,
+            set_account_window_shrunk,
+            account_window_shrunk,
             // commands/window_minimize.rs
             minimize_all_except,
             // commands/window_snapshot.rs
@@ -1040,7 +1297,10 @@ pub fn run() {
             data::accounts::undo_remove_accounts,
             data::accounts::unlock_accounts,
             data::accounts::update_account,
+            data::accounts::set_main_account,
             data::accounts::vault_key_warning,
+            data::accounts::account_save_failure,
+            data::accounts::retry_account_save,
             data::accounts::verify_app_password,
             // data/game_lists.rs
             data::game_lists::get_game_lists,
@@ -1067,6 +1327,10 @@ pub fn run() {
             // data/settings/reset.rs
             data::settings::reset_settings_to_default,
             data::settings::undo_settings_reset,
+            // data/settings/share_code.rs
+            data::settings::export_settings_code,
+            data::settings::preview_settings_code,
+            data::settings::apply_settings_code,
             // license/commands.rs
             license::commands::license_activate,
             license::commands::license_refresh,

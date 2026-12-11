@@ -148,12 +148,15 @@ describe("VersionsTab contract — [Versions] keys", () => {
     await expectSaved("Versions", key, String(!on));
   });
 
-  it("credits latte-soft/rdd and weao.xyz", async () => {
+  // 09/12/2026 (decisão do dono, de propósito): os números e datas vêm do
+  // Roblox; a lista de terceiros só é citada, sem link, e só pedida num clique.
+  it("credits latte-soft/rdd and says where the version list comes from", async () => {
     renderTab();
     expect(await screen.findByRole("link", { name: "latte-soft/rdd" })).toHaveAttribute(
       "href",
       "https://github.com/latte-soft/rdd"
     );
-    expect(screen.getByRole("link", { name: "weao.xyz" })).toHaveAttribute("href", "https://weao.xyz");
+    expect(screen.getByText(/Version numbers and dates come from Roblox/)).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /weao/i })).not.toBeInTheDocument();
   });
 });

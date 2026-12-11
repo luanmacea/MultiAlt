@@ -137,6 +137,8 @@ async fn check_one_account(
     match session {
         Ok(SessionCheck::Valid(_)) => {
             let _ = state.set_valid(user_id, true);
+            // A conta respondeu: as leituras de fundo param de esperar por ela (ideia 5).
+            READ_BACKOFF.note_answered(user_id);
             // Só informa o painel e a linha da conta: falha aqui não muda o resultado.
             let _ = fetch_standing(state, app, user_id, client.clone()).await;
         }

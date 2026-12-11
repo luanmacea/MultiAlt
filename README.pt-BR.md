@@ -85,7 +85,7 @@ Baixe só deste repositório. Os arquivos `zz-…sig` da [página da release](ht
 | :--- | :--- |
 | Atualização automática | Procura versões novas e se atualiza sozinho |
 | Temas | Editor de tema embutido: cores, estilo de botão e fontes, com presets exportáveis |
-| Idiomas | Inglês, português e espanhol (alemão parcial) |
+| Idiomas | 20 idiomas, entre eles inglês, português, espanhol, alemão, francês, russo, japonês e coreano |
 | Modo de vídeo seguro | Se a janela abrir em branco, o app se recupera sozinho (ou segure **Shift** ao abrir) |
 
 # FAQ

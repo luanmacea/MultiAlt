@@ -1,5 +1,5 @@
 import { memo, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from "react";
-import { Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, GripHorizontal, GripVertical } from "lucide-react";
+import { Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, GripHorizontal, GripVertical, Pin } from "lucide-react";
 import { useStore } from "../../store";
 import { accountLabel } from "../../utils/accountName";
 import { useTr } from "../../i18n/text";
@@ -18,6 +18,7 @@ import { useAccountRobux } from "../../hooks/useAccountRobux";
 import type { AccountListColumn } from "./accountListColumns";
 import { useAccountDragActions } from "./useAccountDrag";
 import { Tooltip } from "../ui/Tooltip";
+import { UsageCell, UsageLine, type UsageKind } from "./AccountUsage";
 
 /**
  * Uma conta da lista. `variant="card"` é a grade (padrão desde o redesign de
@@ -37,12 +38,15 @@ export const AccountRow = memo(function AccountRow({
   account,
   variant = "row",
   columns,
+  cardUsage,
   dragHidden = false,
 }: {
   account: Account;
   variant?: "row" | "card";
   /** Colunas opcionais da lista (`General.AccountListColumns`). */
   columns?: ReadonlySet<AccountListColumn>;
+  /** No card: as partes da linha de uso (CPU, memória, tempo aberto) ligadas no menu Colunas. */
+  cardUsage?: readonly UsageKind[];
   /** Levada por um arraste em curso: some do lugar (o vão mostra onde ela vai cair). */
   dragHidden?: boolean;
 }) {
@@ -60,8 +64,18 @@ export const AccountRow = memo(function AccountRow({
    * caminho que não dependa de arrastar, e é também o único que funciona pelo
    * teclado. Nas pontas a seta fica desligada.
    */
-  const irmaos = store.accounts.filter((a) => (a.Group || "Default") === (account.Group || "Default"));
-  const posicao = irmaos.findIndex((a) => a.UserID === account.UserID);
+  const groupKey = account.Group || "Default";
+  // A ordem que está na tela (com as fixadas no topo). Só troca de lugar com a
+  // vizinha do mesmo tipo: fixada com fixada, solta com solta — senão a seta
+  // mudaria a ordem guardada sem mexer no que se vê.
+  const pinned = store.pinnedAccounts?.has(account.UserID) ?? false;
+  const shownGroup = store.groups.find((g) => g.accounts.some((a) => a.UserID === account.UserID));
+  const irmaos = (shownGroup?.accounts ?? store.accounts.filter((a) => (a.Group || "Default") === groupKey)).filter(
+    (a) => (a.Group || "Default") === groupKey && (store.pinnedAccounts?.has(a.UserID) ?? false) === pinned
+  );
+  // Grupo trancado: a ordem fica como está (só tela; o launch não muda).
+  const groupLocked = store.lockedGroups?.has(groupKey) ?? false;
+  const posicao = groupLocked ? -1 : irmaos.findIndex((a) => a.UserID === account.UserID);
   const contaAcima = posicao > 0 ? irmaos[posicao - 1] : null;
   const contaAbaixo = posicao >= 0 && posicao < irmaos.length - 1 ? irmaos[posicao + 1] : null;
 
@@ -344,13 +358,21 @@ export const AccountRow = memo(function AccountRow({
           />
         </span>
         <div data-row-marquee-surface="true" className="w-full min-w-0 text-center">
-          <div className={`acct-card-name ${wrapLongNames ? "wrap-anywhere" : "truncate"}`}>{displayName}</div>
+          {pinned ? (
+            <div className="flex items-center justify-center gap-1 min-w-0">
+              <div className={`acct-card-name min-w-0 ${wrapLongNames ? "wrap-anywhere" : "truncate"}`}>{displayName}</div>
+              <PinnedMark />
+            </div>
+          ) : (
+            <div className={`acct-card-name ${wrapLongNames ? "wrap-anywhere" : "truncate"}`}>{displayName}</div>
+          )}
           {showUsername && (
             <div className={`text-[12px] leading-4 text-[var(--ink-muted)] ${wrapLongNames ? "wrap-anywhere" : "truncate"}`}>
               @{account.Username}
             </div>
           )}
           <CardStatusLine account={account} status={status} />
+          {cardUsage && cardUsage.length > 0 ? <UsageLine userId={account.UserID} kinds={cardUsage} className="mt-0.5" /> : null}
           {description && (
             <Tooltip content={description} side="bottom">
               <div className="mt-0.5 text-[11px] leading-4 text-[var(--ink-muted)] truncate">{description}</div>
@@ -386,6 +408,7 @@ export const AccountRow = memo(function AccountRow({
         <div className="min-w-0">
           <div className="flex items-center gap-1.5 min-w-0">
             <div className={`acct-row-name ${nameOverflowClass}`}>{displayName}</div>
+            {pinned ? <PinnedMark /> : null}
             {/* Foguete: aberto pelo MultiAlt (no card ele vai na linha de estado). */}
             <LaunchedMark account={account} />
           </div>
@@ -439,6 +462,13 @@ export const AccountRow = memo(function AccountRow({
         </div>
       )}
       {!visible.has("lastPlayed") && isJoining && <span className="sr-only">{lastUse}</span>}
+      {(["cpu", "ram", "uptime"] as const).map((kind) =>
+        visible.has(kind) ? (
+          <div key={kind} data-row-marquee-surface="true" className="acct-num justify-self-end">
+            <UsageCell userId={account.UserID} kind={kind} />
+          </div>
+        ) : null
+      )}
 
       <div className="flex items-center justify-end gap-1 min-w-0">
         <PlayButton
@@ -473,6 +503,16 @@ export const AccountRow = memo(function AccountRow({
     </div>
   );
 });
+
+/** Alfinete de "fixada no topo" (só visual: o launch segue a ordem da lista). */
+function PinnedMark() {
+  const t = useTr();
+  return (
+    <span role="img" aria-label={t("Pinned to top")} title={t("Pinned to top")} className="shrink-0 text-[var(--ink-muted)]">
+      <Pin size={11} strokeWidth={2.2} aria-hidden="true" className="rotate-45" />
+    </span>
+  );
+}
 
 /**
  * O jogo da linha: o de agora (aceso) ou o último do histórico (apagado). O

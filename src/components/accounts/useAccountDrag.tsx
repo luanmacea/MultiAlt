@@ -6,6 +6,8 @@ import { readDropGeometry } from "./dropGeometry";
 import { createDragGhost, type DragGhost } from "./dragGhost";
 import { tr } from "../../i18n/text";
 import { captureFlip, playFlip } from "./listFlip";
+import { lockedGroupIn } from "../../utils/accountListPrefs";
+import { groupLabel } from "../../types";
 
 /**
  * O arraste de contas da lista (grade e linhas), feito à mão com pointer
@@ -163,6 +165,12 @@ export function useAccountDragController(listRef: RefObject<HTMLDivElement | nul
       const s = storeRef.current;
       if (!root || !pending.el.isConnected) return;
       const carried = carriedIds(s.groups, pending.userId, s.selectedIds);
+      // Grupo trancado (só tela): as contas dele não saem nem mudam de lugar.
+      const lockedFrom = lockedGroupIn(s.accounts, carried, s.lockedGroups ?? new Set());
+      if (lockedFrom) {
+        s.addToast(tr("{{group}} is locked. Unlock it in its header to move accounts.", { group: groupLabel(lockedFrom, tr) }));
+        return;
+      }
       const carriedSet = new Set(carried);
       const origin = originTarget(s.groups, pending.userId, carriedSet);
       if (!origin) return;
@@ -311,8 +319,11 @@ export function useAccountDragController(listRef: RefObject<HTMLDivElement | nul
       if (!session) return;
       sessionRef.current = null;
       teardown(session);
-      const target = commit ? session.target : null;
       const s = storeRef.current;
+      const lockedInto =
+        commit && session.target ? lockedGroupIn(s.accounts, [], s.lockedGroups ?? new Set(), session.target.group) : null;
+      if (lockedInto) s.addToast(tr("{{group}} is locked. Unlock it in its header to move accounts.", { group: groupLabel(lockedInto, tr) }));
+      const target = commit && !lockedInto ? session.target : null;
       const grabbedKey = new Set([`a:${session.grabbedId}`]);
 
       animate(() => {

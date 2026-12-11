@@ -9,7 +9,7 @@ crate-type = ["lib", "cdylib", "staticlib"]
 
 [build-dependencies]
 # Gera o contexto do Tauri (ícones, capabilities, config) na compilação.
-tauri-build = "2"
+tauri-build = { version = "2", features = [] }
 
 [features]
 # As duas edições publicadas (ver docs/development.md, "As duas edições"):
@@ -22,8 +22,16 @@ tauri-build = "2"
 # para as duas edições, ou direto no `full` se for segurada por marcação de
 # scanner; o release-workflow.test.mjs falha se alguma ficar fora do `full`.
 default = ["full"]
-standard = ["avatar-batch", "window-snapshot", "roblox-web"]
+standard = ["avatar-batch", "window-snapshot", "roblox-web", "memory-trim", "rich-presence"]
 full = ["standard", "nexus", "webserver"]
+# Fallback de TLS (08/12/2026, ticket da Turquia): quando o handshake do
+# SChannel com o Roblox falha, o pedido é repetido pelo rustls + aws-lc-rs
+# (ClientHello com a chave híbrida X25519MLKEM768) e, dando certo, o rustls
+# fica valendo até o app fechar (`api/http_client.rs`, docs/features/network.md).
+# FORA das duas edições desde 11/12/2026 (ensaio da 3.2.0): o aws-lc traz um quadro de pilha de 217 KB e o portão
+# `check-stack-frames` (limite 160 KB, crash 0xc00000fd de 08/12) reprova os exes. Religar = pôr de volta no `standard`
+# depois de provar em que thread roda e de isentar o símbolo no portão. Nunca saiu numa versão (3.1.0 não tem).
+rustls-pq = ["dep:rustls-pq", "dep:rustls-platform-verifier", "reqwest/rustls-tls-no-provider"]
 # Só na edição completa.
 nexus = []
 # Só na edição completa.
@@ -31,6 +39,13 @@ webserver = ["dep:axum"]
 # Distribuir avatares salvos entre várias contas (resgate dos itens gratuitos
 # + vestir). Nas duas edições desde 08/10/2026 (via `standard`).
 avatar-batch = []
+# Teto de memória que libera RAM antes de fechar o cliente: pede ao Windows
+# para tirar da RAM o que o cliente não usa (platform/windows/memory_trim.rs,
+# API nativa nova). Nas duas edições (via `standard`): de novo desde 05/12/2026,
+# quando o teto de memória ficou grátis; já tinha ido assim do scan limpo de
+# 11/10/2026 até 13/11/2026 (docs/features/watcher.md, "Teto de memória"). O
+# build de release tem que voltar ao scan de antivírus (CLAUDE.md).
+memory-trim = []
 # Foto da área interna da janela de uma conta (PrintWindow, platform/windows/capture.rs)
 # para a pré-visualização do clique do Modo AFK (grátis) e o editor de
 # gravações (PRO): docs/features/afk-mode.md, "Pré-visualização". Nas duas
@@ -48,6 +63,12 @@ window-snapshot = ["dep:png", "windows-sys/Win32_Storage_Xps"]
 # 03/12/2026, quando a aba ficou grátis; antes só na build PRO.
 roblox-web = ["dep:webview2-com", "dep:windows"]
 
+# Discord Rich Presence (docs/features/discord-presence.md): named pipe local
+# `discord-ipc-N` aberto com `std::fs`, sem crate novo. Desligado por padrão e
+# sem ID de app (decisão D5). Entra no `standard` se o scan limpar; se for
+# marcado, sai do `standard` e fica só no `full` (uma linha aqui).
+rich-presence = []
+
 [dependencies]
 # --- Tauri e plugins ---
 tauri.version = "2"
@@ -63,6 +84,10 @@ tokio.version = "1"
 tokio.features = ["full"]
 reqwest.version = "0.12"
 reqwest.features = ["json", "cookies"]
+rustls-pq = { package = "rustls", version = "0.23", optional = true, default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12", "logging"] }
+# O verificador do próprio Windows (CertGetCertificateChain com revogação e o
+# repositório Disallowed): a reserva troca só o ClientHello, nunca a confiança.
+rustls-platform-verifier = { version = "0.6", optional = true }
 cookie = "0.18"
 urlencoding = "2"
 futures-util = "0.3"
@@ -92,6 +117,15 @@ sha2 = "0.10"
 # já vem linkado pelo rustls do updater — não acrescenta código nativo novo.
 base64 = "0.22"
 ring = "0.17"
+# Controle pelo celular (feature `phone-remote`, só PRO). snow 0.9 de propósito:
+# o 0.10 traz o p256/crypto-bigint opcionais no Cargo.lock e eles sobem o
+# typenum e o hybrid-array que a build grátis também usa (05/12/2026).
+snow = { version = "0.9.6", optional = true, default-features = false, features = ["default-resolver", "aes-gcm", "sha2", "curve25519-dalek"] }
+qrcode = { version = "0.14", optional = true, default-features = false, features = ["svg"] }
+tokio-native-tls = { version = "0.3", optional = true }
+# Ao vivo do celular (feature `phone-remote`, só PRO): JPEG em Rust puro, sem
+# dependência nenhuma; sem `simd` (menos código nativo para o antivírus).
+jpeg-encoder = { version = "0.7", optional = true, default-features = false, features = ["std"] }
 
 [target.'cfg(windows)'.dependencies.windows-sys]
 version = "0.59"
@@ -120,9 +154,24 @@ features = [
     # GetDpiForMonitor: a escala de cada monitor no checkup das janelas
     # (platform/windows/window_checkup.rs). Só leitura.
     "Win32_UI_HiDpi",
+    # Caixa do Windows de salvar/abrir .txt das notas (platform/windows/file_dialog.rs).
+    "Win32_UI_Controls_Dialogs",
+    # Só nos testes: a janela de prova do Ao vivo desenha com OpenGL para medir
+    # o FPS durante as capturas (phone_remote/video_bench.rs). Nada no exe usa.
+    "Win32_Graphics_OpenGL",
 ]
 
 [target.'cfg(windows)'.dependencies]
+# Controle pelo celular: o DTLS do WebRTC (dimpl) com a criptografia do
+# próprio Windows (CNG, bcrypt.dll). Só no Windows: o `rust-crypto` do str0m
+# puxa o rcgen, que liga o aws-lc (C), e sobe typenum/hybrid-array no Cargo.lock
+# (que a build grátis também compila). Fora do Windows o canal recusa.
+str0m = { version = "0.26", optional = true, default-features = false, features = ["wincrypto"] }
+# Ao vivo em vídeo (feature `phone-remote`, só PRO): o codificador H.264 do
+# próprio Windows (Media Foundation). É o mesmo `windows` 0.62 que o
+# str0m-wincrypto já traz (nenhum crate novo no Cargo.lock); o 0.61 do
+# `roblox-web` (grátis) não muda.
+windows_mf = { package = "windows", version = "0.62", optional = true, features = ["Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant"] }
 # Feature `roblox-web` (nas duas edições): mesmas versões que o wry já usa.
 webview2-com = { version = "0.38", optional = true }
 windows = { version = "0.61", optional = true, features = ["Win32_System_Com"] }

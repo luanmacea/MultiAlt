@@ -856,13 +856,19 @@ mod server_scan_budget_tests {
 /// passa a depender da privacidade/configuração de amigos de quem foi
 /// escolhida como "viewer" — é assim que a API funciona, não uma falha daqui.
 fn pick_viewer_cookie(accounts: &[data::accounts::Account]) -> Option<String> {
-    let has_cookie = |acc: &&data::accounts::Account| !acc.security_token.trim().is_empty();
+    pick_viewer(accounts, |_| false).map(|(_, token)| token)
+}
+
+/// A conta cujo cookie lê a presença, sem as que `skip` descarta (as que
+/// estão esperando depois de 403, `ReadBackoff`): id e cookie.
+fn pick_viewer(accounts: &[data::accounts::Account], skip: impl Fn(i64) -> bool) -> Option<(i64, String)> {
+    let usable = |acc: &&data::accounts::Account| !acc.security_token.trim().is_empty() && !skip(acc.user_id);
     // primeiro uma válida com cookie; sem nenhuma, qualquer uma com cookie
-    let chosen = match accounts.iter().filter(has_cookie).find(|acc| acc.valid) {
+    let chosen = match accounts.iter().filter(usable).find(|acc| acc.valid) {
         Some(valid) => Some(valid),
-        None => accounts.iter().find(has_cookie),
+        None => accounts.iter().find(usable),
     };
-    chosen.map(|acc| acc.security_token.clone())
+    chosen.map(|acc| (acc.user_id, acc.security_token.clone()))
 }
 
 /// Presença de vários usuários, como a API devolve.
@@ -888,17 +894,32 @@ type PresenceList = Vec<api::roblox::UserPresence>;
 async fn presence_with_viewer_cookie(
     state: &AccountStore,
     user_ids: &[i64],
-    viewer_user_id: Option<i64>) -> Result<PresenceList, String> {
-    let cookie = viewer_user_id
-        .and_then(|id| get_cookie(state, id).ok())
-        .filter(|token| !token.trim().is_empty())
-        .or_else(|| state.get_all().ok().and_then(|accounts| pick_viewer_cookie(&accounts)));
+    viewer_user_id: Option<i64>,
+    backoff: &ReadBackoff) -> Result<PresenceList, String> {
+    // A conta pedida pela tela vale sempre; a escolhida pelo app pula a que
+    // está esperando depois de 403 (ideia 5): sem isso, a leitura de fundo
+    // repetia o 403 dela a cada volta da presença.
+    let named = viewer_user_id
+        .and_then(|id| get_cookie(state, id).ok().map(|token| (id, token)))
+        .filter(|(_, token)| !token.trim().is_empty());
+    let auto_picked = named.is_none();
+    let viewer = named.or_else(|| {
+        let now = std::time::Instant::now();
+        state.get_all().ok().and_then(|accounts| pick_viewer(&accounts, |id| backoff.waiting(id, now)))
+    });
 
-    if let Some(token) = cookie {
+    if let Some((viewer_id, token)) = viewer {
         match api::roblox::get_presence_as(Some(&token), user_ids).await {
-            Ok(presences) => return Ok(presences),
+            Ok(presences) => {
+                backoff.note_answered(viewer_id);
+                return Ok(presences);
+            }
             // 429: propaga (leva o Retry-After); não mascara com o anônimo.
             Err(err) if is_presence_rate_limited(&err) => return Err(err),
+            // 403 na conta escolhida pelo app: ela espera; esta volta segue no anônimo.
+            Err(err) if auto_picked && is_presence_refused(&err) => {
+                backoff.note_refused(viewer_id, std::time::Instant::now());
+            }
             // Cookie morto, rede, 5xx, ilegível: cai para o anônimo.
             Err(_) => {}
         }
@@ -935,13 +956,18 @@ fn is_presence_rate_limited(err: &str) -> bool {
     err.contains("status 429")
 }
 
+/// Erro de presença que é recusa (403) da conta usada para ler.
+fn is_presence_refused(err: &str) -> bool {
+    err.contains("status 403")
+}
+
 #[tauri::command]
 async fn get_presence(
     app: tauri::AppHandle,
     state: tauri::State<'_, AccountStore>,
     user_ids: Vec<i64>,
     viewer_user_id: Option<i64>) -> Result<PresenceList, String> {
-    let presences = presence_with_viewer_cookie(state.inner(), &user_ids, viewer_user_id).await?;
+    let presences = presence_with_viewer_cookie(state.inner(), &user_ids, viewer_user_id, &READ_BACKOFF).await?;
     for used in mark_in_game_accounts_used(state.inner(), &presences) {
         emit_account_used(&app, used);
     }
@@ -1411,6 +1437,14 @@ fn password_saved_failed_error(detail: &str) -> String {
     format!("password-saved-failed:{detail}")
 }
 
+/// A mesma coisa para a senha **aleatória**, que ninguém digitou: o código leva
+/// a senha para a tela mostrar (`random-password-saved-failed:<senha>:<erro>`;
+/// a senha gerada nunca tem `:`). Vai só para a tela de quem pediu a troca.
+#[allow(dead_code)]
+fn random_password_saved_failed_error(password: &str, detail: &str) -> String {
+    format!("random-password-saved-failed:{password}:{detail}")
+}
+
 /// Troca a senha de **uma** conta no Roblox (Account Utilities).
 ///
 /// Só depois de o Roblox confirmar a nova senha é guardada, por
@@ -1435,13 +1469,16 @@ async fn change_password(
     })
     .await?;
 
-    persist_password_update(store, user_id, &new_password).map_err(|e| password_saved_failed_error(&e))?;
+    // O cookie novo vai **mesmo se** a senha não gravou: com o disco falhando
+    // os dois ficam pendentes em memória (`commit_locked`) e o vigia grava;
+    // antes o `?` saía antes do cookie e o app ficava sem os dois.
+    let saved = persist_password_update(store, user_id, &new_password);
     if let Some(cookie) = rotated {
         if let Err(e) = persist_cookie_update(store, user_id, &cookie) {
-            eprintln!("Password saved, but the new session of account {user_id} could not be saved: {e}");
+            eprintln!("The new session of account {user_id} could not be saved: {e}");
         }
     }
-    Ok(())
+    saved.map_err(|e| password_saved_failed_error(&e))
 }
 
 /// Troca o e-mail da conta no Roblox. Pede a senha **atual** (a digitada, ou a
@@ -2342,7 +2379,7 @@ mod account_api_http_tests {
             .mount(mock_server().await)
             .await;
 
-        let presences = presence_with_viewer_cookie(&store, &[7070], None)
+        let presences = presence_with_viewer_cookie(&store, &[7070], None, &ReadBackoff::default())
             .await
             .expect("presence");
         assert_eq!(presences[0].game_id.as_deref(), Some("job-auto"));
@@ -2372,7 +2409,7 @@ mod account_api_http_tests {
             .mount(mock_server().await)
             .await;
 
-        let presences = presence_with_viewer_cookie(&store, &[7071], Some(9072))
+        let presences = presence_with_viewer_cookie(&store, &[7071], Some(9072), &ReadBackoff::default())
             .await
             .expect("presence");
         assert_eq!(presences[0].game_id.as_deref(), Some("job-explicit"));
@@ -2404,7 +2441,7 @@ mod account_api_http_tests {
             .mount(mock_server().await)
             .await;
 
-        let presences = presence_with_viewer_cookie(&store, &[7073], None)
+        let presences = presence_with_viewer_cookie(&store, &[7073], None, &ReadBackoff::default())
             .await
             .expect("presence");
         assert_eq!(presences[0].user_id, 7073);
@@ -2438,10 +2475,55 @@ mod account_api_http_tests {
             .mount(mock_server().await)
             .await;
 
-        let err = presence_with_viewer_cookie(&store, &[7075], None)
+        let err = presence_with_viewer_cookie(&store, &[7075], None, &ReadBackoff::default())
             .await
             .expect_err("429 autenticado deve propagar");
         assert_eq!(err, "Failed to get presence (status 429, retry after 90 s)");
+    }
+
+    /// Ideia 5 (achado 4.7, 05/12/2026): a conta escolhida pelo app que toma
+    /// 403 sai da vez nas próximas voltas da presença; a próxima conta lê.
+    #[tokio::test]
+    async fn presence_passes_over_an_auto_picked_viewer_that_got_403() {
+        let store = temp_store("presence-403");
+        for (id, token) in [(9076, "presence-403-first"), (9077, "presence-403-second")] {
+            let mut account = crate::data::accounts::Account::new(token.to_string(), format!("user{id}"), id);
+            account.valid = true;
+            store.add(account).unwrap();
+        }
+        Mock::given(method("POST"))
+            .and(path(mock_path("presence", "/v1/presence/users")))
+            .and(body_partial_json(serde_json::json!({ "userIds": [7076] })))
+            .and(header("cookie", cookie_of("presence-403-first")))
+            .respond_with(ResponseTemplate::new(403))
+            .mount(mock_server().await)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(mock_path("presence", "/v1/presence/users")))
+            .and(body_partial_json(serde_json::json!({ "userIds": [7076] })))
+            .and(header("cookie", cookie_of("presence-403-second")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "userPresences": [{ "userPresenceType": 2, "userId": 7076, "gameId": "job-second" }]
+            })))
+            .mount(mock_server().await)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(mock_path("presence", "/v1/presence/users")))
+            .and(body_partial_json(serde_json::json!({ "userIds": [7076] })))
+            .and(|req: &Request| !req.headers.contains_key("cookie"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "userPresences": [{ "userPresenceType": 2, "userId": 7076, "gameId": null }]
+            })))
+            .mount(mock_server().await)
+            .await;
+        let backoff = ReadBackoff::default();
+
+        let first = presence_with_viewer_cookie(&store, &[7076], None, &backoff).await.expect("first");
+        let second = presence_with_viewer_cookie(&store, &[7076], None, &backoff).await.expect("second");
+
+        assert!(first[0].game_id.is_none(), "the 403 falls back to the anonymous read");
+        assert!(backoff.waiting(9076, std::time::Instant::now()));
+        assert_eq!(second[0].game_id.as_deref(), Some("job-second"), "the refused viewer waits; the next one reads");
     }
 
     #[tokio::test]
@@ -2458,7 +2540,7 @@ mod account_api_http_tests {
             .mount(mock_server().await)
             .await;
 
-        let presences = presence_with_viewer_cookie(&store, &[7074], None)
+        let presences = presence_with_viewer_cookie(&store, &[7074], None, &ReadBackoff::default())
             .await
             .expect("presence");
         assert_eq!(presences[0].user_id, 7074);

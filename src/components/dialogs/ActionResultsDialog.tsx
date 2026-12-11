@@ -227,7 +227,8 @@ function okLabel(kind: ActionKind, outcome: ActionOutcome, t: ReturnType<typeof 
     case "pending":
       return t("Waiting");
     case "skipped":
-      return t("Skipped");
+      // "Check emails": e-mail sem verificar ou sem e-mail (o detalhe diz qual).
+      return kind === "check-emails" ? t("Not verified") : t("Skipped");
     case "already":
       return kind === "follow" ? t("Already following") : t("Already done");
     default:
@@ -254,6 +255,8 @@ function okLabel(kind: ActionKind, outcome: ActionOutcome, t: ReturnType<typeof 
           return t("Signed in");
         case "recheck-invalid":
           return t("Session works");
+        case "check-emails":
+          return t("Verified");
         default:
           return t("OK");
       }

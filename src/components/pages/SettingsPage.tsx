@@ -6,7 +6,8 @@ import { useSettings } from "../../hooks/useSettings";
 import { Button } from "../ui/Button";
 import { ResetSettingsDialog } from "../settings/ResetSettingsDialog";
 import { TabContent } from "../settings/TabContent";
-import { SETTINGS_TABS, type TabId } from "../settings/tabs";
+import { NAV_GROUP_LABEL, SETTINGS_TABS, type TabId } from "../settings/tabs";
+import { openSettingsGroup } from "../settings/SettingsGroup";
 import { collectSettingsEntries, searchSettings, type SettingsSearchResult } from "../settings/settingsSearch";
 import { SETTINGS_RESULTS_ID, SettingsSearchResults, settingsResultId } from "../settings/SettingsSearchResults";
 import { useTr } from "../../i18n/text";
@@ -90,7 +91,7 @@ export function SettingsPage({
   const t = useTr();
   const s = useSettings();
   const store = useStore();
-  const [activeTab, setActiveTab] = useState<TabId>("launch");
+  const [activeTab, setActiveTab] = useState<TabId>("home");
   const sectionRequest = store.settingsSectionRequest;
   const scrollRef = useRef<HTMLDivElement>(null);
   const wasActiveRef = useRef(false);
@@ -240,6 +241,8 @@ export function SettingsPage({
     setQuery("");
     setActiveResult(0);
     setActiveTab(result.entry.tabId as TabId);
+    // Linha num subgrupo fechado: abre o grupo antes de rolar até ela.
+    if (scrollRef.current) openSettingsGroup(scrollRef.current, result.entry.element);
     setFoundRow(result.entry.element);
   };
 
@@ -351,8 +354,11 @@ export function SettingsPage({
             const label = t(tab.label);
             // Primeira seção técnica: abre o grupo "Advanced", separado do dia a dia.
             const opensAdvanced = tab.advanced === true && VISIBLE_TABS[index - 1]?.advanced !== true;
+            // Primeira seção de cada grupo do dia a dia (Play, You, App): o título dele.
+            const opensGroup = tab.group !== undefined && VISIBLE_TABS[index - 1]?.group !== tab.group;
             return (
               <li key={tab.id}>
+                {opensGroup && tab.group && <div className="set-nav-heading">{t(NAV_GROUP_LABEL[tab.group])}</div>}
                 {opensAdvanced && <div className="set-nav-heading">{t("Advanced")}</div>}
                 <button
                   type="button"
@@ -400,6 +406,7 @@ export function SettingsPage({
               activeTab={current.id}
               loaded={s.loaded}
               onRequestEncryptionSetup={onRequestEncryptionSetup}
+              onRequestReset={() => setResetOpen(true)}
               s={s}
             />
           </div>

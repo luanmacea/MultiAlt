@@ -10,7 +10,7 @@ import { AccountCheckResultsDialog } from "./AccountCheckResultsDialog";
 import { makeAccount, setStore } from "../../test-utils/renderWithStore";
 import type { AccountCheckSummary } from "../../utils/accountCheck";
 import type { ModerationStatus } from "../../types";
-import { promptAnswers, resetPromptMocks } from "../../test-utils/promptMocks";
+import { confirmMock, promptAnswers, resetPromptMocks } from "../../test-utils/promptMocks";
 
 const ACCOUNTS = [
   makeAccount({ UserID: 1, Username: "fine" }),
@@ -87,7 +87,7 @@ describe("AccountCheckResultsDialog", () => {
   it("shows the ban date and the moderator note for a banned account, and the label for a terminated one", () => {
     renderDialog();
     const banned = screen.getByTestId("check-row-2");
-    expect(within(banned).getByText("Banned until 12/10")).toBeInTheDocument();
+    expect(within(banned).getByText(/^Banned until 12\/10/)).toBeInTheDocument();
     expect(within(banned).getByText("Moderator note: Exploiting")).toBeInTheDocument();
     expect(within(screen.getByTestId("check-row-6")).getByText("Terminated")).toBeInTheDocument();
     // Conta boa não ganha linha de detalhe.
@@ -194,5 +194,49 @@ describe("AccountCheckResultsDialog", () => {
     expect(onClose).toHaveBeenCalledTimes(2);
     await userEvent.click(screen.getByTestId("account-check-results-dialog").parentElement as HTMLElement);
     expect(onClose).toHaveBeenCalledTimes(3);
+  });
+});
+
+/**
+ * "Fix all" (lote RAM+, onda 6): um por vez, sempre com a pessoa. Sessão morta
+ * vai pelo "Sign in again" de sempre (conferência de identidade e senha só por
+ * `replace_password`, no backend); trava e ban vencido abrem o navegador da
+ * conta, perguntando antes de cada uma. Nada aqui grava conta nem senha.
+ */
+describe("AccountCheckResultsDialog — Fix all", () => {
+  const LOCKED = new Map<number, ModerationStatus>([
+    ...MODERATION,
+    [4, { state: "locked", until: null, note: null, punishment: null }],
+  ]);
+
+  it("signs in the dead session, then opens the locked account in the browser, asking first", async () => {
+    resetPromptMocks();
+    promptAnswers.confirm = true;
+    const { store, onClose } = renderDialog({ moderationByUserId: LOCKED });
+    await userEvent.click(screen.getByRole("button", { name: "Fix all (2)" }));
+    await waitFor(() => expect(store.openAccountBrowser).toHaveBeenCalledWith(4));
+    expect(store.reloginAccounts).toHaveBeenCalledWith([3]);
+    expect(onClose).toHaveBeenCalled();
+    // Primeiro a confirmação do plano, depois uma por conta aberta no navegador.
+    expect(confirmMock).toHaveBeenCalledTimes(2);
+    // Nenhum caminho que grave conta ou senha.
+    expect(store.updateAccount).not.toHaveBeenCalled();
+  });
+
+  it("does nothing when the person cancels", async () => {
+    resetPromptMocks();
+    promptAnswers.confirm = false;
+    const { store } = renderDialog({ moderationByUserId: LOCKED });
+    await userEvent.click(screen.getByRole("button", { name: "Fix all (2)" }));
+    await waitFor(() => expect(confirmMock).toHaveBeenCalledTimes(1));
+    expect(store.reloginAccounts).not.toHaveBeenCalled();
+    expect(store.openAccountBrowser).not.toHaveBeenCalled();
+  });
+
+  it("has no Fix all when nothing can be fixed here", () => {
+    renderDialog({
+      accountCheckReport: { results: [{ userId: 1, outcome: "ok" }, { userId: 2, outcome: "banned" }], at: 1 },
+    });
+    expect(screen.queryByRole("button", { name: /Fix all/ })).toBeNull();
   });
 });

@@ -53,3 +53,6 @@ fn webhook_place_of(_user_id: i64) -> Option<i64> {
 
 #[cfg(target_os = "windows")]
 pub(crate) fn webhook_after_health_tick(_app: &tauri::AppHandle, _notices: &[HealthNotice]) {}
+
+/// A reconexão é grátis desde 05/12/2026; o aviso dela no Discord, não.
+pub(crate) fn webhook_after_reconnect(_app: &tauri::AppHandle, _notices: &[ReconnectNotice]) {}

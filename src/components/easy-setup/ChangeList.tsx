@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { SetupChange } from "./setupChanges";
+import { ProBadge } from "../../pro/ProBadge";
 
 /**
  * Uma lista de mudanças do Easy setup, no desenho das linhas de Settings: o
@@ -46,7 +47,10 @@ export function ChangeList({
         {rows.map((row) => (
           <li key={row.id} className="es-change" data-change={row.id}>
             <div className="es-change-text">
-              <div className="es-change-title">{row.title}</div>
+              <div className="es-change-title">
+                {row.title}
+                {row.proFeature ? <ProBadge feature={row.proFeature} className="ms-1.5" /> : null}
+              </div>
               <p className="es-change-why">{row.why}</p>
               {row.where ? <p className="es-change-why es-change-where">{row.where}</p> : null}
             </div>
@@ -55,7 +59,7 @@ export function ChangeList({
                 <span aria-hidden="true">{maskedValue(row.value)}</span>
               </div>
             ) : (
-              <div className={locked || tone === "neutral" ? "es-change-value es-change-value-locked" : "es-change-value"}>{row.value}</div>
+              <div className={locked || row.proLocked || tone === "neutral" ? "es-change-value es-change-value-locked" : "es-change-value"}>{row.value}</div>
             )}
           </li>
         ))}

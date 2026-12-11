@@ -30,6 +30,11 @@ export function setInvokeHandler(handler: InvokeHandler): void {
   state.handler = handler;
 }
 
+/** O dublê de agora, para um cenário montar por cima de outro (só dados). */
+export function getInvokeHandler(): InvokeHandler {
+  return state.handler;
+}
+
 export function harnessInvoke(cmd: string, args: Record<string, unknown> = {}): Promise<unknown> {
   state.calls.push({ cmd, args });
   try {

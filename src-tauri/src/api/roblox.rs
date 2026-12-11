@@ -33,6 +33,8 @@ include!("roblox/session_check.rs");
 include!("roblox/recent_games.rs");
 include!("roblox/root_place.rs");
 include!("roblox/game_page.rs");
+include!("roblox/game_genres.rs");
+include!("roblox/discover_charts.rs");
 
 #[cfg(test)]
 #[path = "__contract__/b09_roblox_contract_tests.rs"]

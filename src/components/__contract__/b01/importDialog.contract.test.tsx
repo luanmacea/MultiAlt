@@ -115,7 +115,7 @@ describe("ImportDialog — Import by Cookie sends", () => {
 
   it("user:pass:cookie: the cookie is validated ALONE; the password rides on add_account, once", async () => {
     renderDialog();
-    await paste(`whatever:hunter2:${cookie(2)}`);
+    await paste(`bravo:hunter2:${cookie(2)}`);
     await userEvent.click(screen.getByRole("button", { name: "Import" }));
     await screen.findByText("Added bravo");
     expect(calls("validate_cookie")).toEqual([{ cookie: cookie(2) }]);
@@ -131,8 +131,9 @@ describe("ImportDialog — Import by Cookie sends", () => {
     renderDialog();
     await paste(`typed_name:pw:${cookie(1)}`);
     await userEvent.click(screen.getByRole("button", { name: "Import" }));
-    await screen.findByText("Added alpha");
-    expect((calls("add_account")[0] as { username: string }).username).toBe("alpha");
+    // Password rule 3: the typed name is another account, so the line's password is not stored on alpha.
+    await screen.findByText("Added alpha without the password: the cookie in this line belongs to alpha, not typed_name");
+    expect(calls("add_account")).toEqual([{ securityToken: cookie(1), username: "alpha", userId: 11 }]);
   });
 
   it("several lines go one by one, blank lines and CRLF are ignored, the list reloads once at the end", async () => {
@@ -248,7 +249,7 @@ describe("ImportDialog — Import by User:Pass", () => {
 
   it("a line that already carries the cookie takes the cookie path (no browser login)", async () => {
     renderDialog("userpass");
-    await paste(`alt_b:secret:${cookie(2)}`);
+    await paste(`bravo:secret:${cookie(2)}`);
     await userEvent.click(screen.getByRole("button", { name: "Sign in and add" }));
     expect(await screen.findByText("Added bravo")).toBeInTheDocument();
     expect(calls("import_userpass")).toEqual([]);

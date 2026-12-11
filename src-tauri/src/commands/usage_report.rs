@@ -395,11 +395,13 @@ fn usage_sample_pass(app: &tauri::AppHandle, now_ms: i64) {
     let fields: HashMap<i64, HashMap<String, String>> = if clients.is_empty() {
         HashMap::new()
     } else {
+        // Com os padrões do grupo da conta por baixo (group_defaults.rs), como o launch e o controle de CPU.
+        let group_defaults = data::accounts::GroupDefaults::load(&settings);
         app.state::<AccountStore>()
             .get_all()
             .unwrap_or_default()
             .into_iter()
-            .map(|a| (a.user_id, a.fields))
+            .map(|a| (a.user_id, group_defaults.resolve(&a)))
             .collect()
     };
     let system = platform::windows::system_cpu_times();

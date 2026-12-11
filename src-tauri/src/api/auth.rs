@@ -11,32 +11,18 @@
 
 use crate::api::cookie_rotation::SendNoting;
 use crate::api::{endpoints, http_client};
-use reqwest::header::{CONTENT_TYPE, COOKIE, LOCATION, REFERER, USER_AGENT};
-use reqwest::redirect::Policy;
+use reqwest::header::{CONTENT_TYPE, COOKIE, LOCATION, REFERER};
 use serde::{Deserialize, Serialize};
-
-/// O navegador que as chamadas dizem ser.
-const BROWSER_AGENT: &str =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36";
-
-/// Página de jogo que vai de `Referer` no pedido de ticket (o Roblox confere
-/// que o pedido vem de uma página de jogo).
-const TICKET_REFERER_PATH: &str = "/games/2753915549/Blox-Fruits";
 
 const FORM_CONTENT: &str = "application/x-www-form-urlencoded";
 const JSON_CONTENT: &str = "application/json";
 
 /// O cliente de auth: teto de tempo do builder compartilhado, sem seguir
 /// redirecionamento (o `validate_cookie` lê o redirecionamento) e com o user
-/// agent de um navegador comum.
+/// agent honesto do app (`MultiAlt/<versão>`, do builder). Até 06/12/2026 ele
+/// dizia ser um Chrome 120 fixo — investigação das contas trancadas.
 pub(crate) fn build_client() -> reqwest::Client {
-    http_client::builder()
-        .redirect(Policy::none())
-        .default_headers({
-            let mut headers = reqwest::header::HeaderMap::new();
-            headers.insert(USER_AGENT, reqwest::header::HeaderValue::from_static(BROWSER_AGENT));
-            headers
-        })
+    http_client::builder_for(http_client::ClientKind::NoRedirect)
         .build()
         .expect("TLS backend for the Roblox auth client")
 }
@@ -46,9 +32,11 @@ fn cookie_header(security_token: &str) -> String {
     format!(".ROBLOSECURITY={security_token}")
 }
 
-/// `Referer` do pedido de ticket e de CSRF.
+/// `Referer` do pedido de ticket e de CSRF: a página inicial do site. Até
+/// 06/12/2026 era sempre a página do Blox Fruits, qualquer que fosse o jogo
+/// (investigação das contas trancadas).
 fn referer_url() -> String {
-    format!("{}{TICKET_REFERER_PATH}", endpoints::host("www"))
+    site_referer()
 }
 
 /// `Referer` das ações na conta (PIN, senha, sessões).
@@ -66,7 +54,11 @@ async fn dispatch(request: reqwest::RequestBuilder) -> Result<reqwest::Response,
     request
         .send_noting()
         .await
-        .map_err(|e| http_client::describe_error(&e))
+        .map_err(|e| {
+            // A cadeia inteira vai para o Console (ticket 0051); a tela fica com a frase curta.
+            crate::api::net_diag::note_transport(&e);
+            http_client::describe_error(&e)
+        })
 }
 
 /// Um cabeçalho de texto não vazio da resposta.
@@ -153,8 +145,31 @@ fn unreadable_answer(status: reqwest::StatusCode, body: &str) -> String {
 /// `GET www/my/account/json` com o cookie. Um redirecionamento (a página
 /// manda conta moderada para `/not-approved`) cai na API de usuários.
 pub async fn validate_cookie(security_token: &str) -> Result<AccountInfo, String> {
+    let result = validate_cookie_inner(security_token).await;
+    if let Err(err) = &result {
+        // Antes o erro de adicionar conta ficava só no diálogo (ticket 0051).
+        crate::api::net_diag::note("warn", format!("Account check failed: {err}"));
+    }
+    result
+}
+
+async fn validate_cookie_inner(security_token: &str) -> Result<AccountInfo, String> {
     let url = format!("{}/my/account/json", endpoints::host("www"));
-    let response = dispatch(as_account(build_client().get(url), security_token)).await?;
+    let response = match dispatch(as_account(build_client().get(url), security_token)).await {
+        Ok(response) => response,
+        // Erro de transporte no www (ticket 0051, Turquia: a conexão nem
+        // completava). A API de usuários é outro host e diz a mesma coisa (quem
+        // é a conta): pergunta a ela antes de desistir. Falhando também, fica o
+        // erro do www, que é o que a pessoa tentou.
+        Err(www_error) => {
+            crate::api::net_diag::note("info", "Account check: www.roblox.com did not answer; asking the users API");
+            return match validate_cookie_via_users_api(security_token, false).await {
+                Ok(info) => Ok(info),
+                Err(users) if users == "Invalid cookie (status 401)" => Err(users),
+                Err(_) => Err(www_error),
+            };
+        }
+    };
     let status = response.status();
 
     if status.is_redirection() {
@@ -166,14 +181,49 @@ pub async fn validate_cookie(security_token: &str) -> Result<AccountInfo, String
         return Err(format!("Invalid cookie (status {})", status.as_u16()));
     }
     let body = response.text().await.unwrap_or_default();
-    serde_json::from_str::<AccountInfo>(&body).map_err(|e| {
-        format!(
+    let parse_error = match serde_json::from_str::<AccountInfo>(&body) {
+        Ok(info) => return Ok(info),
+        Err(e) => format!(
             "Failed to parse account info: unexpected answer from Roblox ({}, line {} column {})",
             unreadable_answer(status, &body),
             e.line(),
             e.column()
-        )
-    })
+        ),
+    };
+    // A página da conta respondeu "ok" com outra coisa (ticket 0051, Turquia: uma
+    // página HTML no lugar do JSON). A API de usuários costuma responder JSON
+    // mesmo assim: pergunta a ela antes de desistir. No registro vai só o título
+    // da página, cortado; nunca o corpo nem o cookie.
+    match html_title(&body) {
+        Some(title) => crate::api::net_diag::note(
+            "info",
+            format!("Account check: www answered status {} with an HTML page titled {title:?}; asking the users API", status.as_u16()),
+        ),
+        None => crate::api::net_diag::note(
+            "info",
+            format!("Account check: www answered status {} without account JSON; asking the users API", status.as_u16()),
+        ),
+    }
+    match validate_cookie_via_users_api(security_token, false).await {
+        Ok(info) => Ok(info),
+        // A API de usuários diz que o cookie não vale: essa é a resposta certa.
+        Err(users) if users == "Invalid cookie (status 401)" => Err(users),
+        Err(_) => Err(parse_error),
+    }
+}
+
+/// O `<title>` de uma página HTML, sem espaços sobrando e cortado em 80
+/// caracteres, para o registro. `None` quando não há título.
+fn html_title(body: &str) -> Option<String> {
+    let lower = body.to_ascii_lowercase();
+    let open = lower.find("<title")?;
+    let start = open + lower[open..].find('>')? + 1;
+    let end = start + lower[start..].find("</title")?;
+    let text: String = body.get(start..end)?.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.is_empty() {
+        return None;
+    }
+    Some(text.chars().take(80).collect())
 }
 
 /// Quem é a conta pela API de usuários (`{id, name, displayName}`), quando a
@@ -298,13 +348,69 @@ pub async fn get_csrf_token(security_token: &str) -> Result<String, String> {
         return Ok(token);
     }
     let status = response.status();
+    let retry_note = rate_limit_note(status.as_u16(), response.headers());
     let body = response.text().await.unwrap_or_default();
     Err(format!(
-        "[{} {}] {}",
+        "[{} {}] {}{}",
         status.as_u16(),
         status.canonical_reason().unwrap_or(""),
+        retry_note,
         body
     ))
+}
+
+// ── 429 do ticket ────────────────────────────────────────────────────────────
+
+/// O Roblox limitou os pedidos do ticket (429): o launch espera e tenta a
+/// mesma conta de novo (commands/launch_rate_limit.rs). `retry_after_secs` é
+/// o `Retry-After` da resposta, quando veio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TicketRateLimit {
+    pub retry_after_secs: Option<u64>,
+}
+
+/// Os segundos do `Retry-After`: número de segundos ou data HTTP (contada a
+/// partir de `now_secs`, segundos Unix). Ausente, ilegível ou já passado: `None`.
+fn retry_after_secs(headers: &reqwest::header::HeaderMap, now_secs: i64) -> Option<u64> {
+    let raw = header_text(headers, "retry-after")?;
+    if let Ok(seconds) = raw.parse::<u64>() {
+        return (seconds > 0).then_some(seconds);
+    }
+    let at = chrono::DateTime::parse_from_rfc2822(&raw).ok()?.timestamp();
+    let left = at - now_secs;
+    (left > 0).then_some(left as u64)
+}
+
+/// O trecho do erro que leva o `Retry-After` de um 429 (vazio fora disso).
+/// É texto porque o erro do ticket é `String` em todo o caminho do launch;
+/// quem lê de volta é `ticket_rate_limit`.
+fn rate_limit_note(status: u16, headers: &reqwest::header::HeaderMap) -> String {
+    if status != 429 {
+        return String::new();
+    }
+    match retry_after_secs(headers, chrono::Utc::now().timestamp()) {
+        Some(seconds) => format!("(retry-after {seconds}s) "),
+        None => String::new(),
+    }
+}
+
+/// O erro do ticket é um 429 do Roblox? Decide pelo **status** (do pedido do
+/// ticket ou do pedido do token), nunca por um "429" solto no corpo: um falso
+/// positivo atrasaria um launch que não tinha limite nenhum.
+pub fn ticket_rate_limit(error: &str) -> Option<TicketRateLimit> {
+    let limited = error.starts_with("Failed to get authentication ticket (status 429)")
+        || error.starts_with("[429 ");
+    if !limited {
+        return None;
+    }
+    let retry_after_secs = error.find("(retry-after ").and_then(|at| {
+        let digits: String = error[at + "(retry-after ".len()..]
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        digits.parse::<u64>().ok().filter(|s| *s > 0)
+    });
+    Some(TicketRateLimit { retry_after_secs })
 }
 
 /// Manda `request` com o `X-CSRF-TOKEN` dado. O token é por serviço: um 403
@@ -330,14 +436,24 @@ pub async fn send_with_csrf_retry(
     dispatch(second_try.header("X-CSRF-TOKEN", service_token)).await
 }
 
+/// Recusa "seca" do ticket: 403 que não é conta moderada nem verificação
+/// pedida. É a que vale pedir de novo (token novo, depois de esperar) — nunca
+/// com refresh de sessão.
+pub fn is_plain_ticket_refusal(error: &str) -> bool {
+    error.contains("Failed to get authentication ticket (status 403)") && !is_account_moderated_error(error)
+}
+
 /// O ticket que o cliente do Roblox usa para entrar no jogo.
+///
+/// Um 403 que devolve **outro** `x-csrf-token` (o token girou entre os dois
+/// pedidos) é pedido de novo uma vez com o token novo. Nada aqui renova a
+/// sessão: o refresh derruba as outras sessões da conta.
 pub async fn get_auth_ticket(security_token: &str) -> Result<String, String> {
     let csrf = get_csrf_token(security_token).await?;
     let request = ticket_request(security_token)
-        .header("x-csrf-token", csrf.as_str())
         .header(CONTENT_TYPE, JSON_CONTENT)
         .body("");
-    let response = dispatch(request).await?;
+    let response = send_with_csrf_retry(request, &csrf).await?;
     if let Some(ticket) = header_text(response.headers(), "rbx-authentication-ticket") {
         return Ok(ticket);
     }
@@ -345,8 +461,9 @@ pub async fn get_auth_ticket(security_token: &str) -> Result<String, String> {
         return Err(message);
     }
     let status = response.status().as_u16();
+    let retry_note = rate_limit_note(status, response.headers());
     let body = response.text().await.unwrap_or_default();
-    let raw = format!("Failed to get authentication ticket (status {status}): {body}");
+    let raw = format!("Failed to get authentication ticket (status {status}): {retry_note}{body}");
     if ticket_refusal_is_moderation(status, &body) {
         return Err(account_moderated_error(&raw));
     }
@@ -706,7 +823,10 @@ async fn post_with_csrf_handshake(
         .json(body)
         .send_noting()
         .await
-        .map_err(|e| http_client::describe_error(&e))?;
+        .map_err(|e| {
+            crate::api::net_diag::note_transport(&e);
+            http_client::describe_error(&e)
+        })?;
     if first.status().as_u16() != 403 {
         return Ok(first);
     }
@@ -725,7 +845,10 @@ async fn post_with_csrf_handshake(
         .json(body)
         .send_noting()
         .await
-        .map_err(|e| http_client::describe_error(&e))
+        .map_err(|e| {
+            crate::api::net_diag::note_transport(&e);
+            http_client::describe_error(&e)
+        })
 }
 
 pub async fn quick_login_create() -> Result<QuickLoginSession, String> {
@@ -1112,6 +1235,126 @@ mod auth_http_tests {
         assert!(info.user_above_13);
     }
 
+    /// Ticket 0051: www respondeu 200 com uma página HTML. A API de usuários
+    /// responde a conta, e o cadastro segue.
+    #[tokio::test]
+    async fn an_html_page_from_www_falls_back_to_the_users_api() {
+        let server = mock_server().await;
+        Mock::given(method("GET"))
+            .and(path(mock_path("www", "/my/account/json")))
+            .and(header("cookie", cookie_of("t0051-html")))
+            .respond_with(ResponseTemplate::new(200).set_body_string("<!DOCTYPE html><html><head><title> Just a moment... </title></head><body>secret@example.com</body></html>"))
+            .mount(server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(mock_path("users", "/v1/users/authenticated")))
+            .and(header("cookie", cookie_of("t0051-html")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": 4321, "name": "alt_tr", "displayName": "Alt TR"})))
+            .mount(server)
+            .await;
+        let info = validate_cookie("t0051-html").await.expect("the users API answers");
+        assert_eq!(info.user_id, 4321);
+        assert_eq!(info.name, "alt_tr");
+        assert_eq!(info.display_name, "Alt TR");
+    }
+
+    /// Ticket 0051: www com página HTML e a API de usuários também falhando: o
+    /// erro é o da página da conta (diz o que veio), sem eco do corpo.
+    #[tokio::test]
+    async fn an_html_page_with_the_users_api_also_failing_keeps_the_www_error() {
+        let server = mock_server().await;
+        Mock::given(method("GET"))
+            .and(path(mock_path("www", "/my/account/json")))
+            .and(header("cookie", cookie_of("t0051-both")))
+            .respond_with(ResponseTemplate::new(200).set_body_string("<html><title>Blocked</title><p>secret@example.com</p></html>"))
+            .mount(server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(mock_path("users", "/v1/users/authenticated")))
+            .and(header("cookie", cookie_of("t0051-both")))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(server)
+            .await;
+        let err = validate_cookie("t0051-both").await.unwrap_err();
+        assert!(err.starts_with("Failed to parse account info: "), "{err}");
+        assert!(err.contains("status 200") && err.contains("an HTML page"), "{err}");
+        assert!(!err.contains("secret@example.com") && !err.contains("Blocked"), "{err}");
+    }
+
+    /// Ticket 0051 (07/12/2026): www.roblox.com não respondeu (erro de
+    /// transporte, aqui um teto estourado). A API de usuários é outro host e
+    /// responde a conta: o cadastro segue em vez de parar no erro de rede.
+    #[tokio::test]
+    async fn a_transport_error_on_www_falls_back_to_the_users_api() {
+        let _gate = crate::api::http_client::test_support::gate().await;
+        let _short = crate::api::http_client::test_support::shorten(None, Some(std::time::Duration::from_millis(400)));
+        let server = mock_server().await;
+        Mock::given(method("GET"))
+            .and(path(mock_path("www", "/my/account/json")))
+            .and(header("cookie", cookie_of("t0051-www-down")))
+            .respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(3)))
+            .mount(server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(mock_path("users", "/v1/users/authenticated")))
+            .and(header("cookie", cookie_of("t0051-www-down")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({ "id": 4321, "name": "alt_tr", "displayName": "" })))
+            .mount(server)
+            .await;
+        let info = validate_cookie("t0051-www-down").await.expect("the users API answers");
+        assert_eq!(info.user_id, 4321);
+        assert_eq!(info.name, "alt_tr");
+    }
+
+    /// Os dois hosts sem resposta: fica o erro de rede do www (o que a pessoa
+    /// tentou), não o da reserva.
+    #[tokio::test]
+    async fn a_transport_error_on_both_hosts_keeps_the_www_error() {
+        let _gate = crate::api::http_client::test_support::gate().await;
+        let _short = crate::api::http_client::test_support::shorten(None, Some(std::time::Duration::from_millis(400)));
+        let server = mock_server().await;
+        for (host, route) in [("www", "/my/account/json"), ("users", "/v1/users/authenticated")] {
+            Mock::given(method("GET"))
+                .and(path(mock_path(host, route)))
+                .and(header("cookie", cookie_of("t0051-all-down")))
+                .respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(3)))
+                .mount(server)
+                .await;
+        }
+        let err = validate_cookie("t0051-all-down").await.unwrap_err();
+        assert!(err.starts_with("Roblox took too long to answer"), "{err}");
+    }
+
+    /// Ticket 0051: a API de usuários dizendo 401 é a resposta certa (cookie inválido).
+    #[tokio::test]
+    async fn an_html_page_then_users_api_401_says_the_cookie_is_invalid() {
+        let server = mock_server().await;
+        Mock::given(method("GET"))
+            .and(path(mock_path("www", "/my/account/json")))
+            .and(header("cookie", cookie_of("t0051-401")))
+            .respond_with(ResponseTemplate::new(200).set_body_string("<html><title>x</title></html>"))
+            .mount(server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(mock_path("users", "/v1/users/authenticated")))
+            .and(header("cookie", cookie_of("t0051-401")))
+            .respond_with(ResponseTemplate::new(401))
+            .mount(server)
+            .await;
+        assert_eq!(validate_cookie("t0051-401").await.unwrap_err(), "Invalid cookie (status 401)");
+    }
+
+    #[test]
+    fn the_logged_title_is_trimmed_cut_and_never_the_body() {
+        assert_eq!(html_title("<html><head><TITLE>
+  Just   a moment...
+</TITLE></head><body>secret</body>").as_deref(), Some("Just a moment..."));
+        assert_eq!(html_title("<html><body>no title, secret</body></html>"), None);
+        assert_eq!(html_title("<title>   </title>"), None);
+        assert_eq!(html_title(&format!("<title>{}</title>", "a".repeat(500))).map(|t| t.chars().count()), Some(80));
+        assert_eq!(html_title("<title>Bloqueado: Erişim engellendi</title>").as_deref(), Some("Bloqueado: Erişim engellendi"));
+    }
+
     #[tokio::test]
     async fn validate_cookie_rejects_unauthorized() {
         let server = mock_server().await;
@@ -1286,6 +1529,62 @@ mod auth_http_tests {
         assert!(err.starts_with("Failed to get authentication ticket (status 403): "), "{err}");
     }
 
+    /// Um 403 do ticket que traz **outro** `x-csrf-token` (o token girou entre
+    /// os dois pedidos): pede o ticket de novo com o token novo, sem renovar a
+    /// sessão (onda 3 do lote RAM+, "corrigir 403 sozinho").
+    #[tokio::test]
+    async fn a_ticket_403_with_a_new_csrf_token_is_asked_again_with_it() {
+        let server = mock_server().await;
+        mount_csrf("rotated-csrf-account", "csrf-velho").await;
+        Mock::given(method("POST"))
+            .and(path(mock_path("auth", "/v1/authentication-ticket/")))
+            .and(header("cookie", cookie_of("rotated-csrf-account")))
+            .and(header("x-csrf-token", "csrf-velho"))
+            .respond_with(ResponseTemplate::new(403).insert_header("x-csrf-token", "csrf-novo"))
+            .mount(server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(mock_path("auth", "/v1/authentication-ticket/")))
+            .and(header("cookie", cookie_of("rotated-csrf-account")))
+            .and(header("x-csrf-token", "csrf-novo"))
+            .respond_with(ResponseTemplate::new(200).insert_header("rbx-authentication-ticket", "ticket-novo"))
+            .mount(server)
+            .await;
+
+        let ticket = get_auth_ticket("rotated-csrf-account").await.expect("ticket");
+        assert_eq!(ticket, "ticket-novo");
+    }
+
+    /// O 403 que sobra depois do token novo nunca pode parecer sessão morta:
+    /// senão o `run_with_session_retry` da fila renovaria a sessão (e
+    /// derrubaria as outras sessões da conta).
+    #[tokio::test]
+    async fn a_plain_ticket_403_is_never_a_session_error() {
+        let server = mock_server().await;
+        mount_csrf("plain-403-account", "csrf-plain").await;
+        Mock::given(method("POST"))
+            .and(path(mock_path("auth", "/v1/authentication-ticket/")))
+            .and(header("cookie", cookie_of("plain-403-account")))
+            .and(header_exists("x-csrf-token"))
+            .respond_with(ResponseTemplate::new(403).set_body_string("Forbidden"))
+            .mount(server)
+            .await;
+        let err = get_auth_ticket("plain-403-account").await.unwrap_err();
+        assert!(is_plain_ticket_refusal(&err), "{err}");
+        assert!(!crate::is_auth_session_error(&err), "{err}");
+        assert!(!is_account_moderated_error(&err), "{err}");
+    }
+
+    #[test]
+    fn only_a_plain_ticket_403_is_worth_asking_again() {
+        assert!(is_plain_ticket_refusal("Failed to get authentication ticket (status 403): "));
+        assert!(!is_plain_ticket_refusal("Failed to get authentication ticket (status 401): "));
+        assert!(!is_plain_ticket_refusal(&account_moderated_error(
+            "Failed to get authentication ticket (status 403): User is moderated"
+        )));
+        assert!(!is_plain_ticket_refusal("Roblox wants to verify this account (a CAPTCHA). Open it"));
+    }
+
     #[test]
     fn the_marker_is_found_inside_a_wrapped_error() {
         let wrapped = format!(
@@ -1296,6 +1595,77 @@ mod auth_http_tests {
         assert!(!is_account_moderated_error("Failed to get authentication ticket (status 401): "));
         assert!(ticket_refusal_is_moderation(403, r#"{"errors":[{"message":"User is moderated"}]}"#));
         assert!(!ticket_refusal_is_moderation(401, "User is moderated"));
+    }
+
+    /// 429 no pedido do ticket (suporte, 05/12/2026: 18 contas de uma VPS):
+    /// o erro diz que é limite, carrega o `Retry-After` e não é sessão morta —
+    /// senão o launch renovaria a sessão e derrubaria os outros clientes.
+    #[tokio::test]
+    async fn a_ticket_429_is_a_rate_limit_with_its_retry_after() {
+        let server = mock_server().await;
+        mount_csrf("ticket-429-account", "csrf-for-429").await;
+        Mock::given(method("POST"))
+            .and(path(mock_path("auth", "/v1/authentication-ticket/")))
+            .and(header("cookie", cookie_of("ticket-429-account")))
+            .and(header_exists("x-csrf-token"))
+            .respond_with(
+                ResponseTemplate::new(429)
+                    .insert_header("retry-after", "30")
+                    .set_body_string("{\"errors\":[{\"code\":0,\"message\":\"TooManyRequests\"}]}"),
+            )
+            .mount(server)
+            .await;
+        let err = get_auth_ticket("ticket-429-account").await.unwrap_err();
+        assert_eq!(ticket_rate_limit(&err), Some(TicketRateLimit { retry_after_secs: Some(30) }), "{err}");
+        assert!(!crate::launch_error_means_dead_session(&err), "{err}");
+        assert!(!is_plain_ticket_refusal(&err), "{err}");
+        assert!(!is_account_moderated_error(&err), "{err}");
+    }
+
+    /// O pedido do token (o primeiro dos dois) também pode tomar o 429.
+    #[tokio::test]
+    async fn a_csrf_429_is_a_rate_limit_too() {
+        let server = mock_server().await;
+        Mock::given(method("POST"))
+            .and(path(mock_path("auth", "/v1/authentication-ticket/")))
+            .and(header("cookie", cookie_of("csrf-429-account")))
+            .respond_with(ResponseTemplate::new(429).set_body_string("Too many requests"))
+            .mount(server)
+            .await;
+        let err = get_auth_ticket("csrf-429-account").await.unwrap_err();
+        assert_eq!(ticket_rate_limit(&err), Some(TicketRateLimit { retry_after_secs: None }), "{err}");
+        assert!(!crate::launch_error_means_dead_session(&err), "{err}");
+    }
+
+    #[test]
+    fn only_the_status_makes_a_ticket_error_a_rate_limit() {
+        // "429" no corpo de outra recusa não é limite: atrasaria o launch à toa.
+        assert_eq!(ticket_rate_limit("Failed to get authentication ticket (status 403): id 4291"), None);
+        assert_eq!(ticket_rate_limit("[403 Forbidden] 429"), None);
+        assert_eq!(ticket_rate_limit("network timeout 429"), None);
+        assert_eq!(
+            ticket_rate_limit("Failed to get authentication ticket (status 429): "),
+            Some(TicketRateLimit { retry_after_secs: None })
+        );
+        assert_eq!(
+            ticket_rate_limit("[429 Too Many Requests] (retry-after 12s) slow down"),
+            Some(TicketRateLimit { retry_after_secs: Some(12) })
+        );
+    }
+
+    #[test]
+    fn retry_after_reads_seconds_and_http_dates() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        assert_eq!(retry_after_secs(&headers, 0), None);
+        headers.insert("retry-after", "45".parse().unwrap());
+        assert_eq!(retry_after_secs(&headers, 0), Some(45));
+        headers.insert("retry-after", "soon".parse().unwrap());
+        assert_eq!(retry_after_secs(&headers, 0), None);
+        // Data HTTP: segundos que faltam a partir de `now_secs`.
+        headers.insert("retry-after", "Thu, 01 Jan 1970 00:01:40 GMT".parse().unwrap());
+        assert_eq!(retry_after_secs(&headers, 40), Some(60));
+        // Data no passado: nada a esperar além do ritmo normal.
+        assert_eq!(retry_after_secs(&headers, 1_000), None);
     }
 
     #[tokio::test]
@@ -1325,8 +1695,8 @@ mod auth_http_tests {
         // Never a reason to refresh the session or to wait and retry.
         assert!(!crate::is_auth_session_error(&err), "{err}");
         assert!(!crate::is_429_related_error(&err), "{err}");
-        // The launch flow buckets the account into the "moderadas" group based
-        // on this exact string; keep the two in sync.
+        // The launch flow reads this marker to ask Roblox for the real state
+        // (ban or captcha lock); it never moves the account on the text alone.
         assert!(
             crate::is_moderated_error(&err),
             "launch_shared::is_moderated_error should classify: {}",
@@ -1615,8 +1985,9 @@ mod auth_extra_tests {
     }
 
     #[test]
-    fn the_referer_points_at_a_real_game_page() {
-        assert!(referer_url().ends_with("/games/2753915549/Blox-Fruits"));
+    fn the_ticket_referer_is_the_site_and_not_a_fixed_game() {
+        assert_eq!(referer_url(), format!("{}/", endpoints::host("www")));
+        assert!(!referer_url().contains("/games/"));
     }
 
     #[test]
@@ -2232,3 +2603,16 @@ mod credential_failure_tests {
 #[cfg(test)]
 #[path = "__contract__/b01_auth_contract_tests.rs"]
 mod b01_auth_contract_tests;
+
+#[cfg(test)]
+mod auth_agent_tests {
+    use super::*;
+
+    /// O cliente de autenticação (ticket do launch, CSRF, conferir cookie)
+    /// também diz o que é: `MultiAlt/<versão>`, como os outros (06/12/2026).
+    #[tokio::test]
+    async fn the_auth_client_says_it_is_multialt() {
+        let seen = crate::api::http_client::http_user_agent_tests::agent_seen(&build_client(), "/ua-probe/auth").await;
+        assert_eq!(seen.as_deref(), Some(crate::api::http_client::APP_USER_AGENT));
+    }
+}

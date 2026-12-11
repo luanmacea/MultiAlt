@@ -62,8 +62,13 @@ pub enum ClientLogEvent {
     TeleportStarted,
     /// `Connection accepted from <ip>|<porta>`, `serverId:` ou `Replicator
     /// created`: a conexão com o servidor do último `Joining game` abriu de
-    /// verdade (o `Joining game` sai antes de conectar).
-    ConnectedToServer,
+    /// verdade (o `Joining game` sai antes de conectar). `address`: o
+    /// `<ip>|<porta>` da linha, quando ela traz (`Replicator created` não traz).
+    ConnectedToServer { address: Option<String> },
+    /// `[FLog::CreatorOutput] Disconnect from <ip>|<porta>`: fecha a conexão
+    /// só quando o endereço é o do servidor atual (a limpeza da conexão antiga
+    /// chega fora de ordem, depois de um teleporte que deu certo).
+    DisconnectFrom { address: String },
     /// `Time to disconnect replication data`: a conexão com o servidor fechou.
     /// Sai em toda saída, todo teleporte e toda queda: quem diz qual é o que
     /// vem em volta (`ClientLogSession::settle`).
@@ -240,6 +245,15 @@ fn join_failure(line: &str) -> Option<ClientLogEvent> {
     None
 }
 
+/// O `<ip>|<porta>` logo depois de `marker` (`Disconnect from 10.0.0.9|63865`,
+/// `Connection accepted from ...`, `serverId: ...`), e não o
+/// `[FLog::Network] Disconnect from 1` que vem junto.
+fn address_after(line: &str, marker: &str) -> Option<String> {
+    let addr = text_after(line, marker)?.split_whitespace().next()?;
+    let (host, port) = addr.rsplit_once('|')?;
+    (!host.is_empty() && !port.is_empty() && port.chars().all(|c| c.is_ascii_digit())).then(|| addr.to_string())
+}
+
 /// Classifica uma linha do log do cliente. Puro: nada aqui guarda a linha
 /// (ela pode trazer ticket, IP e Job ID).
 pub fn classify_log_line(line: &str) -> Option<ClientLogEvent> {
@@ -296,10 +310,20 @@ pub fn classify_log_line(line: &str) -> Option<ClientLogEvent> {
         || line.contains("[FLog::Network] serverId: ")
         || line.contains("[FLog::Network] Replicator created")
     {
-        return Some(ClientLogEvent::ConnectedToServer);
+        let address = address_after(line, "] Connection accepted from ")
+            .or_else(|| address_after(line, "[FLog::Network] serverId: "));
+        return Some(ClientLogEvent::ConnectedToServer { address });
     }
+    // `[FLog::CreatorOutput] Disconnect from <ip>|<porta>` também é a conexão
+    // fechando (relato de 05/12/2026: 256 logo depois do teleporte, às vezes sem
+    // a linha acima). Sai num teleporte que dá certo também (observação do
+    // referência), e por isso é só "fechou": a carência espera a conexão nova. E só
+    // conta com o endereço do servidor atual (`ClientLogSession::apply`).
     if line.contains("[FLog::Network] Time to disconnect replication data") {
         return Some(ClientLogEvent::ConnectionClosed);
+    }
+    if let Some(address) = address_after(line, "[FLog::CreatorOutput] Disconnect from ") {
+        return Some(ClientLogEvent::DisconnectFrom { address });
     }
     if let Some(message) = kick_message(line) {
         return Some(ClientLogEvent::Kicked {
@@ -562,6 +586,12 @@ pub struct ClientLogSession {
     link_up: bool,
     /// Este log já mostrou uma conexão aceita alguma vez.
     connected_once: bool,
+    /// Os `<ip>|<porta>` da conexão aceita com o servidor do último `Joining
+    /// game` (`Connection accepted` e `serverId:`; vazio até a linha chegar).
+    server_addresses: Vec<String>,
+    /// Os do servidor anterior: o "Disconnect from" atrasado dele não conta
+    /// nem enquanto o endereço do atual não chegou.
+    previous_server_addresses: Vec<String>,
     /// A conexão fechou sem a pessoa sair e nenhuma outra abriu: desde quando.
     link_down_since: Option<i64>,
     /// `Joining game` visto e a conexão com esse servidor ainda não aceita.
@@ -636,6 +666,9 @@ impl ClientLogSession {
                 self.join_failure = None;
                 // A conexão com este servidor ainda não abriu (ver `settle_link`).
                 self.arriving_since = Some(now_ms);
+                if !self.server_addresses.is_empty() {
+                    self.previous_server_addresses = std::mem::take(&mut self.server_addresses);
+                }
                 self.arrival_failure = None;
                 if self.link_down_since.is_some() {
                     self.link_down_since = Some(now_ms);
@@ -710,7 +743,12 @@ impl ClientLogSession {
                 }
             }
             ClientLogEvent::TeleportStarted => self.last_teleport_ms = Some(now_ms),
-            ClientLogEvent::ConnectedToServer => {
+            ClientLogEvent::ConnectedToServer { address } => {
+                if let Some(address) = address {
+                    if !self.server_addresses.contains(address) {
+                        self.server_addresses.push(address.clone());
+                    }
+                }
                 // Chegou: o que o servidor antigo escreveu no caminho não vale.
                 if self.arriving_since.is_some() || self.link_down_since.is_some() {
                     self.pending = None;
@@ -722,12 +760,18 @@ impl ClientLogSession {
                 self.arriving_since = None;
                 self.arrival_failure = None;
             }
-            ClientLogEvent::ConnectionClosed => {
-                if self.link_up {
-                    self.link_up = false;
-                    if !self.left {
-                        self.link_down_since = Some(now_ms);
-                    }
+            ClientLogEvent::ConnectionClosed => self.close_link(now_ms),
+            // Auditoria de 05/12/2026: um "Disconnect from" do servidor antigo
+            // que chega depois da conexão nova não fecha nada.
+            // Sem endereço conhecido do atual, conta, menos o do anterior.
+            ClientLogEvent::DisconnectFrom { address } => {
+                let current = if self.server_addresses.is_empty() {
+                    !self.previous_server_addresses.contains(address)
+                } else {
+                    self.server_addresses.contains(address)
+                };
+                if current {
+                    self.close_link(now_ms);
                 }
             }
             ClientLogEvent::LeftVoluntarily => {
@@ -757,6 +801,15 @@ impl ClientLogSession {
                 message: None,
                 since_ms: now_ms,
             }),
+        }
+    }
+
+    fn close_link(&mut self, now_ms: i64) {
+        if self.link_up {
+            self.link_up = false;
+            if !self.left {
+                self.link_down_since = Some(now_ms);
+            }
         }
     }
 
@@ -1083,6 +1136,13 @@ pub fn window_account_label(alias: &str, username: &str, hidden: bool, preview_l
     mask_account_name(raw, hidden, preview_letters)
 }
 
+/// Alias || Username **sem máscara**: só o caminho do celular usa (o celular é
+/// do dono; decisão de 09/12/2026). Tela do PC, registro e Discord seguem em
+/// [`window_account_label`].
+pub fn phone_account_label(alias: &str, username: &str) -> String {
+    if alias.is_empty() { username } else { alias }.to_string()
+}
+
 /// Entre o nome da conta e "Roblox" no título.
 const WINDOW_TITLE_SEPARATOR: &str = " — ";
 
@@ -1170,6 +1230,33 @@ pub fn is_crash_dialog_title(title: &str) -> bool {
 /// Abaixo disto (e de 10% do total) um cliente novo não cabe: cada cliente do
 /// Roblox pede de 1 a 2 GB.
 pub const LOW_MEMORY_FLOOR_MB: u64 = 2_048;
+
+/// Abaixo disto (ou de 5% da RAM, o menor) a memória está **crítica**: abrir
+/// mais um cliente derruba os outros (relato de 05/12/2026: 24 clientes em
+/// 32 GB, quedas com 6 MB livres). Aí até "Open anyway" e a reconexão esperam
+/// mais, sempre com teto (regra nº 1).
+pub const CRITICAL_MEMORY_FLOOR_MB: u64 = 1_024;
+
+/// Quão apertada está a memória do Windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryPressure {
+    Ok,
+    /// Abaixo de `LOW_MEMORY_FLOOR_MB` (ou 10%): `tight_memory`.
+    Tight,
+    /// Abaixo de `CRITICAL_MEMORY_FLOOR_MB` (ou 5%).
+    Critical,
+}
+
+/// O nível a partir do (livre, total) que `tight_memory` devolveu.
+pub fn memory_pressure_of(tight: Option<(u64, u64)>) -> MemoryPressure {
+    match tight {
+        None => MemoryPressure::Ok,
+        Some((free_mb, total_mb)) if total_mb > 0 && free_mb < (total_mb / 20).min(CRITICAL_MEMORY_FLOOR_MB) => {
+            MemoryPressure::Critical
+        }
+        Some(_) => MemoryPressure::Tight,
+    }
+}
 
 fn memory_figures_are_tight(free_mb: u64, total_mb: u64) -> bool {
     total_mb > 0 && free_mb < (total_mb / 10).min(LOW_MEMORY_FLOOR_MB)
@@ -1894,7 +1981,7 @@ impl ClientHealthMonitor {
 static OUT_OF_GAME_REPORTS: LazyLock<Mutex<HashSet<(i64, u32)>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 
 /// A presença do Roblox diz que a conta deste cliente não está num jogo.
-#[allow(dead_code)]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) fn report_out_of_game(user_id: i64, pid: u32) {
     if let Ok(mut reports) = OUT_OF_GAME_REPORTS.lock() {
         reports.insert((user_id, pid));
@@ -2251,6 +2338,8 @@ pub(crate) fn start_client_health_monitor(app: tauri::AppHandle) {
             keep_awake_tick(&app);
             // Teto de memória dos clientes do app (commands/memory_ceiling.rs).
             memory_ceiling_tick(&app).await;
+            // Cliente cuja memória cresceu N vezes: reinicia (memory_growth.rs).
+            memory_growth_tick(&app).await;
             // Controle de CPU dos clientes do app (commands/cpu_control.rs).
             cpu_control_tick(&app).await;
             // Medição de uso das janelas, a cada 30 s com a opção ligada (usage_report.rs).
@@ -2833,7 +2922,8 @@ mod client_log_classifier_tests {
                     let key = match &event {
                         ClientLogEvent::JoinedGame { .. } => "joined".to_string(),
                         ClientLogEvent::TeleportStarted => "teleport".to_string(),
-                        ClientLogEvent::ConnectedToServer => "connected".to_string(),
+                        ClientLogEvent::ConnectedToServer { .. } => "connected".to_string(),
+                        ClientLogEvent::DisconnectFrom { .. } => "disconnect from".to_string(),
                         ClientLogEvent::ConnectionClosed => "connection closed".to_string(),
                         ClientLogEvent::LeftVoluntarily => "left".to_string(),
                         ClientLogEvent::Disconnected { code, .. } => format!("disconnected {code}"),
@@ -4686,9 +4776,10 @@ mod client_link_state_tests {
     #[test]
     fn the_new_lines_are_read() {
         let one = |body: &str| classify_log_line(&text(&[body]));
-        assert_eq!(one(ACCEPTED), Some(ClientLogEvent::ConnectedToServer));
-        assert_eq!(one(SERVER_ID), Some(ClientLogEvent::ConnectedToServer));
-        assert_eq!(one(REPLICATOR), Some(ClientLogEvent::ConnectedToServer));
+        let at = |a: &str| Some(ClientLogEvent::ConnectedToServer { address: Some(a.to_string()) });
+        assert_eq!(one(ACCEPTED), at("10.0.0.2|52655"));
+        assert_eq!(one(SERVER_ID), at("10.0.0.2|52655"));
+        assert_eq!(one(REPLICATOR), Some(ClientLogEvent::ConnectedToServer { address: None }));
         assert_eq!(one(CLOSED), Some(ClientLogEvent::ConnectionClosed));
         // A limpeza da conexão antiga chega fora de ordem: não é marcador.
         for noise in [CLIENT_DISCONNECT, DESTROYING, REPLICATOR_GONE] {
@@ -4975,5 +5066,249 @@ mod client_link_state_tests {
         s.settle(T0 + 3_600_000);
         assert_eq!(s.current_drop(), None, "no accepted connection ever seen in this log: no guess");
         assert!(s.in_game());
+    }
+
+    /// Relato de 05/12/2026 (24 contas, 3 VIPs): no mesmo servidor 2-3 contas
+    /// caem segundos depois de conectar no destino de um teleporte. Linhas
+    /// reais do log do cliente (IP trocado, Job ID e ponteiro falsos), na
+    /// ordem em que vieram: conecta, "Disconnect from", o motivo, o histórico
+    /// da sessão (IPJSPJSPE: o jogo teleportou duas vezes) e o erro da FSM.
+    const REAL_REPLICATOR: &str = "[FLog::Network] Replicator created: 000002B104B90050";
+    const REAL_DISCONNECT_FROM_1: &str = "[FLog::Network] Disconnect from 1";
+    /// Mesmo servidor do `ACCEPTED` (no relato, a linha é do servidor em que conectou).
+    const REAL_DISCONNECT_FROM_IP: &str = "Info [FLog::CreatorOutput] Disconnect from 10.0.0.2|52655";
+    const REAL_REASON: &str =
+        "[FLog::Network] Client has been disconnected with reason: Disconnected from game, please reconnect";
+    const REAL_HISTORY: &str = "[FLog::SessionTransitionFSM] Session history: IPJSPJSPE";
+    const REAL_FSM_ERROR: &str = "[FLog::Output] Session Transition FSM: Error Occurred.";
+    const REAL_MUTEX_WAIT: &str = "Info [FLog::WndProcessCheck] waitForNewPlayerProcess new waiting for mutex result is 0X000102, ERROR The handle is invalid.";
+
+    /// O teleporte até o servidor novo, que chega a conectar.
+    fn teleported_into_b(at: i64) -> ClientLogSession {
+        let mut s = in_game();
+        s.absorb(&text(&[DO_TELEPORT, FINISH_TELEPORT, CLIENT_DISCONNECT, CLOSED, TELEPORTED, JOIN_B]), at);
+        s
+    }
+
+    #[test]
+    fn the_real_256_right_after_a_teleport_is_a_drop_in_one_read() {
+        let at = T0 + 60_000;
+        let mut s = teleported_into_b(at);
+        s.absorb(
+            &text(&[
+                REAL_REPLICATOR,
+                REAL_DISCONNECT_FROM_1,
+                REAL_DISCONNECT_FROM_IP,
+                REAL_REASON,
+                REAL_HISTORY,
+                REAL_FSM_ERROR,
+                REAL_MUTEX_WAIT,
+            ]),
+            at + 1_000,
+        );
+        s.settle(at + 1_000);
+        let drop = s.current_drop().expect("dropped right after the teleport");
+        assert_eq!((drop.kind, drop.code), (DropKind::Disconnected, Some(256)));
+        assert_eq!(s.drop_detection(), Some(DropDetection::Log));
+        assert!(!s.in_game());
+        // E continua queda: nada de "em jogo" de novo enquanto nada novo conecta.
+        s.settle(at + 3_600_000);
+        assert_eq!(s.current_drop().and_then(|d| d.code), Some(256));
+    }
+
+    /// Mesmas linhas, com a leitura cortada entre o "conectou" e a queda (o
+    /// monitor lê o log aos pedaços): a conexão nova não apaga a queda que vem depois.
+    #[test]
+    fn the_real_256_after_a_teleport_is_a_drop_across_two_reads() {
+        let at = T0 + 60_000;
+        let mut s = teleported_into_b(at);
+        s.absorb(&text(&[ACCEPTED, SERVER_ID, REAL_REPLICATOR]), at + 1_000);
+        s.settle(at + 1_000);
+        assert!(s.in_game());
+        s.absorb(
+            &text(&[REAL_DISCONNECT_FROM_1, REAL_DISCONNECT_FROM_IP, REAL_REASON, REAL_HISTORY, REAL_FSM_ERROR]),
+            at + 2_000,
+        );
+        s.settle(at + 2_000);
+        assert_eq!(s.current_drop().and_then(|d| d.code), Some(256));
+    }
+
+    /// Os casos sem código do relato: o log só mostra a conexão fechando (e o
+    /// cliente esperando o mutex). É queda depois da carência, mesmo logo
+    /// depois de um teleporte que conectou.
+    #[test]
+    fn the_real_no_code_drop_after_a_teleport_is_caught_by_the_closed_connection() {
+        let at = T0 + 60_000;
+        let mut s = teleported_into_b(at);
+        s.absorb(&text(&[ACCEPTED, SERVER_ID, REAL_REPLICATOR]), at + 1_000);
+        s.absorb(&text(&[CLIENT_DISCONNECT, CLOSED, REAL_MUTEX_WAIT, REAL_MUTEX_WAIT]), at + 2_000);
+        s.settle(at + 2_000 + LINK_DOWN_GRACE_MS);
+        let drop = s.current_drop().expect("closed and never came back");
+        assert_eq!((drop.kind, drop.code), (DropKind::Disconnected, None));
+        assert_eq!(s.drop_detection(), Some(DropDetection::ConnectionClosed));
+    }
+
+    /// Sem a linha de fechamento: só "Disconnect from" e o erro da FSM, e o
+    /// cliente parado no aviso. Também é queda (sem esperar a pessoa).
+    #[test]
+    fn the_disconnect_from_and_fsm_error_alone_are_a_drop_after_connecting() {
+        let one = |body: &str| classify_log_line(&text(&[body]));
+        assert_eq!(
+            one(REAL_DISCONNECT_FROM_IP),
+            Some(ClientLogEvent::DisconnectFrom { address: "10.0.0.2|52655".to_string() })
+        );
+        assert_eq!(one(REAL_DISCONNECT_FROM_1), None, "the bare counter line is not an address");
+        let at = T0 + 60_000;
+        let mut s = teleported_into_b(at);
+        s.absorb(&text(&[ACCEPTED, SERVER_ID, REAL_REPLICATOR]), at + 1_000);
+        s.absorb(
+            &text(&[REAL_DISCONNECT_FROM_1, REAL_DISCONNECT_FROM_IP, REAL_HISTORY, REAL_FSM_ERROR, REAL_MUTEX_WAIT]),
+            at + 2_000,
+        );
+        s.settle(at + 2_000 + LINK_DOWN_GRACE_MS.max(ARRIVAL_FAILURE_GRACE_MS));
+        assert!(s.current_drop().is_some(), "connection gone after the teleport");
+        assert!(!s.in_game());
+    }
+
+    /// "Disconnect from" sozinho também sai num teleporte que dá certo (a
+    /// conexão antiga): não pode virar queda (observação da referência, logwatch.rs).
+    #[test]
+    fn disconnect_from_during_a_good_teleport_is_not_a_drop() {
+        let mut s = in_game();
+        let at = T0 + 60_000;
+        s.absorb(
+            &text(&[
+                DO_TELEPORT,
+                FINISH_TELEPORT,
+                REAL_DISCONNECT_FROM_1,
+                REAL_DISCONNECT_FROM_IP,
+                CLOSED,
+                TELEPORTED,
+                JOIN_B,
+                ACCEPTED,
+                SERVER_ID,
+                REPLICATOR,
+            ]),
+            at,
+        );
+        never_a_drop(&mut s, at);
+    }
+
+    /// Auditoria de 05/12/2026: a limpeza da conexão antiga chega fora de
+    /// ordem. Um teleporte bom de A para B e, depois do "Connection accepted"
+    /// de B, um "Disconnect from <A>" atrasado: o cliente está jogando em B e
+    /// não pode contar como caído (a reconexão fecharia um cliente em jogo).
+    #[test]
+    fn a_late_disconnect_from_the_old_server_after_a_good_teleport_is_not_a_drop() {
+        let mut s = ClientLogSession::default();
+        s.absorb(
+            &text(&[
+                JOIN_A,
+                "[DFLog::NetworkClient] Connection accepted from 10.0.0.1|50001",
+                "[FLog::Network] serverId: 10.0.0.1|50001",
+                REPLICATOR,
+            ]),
+            T0,
+        );
+        s.settle(T0);
+        assert!(s.in_game());
+        let at = T0 + 60_000;
+        s.absorb(
+            &text(&[
+                DO_TELEPORT,
+                FINISH_TELEPORT,
+                TELEPORTED,
+                JOIN_B,
+                "[DFLog::NetworkClient] Connection accepted from 10.0.0.2|50002",
+                "[FLog::Network] serverId: 10.0.0.2|50002",
+                REPLICATOR,
+            ]),
+            at,
+        );
+        s.settle(at);
+        assert!(s.in_game());
+        s.absorb(&text(&["Info [FLog::CreatorOutput] Disconnect from 10.0.0.1|50001"]), at + 2_000);
+        never_a_drop(&mut s, at + 2_000);
+        // A mesma linha com o endereço do servidor atual continua sendo queda.
+        s.absorb(&text(&["Info [FLog::CreatorOutput] Disconnect from 10.0.0.2|50002"]), at + 10_000);
+        s.settle(at + 10_000 + LINK_DOWN_GRACE_MS);
+        assert!(s.current_drop().is_some(), "the current server's connection closed");
+    }
+
+    /// Sem endereço conhecido do servidor atual (só `Replicator created`), o
+    /// "Disconnect from" ainda conta, menos o do servidor anterior; e as duas
+    /// linhas de conexão (`Connection accepted` e `serverId:`) valem.
+    #[test]
+    fn disconnect_from_with_no_known_address_counts_unless_it_is_the_old_server() {
+        let accepted_a = "[DFLog::NetworkClient] Connection accepted from 10.0.0.1|50001";
+        let old = "Info [FLog::CreatorOutput] Disconnect from 10.0.0.1|50001";
+        let other = "Info [FLog::CreatorOutput] Disconnect from 10.0.0.7|50007";
+        let at = T0 + 60_000;
+        // Conectou em B só com "Replicator created": o do servidor A não conta.
+        let mut s = ClientLogSession::default();
+        s.absorb(&text(&[JOIN_A, accepted_a, REPLICATOR]), T0);
+        s.absorb(&text(&[DO_TELEPORT, TELEPORTED, JOIN_B, REPLICATOR]), at);
+        s.absorb(&text(&[old]), at + 2_000);
+        never_a_drop(&mut s, at + 2_000);
+        // Outro endereço, com o atual desconhecido: conta.
+        s.absorb(&text(&[other]), at + 5_000);
+        s.settle(at + 5_000 + LINK_DOWN_GRACE_MS);
+        assert!(s.current_drop().is_some());
+        // Endereço de `serverId:` diferente do de `Connection accepted`: os dois valem.
+        let mut s = ClientLogSession::default();
+        s.absorb(
+            &text(&[JOIN_A, accepted_a, "[FLog::Network] serverId: 10.0.0.9|9", REPLICATOR]),
+            T0,
+        );
+        s.absorb(&text(&[old]), T0 + 1_000);
+        s.settle(T0 + 1_000 + LINK_DOWN_GRACE_MS);
+        assert!(s.current_drop().is_some(), "the accepted address still counts");
+    }
+
+    /// Segundo relato (06/12/2026), quedas #4 e #5: o jogo teleportou três
+    /// vezes (IPJSPJSPJSPE), conectou e caiu na hora, na mesma porta do mesmo
+    /// servidor. Linhas reais, IP trocado, ponteiro falso.
+    #[test]
+    fn the_second_report_256_after_three_teleports_is_a_drop() {
+        for history in ["IPJSPJSPJSPE", "IPJSPJSPE"] {
+            let at = T0 + 60_000;
+            let mut s = teleported_into_b(at);
+            s.absorb(
+                &text(&[
+                    "[FLog::Network] Replicator created: 000001F19B273570",
+                    "Info [FLog::AppMemUsageStatus] 3748799858.1",
+                    REAL_DISCONNECT_FROM_1,
+                    "Info [FLog::CreatorOutput] Disconnect from 10.0.0.9|54626",
+                    REAL_REASON,
+                    &format!("[FLog::SessionTransitionFSM] Session history: {history}"),
+                    REAL_FSM_ERROR,
+                    "Info [FLog::AppMemUsageStatus] 3784003596.0",
+                    REAL_MUTEX_WAIT,
+                ]),
+                at + 1_000,
+            );
+            s.settle(at + 1_000);
+            assert_eq!(s.current_drop().and_then(|d| d.code), Some(256), "{history}");
+            assert!(!s.in_game(), "{history}");
+        }
+    }
+
+    /// O 278 do relato (inativo): "setting replicator disconnect reason to 278".
+    #[test]
+    fn the_real_idle_kick_lines_are_a_278() {
+        let mut s = in_game();
+        s.absorb(
+            &text(&[
+                "[FLog::SessionTransitionFSM] Session history: IPE",
+                REAL_FSM_ERROR,
+                CLIENT_DISCONNECT,
+                "Info [DFLog::NetworkClient] Client:Disconnect setting replicator disconnect reason to 278",
+                "[FLog::SessionTransitionFSM] Session history: IPEE",
+                CLOSED,
+            ]),
+            T0 + 60_000,
+        );
+        s.settle(T0 + 60_000);
+        assert_eq!(s.current_drop().and_then(|d| d.code), Some(278));
     }
 }

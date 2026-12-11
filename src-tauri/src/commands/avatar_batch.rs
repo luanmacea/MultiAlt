@@ -6,6 +6,31 @@
 /// Pausa entre dois resgates na mesma conta (limite de taxa do Roblox).
 const CLAIM_PAUSE: Duration = Duration::from_secs(7);
 
+/// Pausa sorteada entre uma conta e a próxima do lote (investigação das contas
+/// trancadas, 06/12/2026): resgatar itens grátis conta atrás de conta, sem
+/// respiro, é o mesmo padrão dos robôs de item grátis.
+const ACCOUNT_PAUSE_MIN: Duration = Duration::from_secs(20);
+const ACCOUNT_PAUSE_MAX: Duration = Duration::from_secs(60);
+
+/// A pausa desta vez, entre `ACCOUNT_PAUSE_MIN` e `ACCOUNT_PAUSE_MAX`.
+fn account_pause(random: u64) -> Duration {
+    let span = ACCOUNT_PAUSE_MAX.as_secs() - ACCOUNT_PAUSE_MIN.as_secs() + 1;
+    ACCOUNT_PAUSE_MIN + Duration::from_secs(random % span)
+}
+
+/// Espera a pausa entre duas contas, com a hora da próxima no estado do lote
+/// (`nextAtMs`). Cancelar corta a espera.
+async fn wait_between_accounts(app: &tauri::AppHandle, pause: Duration) {
+    use std::sync::atomic::Ordering;
+    let until = std::time::Instant::now() + pause;
+    let next_at = chrono::Utc::now().timestamp_millis() + pause.as_millis() as i64;
+    update_avatar_batch(app, |s| s.next_at_ms = Some(next_at));
+    while std::time::Instant::now() < until && !AVATAR_BATCH_CANCEL.load(Ordering::SeqCst) {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    update_avatar_batch(app, |s| s.next_at_ms = None);
+}
+
 /// Embaralha (Fisher-Yates) e devolve uma cópia da lista.
 fn shuffled(avatar_ids: &[String], next_u64: &mut dyn FnMut() -> u64) -> Vec<String> {
     let mut deck = avatar_ids.to_vec();
@@ -324,8 +349,11 @@ async fn avatar_apply_batch(
         };
     });
 
-    for (user_id, avatar_id) in plan {
+    for (index, (user_id, avatar_id)) in plan.into_iter().enumerate() {
         let Some(avatar) = avatars.iter().find(|a| a.id == avatar_id) else { continue };
+        if index > 0 && !AVATAR_BATCH_CANCEL.load(Ordering::SeqCst) {
+            wait_between_accounts(&app, account_pause(os_random_u64())).await;
+        }
 
         // Cancelado no meio do lote: as contas que faltam ficam como estão.
         let result = if AVATAR_BATCH_CANCEL.load(Ordering::SeqCst) {
@@ -468,7 +496,10 @@ async fn avatar_copy_to_accounts(
     update_avatar_batch(&app, |s| {
         *s = AvatarBatchSnapshot { running: true, total: targets.len(), ..AvatarBatchSnapshot::default() };
     });
-    for user_id in targets {
+    for (index, user_id) in targets.into_iter().enumerate() {
+        if index > 0 && !AVATAR_BATCH_CANCEL.load(Ordering::SeqCst) {
+            wait_between_accounts(&app, account_pause(os_random_u64())).await;
+        }
         let result = if AVATAR_BATCH_CANCEL.load(Ordering::SeqCst) {
             account_result(user_id, &look.avatar, "skipped", Some("cancelled".into()), 0, 0)
         } else {
@@ -514,6 +545,36 @@ mod avatar_batch_tests {
 
     fn ids(names: &[&str]) -> Vec<String> {
         names.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// Entre uma conta e a próxima, dezenas de segundos sorteados.
+    #[test]
+    fn the_pause_between_accounts_is_random_and_tens_of_seconds() {
+        assert_eq!(account_pause(0), ACCOUNT_PAUSE_MIN);
+        assert_eq!(account_pause(40), ACCOUNT_PAUSE_MAX);
+        let mut next = xorshift(7);
+        for _ in 0..200 {
+            let pause = account_pause(next());
+            assert!((ACCOUNT_PAUSE_MIN..=ACCOUNT_PAUSE_MAX).contains(&pause), "{pause:?}");
+        }
+        assert!(ACCOUNT_PAUSE_MIN >= Duration::from_secs(20));
+    }
+
+    /// Os dois lotes (distribuir avatares e copiar um visual) esperam antes
+    /// de cada conta menos a primeira, e o cancelamento pula a espera.
+    #[test]
+    fn both_batches_pause_before_every_account_but_the_first() {
+        let src = include_str!("avatar_batch.rs");
+        let production = &src[..src.find(concat!("mod avatar_batch", "_tests {")).unwrap()];
+        for start in ["async fn avatar_apply_batch(", "async fn avatar_copy_to_accounts("] {
+            let body = &production[production.find(start).expect(start)..];
+            let body = &body[..body.find("
+}
+").unwrap()];
+            let pause = body.find("wait_between_accounts(").expect("pauses");
+            assert!(pause < body.find("get_cookie(").unwrap(), "{start}: before the account is touched");
+            assert!(body.contains("if index > 0 && !AVATAR_BATCH_CANCEL"), "{start}");
+        }
     }
 
     #[test]

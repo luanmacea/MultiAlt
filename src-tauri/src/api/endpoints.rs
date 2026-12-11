@@ -50,6 +50,9 @@ pub fn external_host(name: &str) -> String {
         // Webhook do Discord (api/discord_webhook.rs): o envio vai sempre
         // para cá, nunca para o host que o usuário colou.
         (None, "discord") => "https://discord.com".to_string(),
+        // Status dos serviços do Roblox (api/roblox_status.rs): a página
+        // status.roblox.com é do status.io, e esta é a API pública dele.
+        (None, "robloxstatus") => "https://api.status.io".to_string(),
         (None, other) => panic!("unknown external host: {}", other),
     }
 }

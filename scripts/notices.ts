@@ -9,8 +9,8 @@
  *
  * - Rust: `cargo metadata` de cada edição publicada (padrão = `standard`, completa = `full`, PRO = `full,pro`), só
  *   o que entra no binário: dependências normais, sem dev/build e sem proc-macro (que só rodam na compilação).
- *   O arquivo cobre a completa, que contém a padrão. Se a PRO passar a puxar crate próprio, o script para: a lista
- *   pública não pode citar o que só o PRO usa (o PRO é segredo em tudo que é público); aí separe os arquivos.
+ *   O arquivo cobre a completa, que contém a padrão. O que só a PRO compila (o controle pelo celular, 05/12/2026)
+ *   vai num anexo privado (`src-tauri/notices/pro.md`) que só o exe PRO leva, junto do arquivo público.
  * - npm: o fecho das `dependencies` do package.json (o que o Vite empacota), mais o Tailwind (o CSS base dele vai
  *   no bundle) e o ajudante de carregamento do Vite.
  * - Texto de licença: os arquivos LICENSE/COPYING/NOTICE do próprio pacote, iguais juntos uma vez só. Pacote sem
@@ -20,12 +20,14 @@
  * `--check`: não grava; sai com erro se o arquivo ou o inventário estiverem velhos.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 export const ROOT = join(import.meta.dirname, "..");
 export const NOTICES_FILE = join(ROOT, "THIRD-PARTY-NOTICES.md");
 export const INVENTORY_FILE = join(ROOT, "scripts", "notices", "inventory.json");
+/** O anexo da PRO (privado, só no exe PRO): os crates que só ela compila. */
+export const PRO_NOTICES_FILE = join(ROOT, "src-tauri", "notices", "pro.md");
 const MANUAL_FILE = join(ROOT, "scripts", "notices", "manual.md");
 const TAURI_DIR = join(ROOT, "src-tauri");
 const TARGET = "x86_64-pc-windows-msvc";
@@ -118,6 +120,26 @@ export function rustPackages(args: string[]): Pkg[] {
       dir: dirname(p.manifest_path),
     }))
     .sort(byId);
+}
+
+/**
+ * O que o `cargo build` compila de fato para o Windows. O `cargo metadata` junta as features de dependência por alvo
+ * (o `str0m` com `rust-crypto` de fora do Windows liga o aws-lc também no Windows, só na listagem); o `cargo tree`
+ * com `--target` segue o resolvedor 2, que é o que o build usa. Só para o anexo da PRO: o arquivo público não muda.
+ */
+function compiledForWindows(args: string[]): Set<string> {
+  const out = execFileSync("cargo", ["tree", "--offline", "--locked", "--target", TARGET, "-e", "normal", "--prefix", "none", "-f", "{p}", ...args], {
+    cwd: TAURI_DIR,
+    maxBuffer: 64 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+  }).toString("utf8");
+  const ids = new Set<string>();
+  for (const line of out.split(String.fromCharCode(10))) {
+    const m = /^(\S+) v(\S+)/.exec(line.trim());
+    if (m) ids.add(`${m[1]}@${m[2]}`);
+  }
+  return ids;
 }
 
 /** Todo `name@version` do Cargo.lock, menos o próprio app. */
@@ -274,21 +296,27 @@ function fallbackTexts(pkg: Pkg, apache: string | null, mpl: string | null): str
 export interface Generated {
   markdown: string;
   inventory: Inventory;
+  /** Só na árvore com a feature `pro`: o anexo da PRO e os crates que ele cobre. */
+  pro: { markdown: string; included: string[] } | null;
 }
 
 export function generate(): Generated {
-  const sets = editions().map((e) => ({ ...e, pkgs: rustPackages(e.args) }));
+  const sets = editions().map((e) => {
+    const pkgs = rustPackages(e.args);
+    if (e.name !== "pro") return { ...e, pkgs };
+    const compiled = compiledForWindows(e.args);
+    return { ...e, pkgs: pkgs.filter((p) => compiled.has(id(p))) };
+  });
   const full = sets.find((s) => s.name === "full")!;
   const fullIds = new Set(full.pkgs.map(id));
   for (const s of sets) {
+    if (s.name === "pro") continue; // o que só a PRO compila vai no arquivo dela (PRO_NOTICES_FILE)
     const extra = s.pkgs.map(id).filter((x) => !fullIds.has(x));
     if (extra.length) {
-      throw new Error(
-        `The ${s.name} edition compiles crates the full edition does not: ${extra.join(", ")}. ` +
-          `The public notices file cannot list them (PRO is secret in everything public): split the notices per edition.`,
-      );
+      throw new Error(`The ${s.name} edition compiles crates the full edition does not: ${extra.join(", ")}. Split the notices per edition.`);
     }
   }
+  const proOnly = sets.find((s) => s.name === "pro")?.pkgs.filter((p) => !fullIds.has(id(p))) ?? [];
   const rust = full.pkgs;
   const npm = npmPackages();
   const everything = [...rust, ...npm];
@@ -358,17 +386,48 @@ export function generate(): Generated {
     rust: { included, excluded: cargoLockPackages().filter((x) => !includedSet.has(x)) },
     npm: { included: npm.map(id) },
   };
-  return { markdown, inventory };
+  // A PRO: o arquivo público inteiro + os crates que só ela compila (src-tauri/notices/pro.md, privado), com os textos
+  // das licenças deles. O exe PRO mostra os dois juntos (services.rs).
+  let pro: Generated["pro"] = null;
+  if (sets.some((s) => s.name === "pro")) {
+    const proTexts = new Map<string, string[]>();
+    for (const pkg of proOnly) {
+      for (const text of new Set(textsOf(pkg))) {
+        const users = proTexts.get(text) ?? [];
+        users.push(id(pkg));
+        proTexts.set(text, users);
+      }
+    }
+    const proIndex = new Map<string, number>();
+    [...proTexts.keys()].forEach((t, i) => proIndex.set(t, i + 1));
+    const repo = (pkg: Pkg) => (pkg.repository ? ` — <${pkg.repository.replace(/^git\+/, "").replace(/\.git$/, "")}>` : "");
+    const proRefs = (pkg: Pkg) => [...new Set(textsOf(pkg))].map((t) => `[P${proIndex.get(t)}](#pro-license-text-${proIndex.get(t)})`).join(", ");
+    const proLine = (pkg: Pkg) => "- `" + pkg.name + "` " + pkg.version + " — " + pkg.license + repo(pkg) + " — text " + proRefs(pkg);
+    const fence = "````";
+    const p: string[] = [];
+    p.push("# Third-party notices: MultiAlt PRO");
+    p.push(`Crates compiled only into the PRO edition, on top of everything listed above (${proOnly.length}).`);
+    p.push(proOnly.map(proLine).join("\n"));
+    p.push(`## PRO license texts (${proTexts.size})`);
+    for (const [text, users] of proTexts) {
+      const n = proIndex.get(text)!;
+      const who = users.map((u) => "`" + u + "`").join(", ");
+      p.push(`<a id="pro-license-text-${n}"></a>\n### PRO license text ${n}\n\nUsed by: ${who}\n\n${fence}text\n${text}\n${fence}`);
+    }
+    pro = { markdown: "\n\n" + p.join("\n\n") + "\n", included: proOnly.map(id) };
+  }
+  return { markdown, inventory, pro };
 }
 
 export const inventoryJson = (inv: Inventory) => JSON.stringify(inv, null, 2) + "\n";
 
 if (import.meta.main) {
   const check = process.argv.includes("--check");
-  const { markdown, inventory } = generate();
+  const { markdown, inventory, pro } = generate();
   const files: [string, string][] = [
     [NOTICES_FILE, markdown],
     [INVENTORY_FILE, inventoryJson(inventory)],
+    ...(pro ? ([[PRO_NOTICES_FILE, pro.markdown]] as [string, string][]) : []),
   ];
   const stale = files.filter(([f, text]) => !existsSync(f) || readFileSync(f, "utf8").replace(/\r\n/g, "\n") !== text);
   if (check) {
@@ -378,7 +437,10 @@ if (import.meta.main) {
     }
     console.log("notices: up to date");
   } else {
-    for (const [f, text] of stale) writeFileSync(f, text);
+    for (const [f, text] of stale) {
+      mkdirSync(dirname(f), { recursive: true });
+      writeFileSync(f, text);
+    }
     console.log(
       `notices: ${inventory.rust.included.length} crates, ${inventory.npm.included.length} npm packages, ` +
         `${(Buffer.byteLength(markdown) / 1024).toFixed(0)} KB${stale.length ? "" : " (unchanged)"}`,

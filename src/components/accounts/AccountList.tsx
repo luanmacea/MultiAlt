@@ -8,7 +8,8 @@ import { COOKIE_PATTERN } from "../../utils/cookies.ts";
 import { AddAccountDialog } from "../dialogs/AddAccountDialog";
 import { AccountListHeader, accountListTemplate } from "./AccountListHeader";
 import { GroupSection } from "./GroupSection";
-import { fitAccountListColumns, useAccountListColumns } from "./accountListColumns";
+import { USAGE_COLUMNS, fitAccountListColumns, useAccountListColumns } from "./accountListColumns";
+import type { UsageKind } from "./AccountUsage";
 import { useAccountListView } from "./accountListView";
 import { AccountDragProvider, useAccountDragController } from "./useAccountDrag";
 
@@ -76,6 +77,11 @@ export function AccountList() {
     return () => observer.disconnect();
   }, [scrollEl]);
   const fittedColumns = useMemo(() => fitAccountListColumns(chosenColumns, listWidth), [chosenColumns, listWidth]);
+  // Grade de cards: as colunas de uso ligadas viram uma linha no card (sem leitura nova).
+  const cardUsage = useMemo(
+    () => USAGE_COLUMNS.filter((column) => chosenColumns.has(column)) as UsageKind[],
+    [chosenColumns]
+  );
 
   // Escape limpa a seleção. Fica na base da pilha (registrada ao montar), não
   // reage a Escape dentro de campos nem ao Voltar do mouse.
@@ -310,6 +316,7 @@ export function AccountList() {
                 collapsed={store.collapsedGroups.has(group.key)}
                 onToggle={() => store.toggleGroup(group.key)}
                 columns={fittedColumns}
+                cardUsage={cardUsage}
               />
             ))}
           </AccountDragProvider>

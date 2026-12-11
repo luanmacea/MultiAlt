@@ -208,6 +208,21 @@ export function nextTabMount(): number {
   return tabMounts;
 }
 
+/**
+ * "Jogar" puro do site: só o place, sem servidor, código privado, pessoa a
+ * seguir nem launch data. Esse abre a nossa página do jogo (item 1, dono
+ * 06/12/2026), de onde a pessoa clica em Jogar; o resto entra direto.
+ */
+export function isPlainPlay(target: RobloxWebLaunchTarget): boolean {
+  return (
+    target.placeId > 0 &&
+    target.jobId.trim() === "" &&
+    target.privateCode.trim() === "" &&
+    !(target.followUserId && target.followUserId > 0) &&
+    !target.launchData
+  );
+}
+
 /** O que o `launchAll` da Choose Game recebe para um launch pedido pelo site. */
 export interface RobloxWebLaunchCall {
   placeId: number;

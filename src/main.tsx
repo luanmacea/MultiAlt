@@ -17,6 +17,10 @@ const isLiveWindow = view === "live";
 // O overlay (Ctrl+Shift+O, commands/overlay.rs) é a tela `?view=overlay`
 // (docs/features/overlay.md). PRO, como a Live.
 const isOverlayWindow = view === "overlay";
+// O painel de execução (commands/execution_overlay.rs) é a tela
+// `?view=execution-overlay`, PRO: os passos da gravação ou do script na janela
+// da conta (docs/features/overlay.md, "Overlay de execução").
+const isExecutionOverlayWindow = view === "execution-overlay";
 // O seletor de ponto do Marcar (commands/afk_point_picker.rs) é a tela
 // `?view=point-picker`: nas duas edições, porque o Marcar é grátis.
 const isPointPickerWindow = view === "point-picker";
@@ -30,7 +34,7 @@ const isUninstallWindow = view === "uninstall";
 markEdition();
 // O seletor do Marcar nasce transparente antes do primeiro quadro: o fundo
 // escuro do app aparecia por um instante e a tela piscava (dono, 21/11/2026).
-if (isPointPickerWindow) {
+if (isExecutionOverlayWindow || isPointPickerWindow) {
   document.documentElement.style.background = "transparent";
   document.body.style.background = "transparent";
 }
@@ -48,6 +52,11 @@ const UninstallWindow = lazy(() =>
 );
 const OverlayWindow = IS_PRO_BUILD
   ? lazy(() => Promise.resolve({} as Record<string, import("react").ComponentType<any> & ((...args: any[]) => any) & Record<string, any>>).then((m) => ({ default: m.OverlayWindow })))
+  : null;
+const ExecutionOverlayWindow = IS_PRO_BUILD
+  ? lazy(() =>
+      Promise.resolve({} as Record<string, import("react").ComponentType<any> & ((...args: any[]) => any) & Record<string, any>>).then((m) => ({ default: m.ExecutionOverlayWindow }))
+    )
   : null;
 
 createRoot(document.getElementById("root")!).render(
@@ -69,6 +78,12 @@ createRoot(document.getElementById("root")!).render(
     <Suspense fallback={null}>
       <PointPickerWindow />
     </Suspense>
+  ) : isExecutionOverlayWindow ? (
+    ExecutionOverlayWindow ? (
+      <Suspense fallback={null}>
+        <ExecutionOverlayWindow />
+      </Suspense>
+    ) : null
   ) : isOverlayWindow ? (
     OverlayWindow ? (
       <>
@@ -91,7 +106,7 @@ createRoot(document.getElementById("root")!).render(
 // composição que deixa a janela em branco). Sem este aviso dentro do prazo o
 // backend reabre o app em safe mode de vídeo.
 // Só a janela principal: o watchdog é dela.
-if (!isLiveWindow && !isOverlayWindow && !isPointPickerWindow && !isUninstallWindow) {
+if (!isLiveWindow && !isOverlayWindow && !isExecutionOverlayWindow && !isPointPickerWindow && !isUninstallWindow) {
   requestAnimationFrame(() =>
     requestAnimationFrame(() => void invoke("frontend_painted").catch(() => {}))
   );

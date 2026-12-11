@@ -70,6 +70,13 @@ pub const PRO_BUILD: bool = false;
 
 /// Funções pagas. O código vai para a mensagem `PRO_REQUIRED:<código>`, que a
 /// tela usa para abrir o upgrade já apontando o que a pessoa tentou usar.
+///
+/// Grátis desde 05/12/2026 (decisão do dono), fora daqui: reconectar as contas
+/// que caem, teto de memória, controle de CPU, reiniciar cliente que vaza
+/// memória, otimização de um clique do Easy setup, padrões prontos de
+/// FastFlags e configurações por conta. Grátis desde 07/12/2026: o "Find my
+/// maximum" do Easy setup, com a eficiência extrema e as FastFlags de
+/// desempenho (era `EasySetupMax`, só tela).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code)] // os codigos so sao construidos pelos comandos PRO
 pub enum ProFeature {
@@ -79,17 +86,9 @@ pub enum ProFeature {
     Recordings,
     DiscordWebhook,
     Groups,
-    /// Teto de memória por cliente (commands/memory_ceiling.rs).
-    MemoryLimit,
-    /// Controle de CPU por cliente: prioridade por peso e teto em núcleos
-    /// (commands/cpu_control.rs).
-    CpuControl,
     /// Settings › Optimization, "While you play": as janelas fora de uso
     /// devolvem memória e ficam mudas (focus_follow.rs, live_audio.rs).
     BackgroundWindows,
-    /// Exceções de launch por conta: FPS, volume, qualidade, tela, janela e
-    /// "On open" de uma conta só (launch_shared.rs, `account_client_overrides`).
-    AccountOverrides,
     /// Página Scripts, modo JavaScript: editor com sugestões do Ctrl+Space e
     /// biblioteca de blocos. É só tela (nenhum comando exige licença para ele):
     /// o código existe apenas no pacote PRO do frontend.
@@ -102,29 +101,14 @@ pub enum ProFeature {
     /// Rodar presets de launch: abrir, fechar as janelas que ele abriu e o
     /// agendador (commands/launch_preset_runs.rs). Configurar é grátis.
     LaunchPresets,
-    /// Página Easy setup: aplicar o plano com um clique (FPS, gráficos, teto
-    /// de memória, prioridade de CPU, a conta principal fora dos cortes) e
-    /// desfazer. É só tela, como o `JsEditor`: o diagnóstico é grátis e o que
-    /// ele grava são as configurações PRO de sempre, cada uma com o seu gate.
-    EasySetup,
     /// Choose Game › Games, Favoritos: conferir sozinho se os links de
     /// servidor VIP salvos ainda valem (commands/vip_link_check.rs). Só
     /// leitura; o Join de um link marcado como quebrado continua tentando.
     VipLinkCheck,
-    /// Página Easy setup: "Find my maximum" (quantas contas o PC roda com
-    /// margem de segurança), a "Extreme efficiency" (1 FPS, janela mínima, CPU
-    /// baixa nas alts) e as FastFlags de desempenho. Só tela, como o
-    /// `EasySetup`: grava as configurações PRO de sempre, cada uma com o seu gate.
-    EasySetupMax,
     /// Página Session › History: todas as sessões de jogo com os detalhes de
     /// cada conta. A grátis vê só a última, em resumo; o corte é feito no
     /// backend (`game_sessions_page`), e apagar vale nas duas.
     SessionHistory,
-    /// Reconectar as contas que caem (commands/reconnect.rs,
-    /// `reconnect_enabled_now`): o padrão `General.AutoReconnect`, o campo de
-    /// cada conta e o `AutoRelaunch` do Nexus. Criada depois do fork: PRO desde
-    /// 14/11/2026. O Auto Rejoin (`botting`, do projeto original) é grátis.
-    AutoReconnect,
     /// Backups (commands/backups.rs): criar e restaurar. Listar e apagar os que
     /// existem é grátis (a grátis nunca reescreve um backup), e exportar as
     /// contas na hora também. PRO desde 14/11/2026.
@@ -143,26 +127,50 @@ pub enum ProFeature {
     /// streams" (`General.HideFromCapture`, commands/capture_privacy.rs): a
     /// janela principal e o overlay saem das capturas. A Live nunca.
     HideFromCapture,
-    /// Reiniciar o cliente cuja memória cresceu N vezes desde que entrou no
-    /// jogo (commands/memory_growth.rs, ideia 56): um de cada vez, de volta ao
-    /// mesmo servidor pela reconexão. Desligado por padrão.
-    MemoryGrowthRestart,
     /// Página Theme: o degradê de fundo com as cores da pessoa (2 a 4 paradas,
     /// direção, intensidade, "Surprise me"). Guardado no RAMTheme.ini
     /// (`ThemeStore::set_custom_gradient`, a única escrita); a grátis e o PRO
     /// vencido mostram o fundo padrão e não tocam no que ficou salvo.
     CustomGradient,
-    /// Settings › Optimization › Graphics (FastFlags), "Ready-made profiles":
-    /// o "+" que junta um padrão pronto (Nuke rendering, More FPS, Less video
-    /// memory) ao JSON do perfil. É só da tela (src/pro/fastFlagPresets.ts); a
-    /// grátis mostra os cartões travados e escolhe cada chave à mão. As chaves
-    /// já gravadas valem nas duas builds. PRO desde 14/11/2026.
-    FastFlagPresets,
     /// Página Easy setup › Usage report: o consumo medido neste PC por
     /// configuração e por jogo, o antes × depois de uma mudança e o plano
     /// usando essas medianas (commands/usage_report.rs). **Gravar** as medições
     /// é grátis (Settings › Privacy & security); ler o relatório é PRO.
     UsageReport,
+    /// Settings › Launch, "Wait for the PC to settle": a fila espera a CPU e
+    /// a RAM caírem antes da próxima conta, com teto (commands/launch_settle.rs,
+    /// onda 3 do lote RAM+). Desligada por padrão; nunca recusa um launch.
+    LaunchSettle,
+    /// Settings › App, "Phone remote": controlar o MultiAlt pelo navegador do
+    /// celular (WebRTC + Noise, pareamento pelo QR e aprovação no PC;
+    /// src-tauri/src/phone_remote/, commands/phone_remote.rs). Desligado por
+    /// padrão. Ver docs/features/phone-remote.md.
+    PhoneRemote,
+    /// Settings › Optimization, "Advanced Roblox settings": as configurações
+    /// do `GlobalBasicSettings_13.xml` de uma lista permitida, gravadas antes
+    /// de cada launch (commands/advanced_client_settings.rs, onda 5 do lote
+    /// RAM+). A lista e a devolução ao fechar vão nas duas builds.
+    AdvancedClientSettings,
+    /// Aba Avatar da conta, "Wardrobe": vestir e tirar itens do inventário,
+    /// com desfazer (commands/avatar_wear.rs, onda 7 do lote RAM+). PRO desde
+    /// 05/12/2026 (decisão do dono). Nunca compra nada.
+    AvatarWardrobe,
+    /// Aba Avatar da conta, "Outfit code": copiar o visual num código, colar
+    /// com a conferência antes e vestir (commands/avatar_wear.rs, onda 7 do
+    /// lote RAM+). PRO desde 05/12/2026 (decisão do dono).
+    OutfitCodes,
+    /// Settings › App › Overlay, "Show run progress on the account window": o
+    /// painel por conta com os passos da gravação ou do script Python rodando
+    /// (commands/execution_overlay.rs). Desligado por padrão (dono, 06/12/2026).
+    ExecutionOverlay,
+    /// Modo AFK › Auto clicker: várias posições em ciclo e o modo rápido que
+    /// reveza contas (commands/auto_clicker.rs, onda 10 do lote RAM+). O
+    /// auto clicker de um ponto numa conta é grátis.
+    AutoClickerPro,
+    /// Gravações › "Record live": ler as teclas e o clique esquerdo enquanto a
+    /// janela da conta está na frente, com o atalho armado (commands/
+    /// live_recording.rs, onda 10). Atrás da feature `live-record` do Cargo.
+    LiveRecording,
 }
 
 impl ProFeature {
@@ -174,26 +182,26 @@ impl ProFeature {
             ProFeature::Recordings => "recordings",
             ProFeature::DiscordWebhook => "discord_webhook",
             ProFeature::Groups => "groups",
-            ProFeature::MemoryLimit => "memory_limit",
-            ProFeature::CpuControl => "cpu_control",
             ProFeature::BackgroundWindows => "background_windows",
-            ProFeature::AccountOverrides => "account_overrides",
             ProFeature::JsEditor => "js_editor",
             ProFeature::BatchActions => "batch_actions",
             ProFeature::LaunchPresets => "launch_presets",
-            ProFeature::EasySetup => "easy_setup",
             ProFeature::VipLinkCheck => "vip_link_check",
-            ProFeature::EasySetupMax => "easy_setup_max",
             ProFeature::SessionHistory => "session_history",
-            ProFeature::AutoReconnect => "auto_reconnect",
             ProFeature::Backups => "backups",
             ProFeature::DropReport => "drop_report",
             ProFeature::Overlay => "overlay",
             ProFeature::HideFromCapture => "hide_from_capture",
-            ProFeature::MemoryGrowthRestart => "memory_growth_restart",
             ProFeature::CustomGradient => "custom_gradient",
-            ProFeature::FastFlagPresets => "fastflag_presets",
             ProFeature::UsageReport => "usage_report",
+            ProFeature::LaunchSettle => "launch_settle",
+            ProFeature::PhoneRemote => "phone_remote",
+            ProFeature::AdvancedClientSettings => "advanced_client_settings",
+            ProFeature::AvatarWardrobe => "avatar_wardrobe",
+            ProFeature::OutfitCodes => "outfit_codes",
+            ProFeature::ExecutionOverlay => "execution_overlay",
+            ProFeature::AutoClickerPro => "auto_clicker_pro",
+            ProFeature::LiveRecording => "live_recording",
         }
     }
 }
@@ -373,6 +381,19 @@ fn update_required_by_server(
     }
 }
 
+/// O servidor suspendeu a key por um pedido de reembolso (`refund_requested`,
+/// recusa assinada na renovação): o passe guardado deixa de liberar o PRO, mas
+/// nada é apagado, e uma renovação aceita tira a suspensão. Puro.
+fn refund_hold_by_server(
+    result: Result<PassPayload, (PassError, Option<PassPayload>)>,
+) -> Result<PassPayload, (PassError, Option<PassPayload>)> {
+    match result {
+        Ok(p) => Err((PassError::RefundRequested, Some(p))),
+        Err((PassError::PassExpired | PassError::VersionTooOld, p)) => Err((PassError::RefundRequested, p)),
+        other => other,
+    }
+}
+
 /// Pedir um passe novo agora? Quando o passe tem mais de uma hora, com a
 /// atualização pedida pelo servidor, e também com a
 /// licença acabada: quem renovou recebe o prazo novo na próxima renovação, sem
@@ -386,7 +407,8 @@ pub fn should_refresh(status: &LicenseStatus, has_pass: bool) -> bool {
         && (status.refresh_due
             || status.state == "expired"
             || status.state == "update_needed"
-            || (status.state == "invalid" && status.reason == Some(PassError::ClockTampered.code())))
+            || (status.state == "invalid"
+                && (status.reason == Some(PassError::ClockTampered.code()) || status.reason == Some(PassError::RefundRequested.code()))))
 }
 
 /// A chave pública da licença, montada dos quatro pedaços na hora. O
@@ -451,6 +473,8 @@ pub struct LicenseService {
     /// acabou (`license_expired`) ou foi bloqueada (`key_blocked`). Só na
     /// memória: a troca de edição sozinha só confia numa resposta desta vez.
     ended_by_server_now: std::sync::atomic::AtomicBool,
+    /// O passe da memória ainda não está no `license.dat` (a gravação falhou).
+    pending_save: std::sync::atomic::AtomicBool,
 }
 
 impl LicenseService {
@@ -513,6 +537,7 @@ impl LicenseService {
             anchor,
             unreadable_at_start: read == store::FileRead::Unreadable,
             ended_by_server_now: std::sync::atomic::AtomicBool::new(false),
+            pending_save: std::sync::atomic::AtomicBool::new(false),
         };
         // O piso parte daqui e anda com o processo: com o relógio do PC parado
         // ou voltado, o tempo de app aberto continua contando.
@@ -551,6 +576,9 @@ impl LicenseService {
         let mut result = pass::verify(token, &ctx).map_err(|e| (e, pass::decode_signed(token, &self.public_key).ok()));
         if file.update_required_for.as_deref() == Some(app_version()) {
             result = update_required_by_server(result);
+        }
+        if file.refund_hold {
+            result = refund_hold_by_server(result);
         }
         Some(if file.ended { ended_by_server(result) } else { result })
     }
@@ -636,22 +664,44 @@ impl LicenseService {
             .as_deref()
             .filter(|d| data::verify_data(d, &self.public_key, &self.machine, &payload.lid, payload.iat).is_ok())
             .map(str::to_string);
-        let mut file = self.file.lock().unwrap_or_else(|p| p.into_inner());
-        file.pass = Some(token.to_string());
-        file.had_pass = true;
-        file.data = data;
-        file.ended = false;
-        file.blocked = false;
+        // O passe novo vai para o disco sem segurar a trava do arquivo (o
+        // portão do PRO lê por ela; a licença nunca atrasa um launch).
+        let mut next = self.file.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        next.pass = Some(token.to_string());
+        next.had_pass = true;
+        next.data = data;
+        next.ended = false;
+        next.blocked = false;
+        // Renovou: o pedido de reembolso acabou (o dono recusou).
+        next.refund_hold = false;
         // O servidor aceitou esta versão do app: o "atualize" de antes acabou.
-        file.update_required_for = None;
+        next.update_required_for = None;
         // O "maior horário visto" recomeça da hora do servidor, nunca do
         // relógio do PC (auditoria de 19/11/2026, L-02): com a data do PC no
         // futuro numa renovação, o futuro ficava gravado e, com o relógio de
         // volta ao certo, a key de quem pagou não abria mais. O piso também.
-        file.last_seen = payload.iat;
+        next.last_seen = payload.iat;
+        let saved = store::save_retrying(&self.dir, &next);
+        let mut file = self.file.lock().unwrap_or_else(|p| p.into_inner());
+        *file = next;
         self.trusted().reset(payload.iat);
         self.anchor.save(payload.iat);
-        store::save(&self.dir, &file)?;
+        // Gravação falhou (antivírus segurando o `license.dat`): o passe novo
+        // vale nesta abertura, e a gravação é tentada de novo antes de cada
+        // renovação. Com o passe velho na memória, a próxima renovação mandaria
+        // um passe mais velho que o último emitido (anotado no servidor).
+        match saved {
+            Ok(()) => self.pending_save.store(false, std::sync::atomic::Ordering::SeqCst),
+            Err(error) => {
+                self.pending_save.store(true, std::sync::atomic::Ordering::SeqCst);
+                crate::log_msg::record_launch_log(
+                    None,
+                    "warn",
+                    "license",
+                    &log_msg!("License: saving the renewed pass failed ({{error}}). The app keeps using it and tries to save it again before the next renewal.", error = error),
+                );
+            }
+        }
         // O passe conferiu (este PC, este pedido): os avisos que vieram com ele são desta chave.
         set_key_notices(grant.notices.as_ref());
         let result = self.check(&file, clock);
@@ -699,6 +749,8 @@ impl LicenseService {
     /// põem o relógio onde querem).
     async fn refresh_with_clock(&self, clock: impl Fn() -> i64) -> Result<LicenseStatus, String> {
         let _guard = self.network.lock().await;
+        self.retry_pending_save();
+        self.adopt_newer_pass_on_disk();
         let current = self.file.lock().unwrap_or_else(|p| p.into_inner()).pass.clone();
         let Some(current) = current else {
             return Ok(self.status(clock()));
@@ -725,6 +777,13 @@ impl LicenseService {
                     // Vencida: o passe fica, marcado como acabado — a tela
                     // mostra até quando valia e oferece renovar ou voltar ao
                     // grátis (sem ele seria "nenhuma licença").
+                    // Pedido de reembolso: o PRO fica suspenso (modo grátis), o
+                    // passe e os dados ficam, e a renovação segue tentando.
+                    "refund_requested" => {
+                        let mut file = self.file.lock().unwrap_or_else(|p| p.into_inner());
+                        file.refund_hold = true;
+                        let _ = store::save(&self.dir, &file);
+                    }
                     "license_expired" => {
                         let mut file = self.file.lock().unwrap_or_else(|p| p.into_inner());
                         file.ended = true;
@@ -778,6 +837,47 @@ impl LicenseService {
     }
 
     /// O passe atual, para o atualizador mandar no cabeçalho do canal PRO.
+    /// O passe da memória que não pôde ser gravado vai para o disco antes da
+    /// renovação (sem segurar a trava do arquivo durante as tentativas).
+    fn retry_pending_save(&self) {
+        if !self.pending_save.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let current = self.file.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        if store::save_retrying(&self.dir, &current).is_ok() {
+            self.pending_save.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// Outro processo (o app reaberto, a outra edição) pode ter gravado um
+    /// passe mais novo do que o da memória: vale o de maior `iat` que confere
+    /// para este PC. Arquivo ilegível, passe de outro PC ou mais velho: nada muda.
+    fn adopt_newer_pass_on_disk(&self) {
+        let (disk, read) = store::load_checked(&self.dir);
+        if read != store::FileRead::Read {
+            return;
+        }
+        let Some(disk_payload) = disk.pass.as_deref().and_then(|p| pass::decode_signed(p, &self.public_key).ok()) else {
+            return;
+        };
+        if disk_payload.m != self.machine {
+            return;
+        }
+        let mut file = self.file.lock().unwrap_or_else(|p| p.into_inner());
+        // Só por cima de um passe que existe na memória (auditoria L1): sem passe
+        // (chave bloqueada, passe recusado, licença que acabou) o passe velho de
+        // um disco que não pôde ser regravado não volta.
+        let Some(memory_iat) = file.pass.as_deref().and_then(|p| pass::decode_signed(p, &self.public_key).ok()).map(|p| p.iat) else {
+            return;
+        };
+        if memory_iat >= disk_payload.iat {
+            return;
+        }
+        *file = disk;
+        // O `iat` de um passe lido do disco não é hora fresca: só sobe o piso (auditoria L2).
+        self.trusted().observe(disk_payload.iat);
+    }
+
     pub fn current_pass(&self) -> Option<String> {
         self.file.lock().unwrap_or_else(|p| p.into_inner()).pass.clone()
     }
@@ -1237,24 +1337,220 @@ mod license_service_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A key suspensa por reembolso na renovação: sem ser recusa que muda o
-    /// guardado, o passe fica (o servidor que decide o resto) e a tela recebe o código.
+    /// Pedido de reembolso (decisão do dono, 09/12/2026): a recusa ASSINADA na
+    /// renovação suspende o PRO (modo grátis, tela com a frase do reembolso),
+    /// mas o passe e o `license.dat` ficam, a renovação segue sendo tentada e,
+    /// quando o servidor volta a aceitar, o PRO volta sozinho.
     #[tokio::test]
-    async fn a_refund_request_on_refresh_keeps_the_stored_pass_and_reaches_the_screen() {
+    async fn a_signed_refund_request_on_refresh_suspends_pro_and_lifts_by_itself() {
         let kp = TestKey::new();
         let dir = temp_dir("refund-refresh");
-        let ok = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v1/activate"))
-            .respond_with(Signer { kp: kp.clone(), machine: "hw-1".into() })
-            .mount(&ok)
-            .await;
-        let svc = LicenseService::new(dir.clone(), pk(&kp), ok.uri(), Some("hw-1".into()));
-        svc.activate("MA-AAAA-BBBB-CCCC-DDDP").await.unwrap();
+        activated(&dir, &kp).await;
+        let stored = store::load(&dir).pass;
         let refused = server_that_refuses(&kp, "refund_requested", 403).await;
         let svc = LicenseService::new(dir.clone(), pk(&kp), refused.uri(), Some("hw-1".into()));
+        assert!(svc.is_active(now_unix()), "before the answer PRO works");
         assert_eq!(svc.refresh().await, Err("refund_requested".into()));
+        let st = svc.status(now_unix());
+        assert_eq!((st.state, st.reason), ("invalid", Some("refund_requested")), "shown as the refund hold, not a bad key");
+        assert!(!svc.is_active(now_unix()), "PRO is suspended");
+        assert_eq!(svc.verdict(now_unix()), LicenseVerdict::FreeMode);
+        assert!(should_refresh(&st, true), "keeps asking at the normal pace");
         assert!(svc.current_pass().is_some());
+        assert_eq!(store::load(&dir).pass, stored, "the stored pass stays");
+        // Reaberto o app, segue suspenso (a marca está no arquivo).
+        let reopened = LicenseService::new(dir.clone(), pk(&kp), refused.uri(), Some("hw-1".into()));
+        assert!(!reopened.is_active(now_unix()));
+        // O dono recusou o reembolso: o servidor volta a aceitar.
+        let ok = server_that_activates_and_renews(&kp).await;
+        let back = LicenseService::new(dir.clone(), pk(&kp), ok.uri(), Some("hw-1".into()));
+        assert!(!back.is_active(now_unix()));
+        back.refresh().await.unwrap();
+        assert!(back.is_active(now_unix()), "PRO comes back by itself");
+        assert!(!store::load(&dir).refund_hold);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Sem assinatura (proxy, antivírus) ou sem internet, o PRO não suspende.
+    #[tokio::test]
+    async fn an_unsigned_refund_request_or_no_network_never_suspends_pro() {
+        let kp = TestKey::new();
+        let dir = temp_dir("refund-unsigned");
+        activated(&dir, &kp).await;
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/refresh"))
+            .respond_with(ResponseTemplate::new(403).set_body_json(serde_json::json!({ "error": "refund_requested" })))
+            .mount(&server)
+            .await;
+        let svc = LicenseService::new(dir.clone(), pk(&kp), server.uri(), Some("hw-1".into()));
+        assert_eq!(svc.refresh().await, Err("refund_requested".into()));
+        assert!(svc.is_active(now_unix()));
+        let offline = LicenseService::new(dir.clone(), pk(&kp), "http://127.0.0.1:9".into(), Some("hw-1".into()));
+        assert!(offline.refresh().await.is_err());
+        assert!(offline.is_active(now_unix()));
+        assert!(!store::load(&dir).refund_hold);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Servidor que assina como o [`Signer`] e guarda o passe que recebeu.
+    struct Recorder {
+        signer: Signer,
+        seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    }
+    impl Respond for Recorder {
+        fn respond(&self, req: &Request) -> ResponseTemplate {
+            let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+            if let Some(p) = body["pass"].as_str() {
+                self.seen.lock().unwrap().push(p.to_string());
+            }
+            self.signer.respond(req)
+        }
+    }
+
+    async fn signing_server(kp: &TestKey) -> MockServer {
+        let server = MockServer::start().await;
+        for route in ["/v1/activate", "/v1/refresh"] {
+            Mock::given(method("POST"))
+                .and(path(route))
+                .respond_with(Signer { kp: kp.clone(), machine: "hw-1".into() })
+                .mount(&server)
+                .await;
+        }
+        server
+    }
+
+    /// Prende o `license.dat` como um antivírus: sem partilha, o rename por cima falha.
+    #[cfg(windows)]
+    fn hold_file(dir: &std::path::Path) -> std::fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).share_mode(0).open(store::path_in(dir)).unwrap()
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_renewed_pass_that_cannot_be_saved_stays_in_memory_and_is_saved_before_the_next_renewal() {
+        let kp = TestKey::new();
+        let dir = temp_dir("held-file");
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let server = signing_server(&kp).await;
+        let recording = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/refresh"))
+            .respond_with(Recorder { signer: Signer { kp: kp.clone(), machine: "hw-1".into() }, seen: seen.clone() })
+            .mount(&recording)
+            .await;
+        let svc = LicenseService::new(dir.clone(), pk(&kp), server.uri(), Some("hw-1".into()));
+        svc.activate("MA-AAAA-BBBB-CCCC-DDDP").await.unwrap();
+        let before = svc.current_pass();
+        let svc = LicenseService::new(dir.clone(), pk(&kp), recording.uri(), Some("hw-1".into()));
+        let held = hold_file(&dir);
+        svc.refresh().await.unwrap();
+        let renewed = svc.current_pass();
+        assert_ne!(renewed, before, "the new pass is used in memory");
+        assert!(
+            crate::log_msg::launch_log_since(None).iter().any(|l| l.key.as_deref().is_some_and(|k| k.starts_with("License: saving the renewed pass failed"))),
+            "the failure is in the Console"
+        );
+        drop(held);
+        assert_eq!(store::load(&dir).pass, before, "the disk still has the previous pass");
+        // A renovação seguinte grava o passe da memória antes e renova com ele, não com o velho do disco.
+        svc.retry_pending_save();
+        assert_eq!(store::load(&dir).pass, renewed, "the pending pass reaches the disk");
+        svc.refresh().await.unwrap();
+        assert_eq!(seen.lock().unwrap().last().cloned(), renewed, "renewed with the newer pass");
+        assert_eq!(store::load(&dir).pass, svc.current_pass());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_file_held_for_a_moment_is_saved_on_a_retry() {
+        let kp = TestKey::new();
+        let dir = temp_dir("held-moment");
+        let server = signing_server(&kp).await;
+        let svc = LicenseService::new(dir.clone(), pk(&kp), server.uri(), Some("hw-1".into()));
+        svc.activate("MA-AAAA-BBBB-CCCC-DDDP").await.unwrap();
+        let before = svc.current_pass();
+        let held = hold_file(&dir);
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            drop(held);
+        });
+        svc.refresh().await.unwrap();
+        release.join().unwrap();
+        assert_ne!(svc.current_pass(), before);
+        assert_eq!(store::load(&dir).pass, svc.current_pass());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn refresh_renews_with_the_newest_pass_on_disk() {
+        // Dois processos na mesma pasta: o A renova; o B, que leu o arquivo
+        // antes, tem que renovar com o passe novo do A, não com o velho.
+        let kp = TestKey::new();
+        let dir = temp_dir("newest-on-disk");
+        let server = signing_server(&kp).await;
+        let a = LicenseService::new(dir.clone(), pk(&kp), server.uri(), Some("hw-1".into()));
+        a.activate("MA-AAAA-BBBB-CCCC-DDDP").await.unwrap();
+        let recorder_seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recording = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/refresh"))
+            .respond_with(Recorder { signer: Signer { kp: kp.clone(), machine: "hw-1".into() }, seen: recorder_seen.clone() })
+            .mount(&recording)
+            .await;
+        let b = LicenseService::new(dir.clone(), pk(&kp), recording.uri(), Some("hw-1".into()));
+        let old = b.current_pass();
+        // `iat` em segundos: o passe do A precisa ser de um segundo depois.
+        tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+        a.refresh().await.unwrap();
+        let newer = a.current_pass();
+        assert_ne!(newer, old);
+        b.refresh().await.unwrap();
+        assert_eq!(recorder_seen.lock().unwrap().as_slice(), [newer.unwrap()], "B renewed with A's newer pass");
+        // Um passe mais velho no disco não substitui o da memória.
+        let newest_b = b.current_pass();
+        let mut stale = store::load(&dir);
+        stale.pass = old;
+        store::save(&dir, &stale).unwrap();
+        b.adopt_newer_pass_on_disk();
+        assert_eq!(b.current_pass(), newest_b);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Auditoria L1: sem passe na memória (chave bloqueada, passe recusado) o
+    /// passe que ficou no disco não volta.
+    #[tokio::test]
+    async fn a_pass_on_disk_is_never_adopted_when_memory_has_none() {
+        let kp = TestKey::new();
+        let dir = temp_dir("no-adopt-after-block");
+        let server = signing_server(&kp).await;
+        let svc = LicenseService::new(dir.clone(), pk(&kp), server.uri(), Some("hw-1".into()));
+        svc.activate("MA-AAAA-BBBB-CCCC-DDDP").await.unwrap();
+        assert!(store::load(&dir).pass.is_some());
+        svc.file.lock().unwrap().pass = None;
+        svc.adopt_newer_pass_on_disk();
+        assert_eq!(svc.current_pass(), None, "the old pass on disk must not come back");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Auditoria L2: adotar um passe do disco nunca baixa o piso de horário.
+    #[tokio::test]
+    async fn adopting_a_pass_from_disk_never_lowers_the_time_floor() {
+        let kp = TestKey::new();
+        let dir = temp_dir("adopt-floor");
+        let server = signing_server(&kp).await;
+        let a = LicenseService::new(dir.clone(), pk(&kp), server.uri(), Some("hw-1".into()));
+        a.activate("MA-AAAA-BBBB-CCCC-DDDP").await.unwrap();
+        let b = LicenseService::new(dir.clone(), pk(&kp), server.uri(), Some("hw-1".into()));
+        let ahead = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64 + 100_000;
+        b.trusted().observe(ahead);
+        tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+        a.refresh().await.unwrap();
+        b.adopt_newer_pass_on_disk();
+        assert_eq!(b.current_pass(), a.current_pass(), "the newer pass was adopted");
+        assert!(b.trusted().floor() >= ahead, "the floor did not go down");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

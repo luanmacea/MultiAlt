@@ -7,6 +7,9 @@
       "AccountJoinDelay",
       "AccountJoinDelayRandom",
       "AccountJoinDelayMax",
+      "LaunchRetryLimit",
+      "StuckProcessCleanupMinutes",
+      "AutoDownloadRobloxUpdates",
       "AsyncJoin",
       "WaitForGameJoin",
       "WrongAccountQueue",
@@ -28,6 +31,10 @@
       "PresenceUpdateRate",
       "AutoSessionCheck",
       "AutoSessionCheckMinutes",
+      "AutoTermsCheck",
+      "AutoTermsCheckMinutes",
+      "AutoAccountScan",
+      "AutoAccountScanMinutes",
       "ShowAccountNameOnWindow",
       "WarnOnOnlineJoin",
       "WarnOnCopyCredential",
@@ -45,7 +52,10 @@
       "ThemeWindowsNavbar",
       "StartOnPCStartup",
       "MinimizeToTray",
+      "SecureDns",
       "ShowAnnouncements",
+      "DiscordPresence",
+      "DiscordPresenceAppId",
       "OverrideClientWindowSize",
       "ClientWindowWidth",
       "ClientWindowHeight",
@@ -83,7 +93,15 @@
       "BottingBotOverrideClientWindowSize",
       "BottingBotClientWindowWidth",
       "BottingBotClientWindowHeight",
-      "BottingBotStartRobloxMinimized"
+      "BottingBotStartRobloxMinimized",
+      "ReconnectSameServer",
+      "ReconnectDelays",
+      "ReconnectPresenceCheck",
+      "MemoryGrowthRestart",
+      "MemoryGrowthTimes",
+      "GridKeepLandscape",
+      "AskRobloxUpdate",
+      "KeepInstalledRobloxBuild"
     ],
     "Developer": [
       "DevMode",
@@ -132,7 +150,8 @@
     "Login": [
       "PersistentProfile",
       "StealthMode",
-      "ManualBinaryPath"
+      "ManualBinaryPath",
+      "ImportLowerLockRisk"
     ],
     "Afk": [
       "ShakeToStop"
@@ -176,28 +195,42 @@
       "BottingBotEnableJobCpuLimit",
       "BottingBotJobCpuLimitPercent",
       "BottingBotEnableJobMemoryLimit",
-      "BottingBotJobMemoryLimitMb"
+      "BottingBotJobMemoryLimitMb",
+      "MemoryLimit",
+      "CloseOverMemoryLimit",
+      "MemoryTrimEveryMinutes"
+    ],
+    "Shortcuts": [
+      "page.accounts",
+      "page.session",
+      "page.windows",
+      "page.afk",
+      "page.console",
+      "page.settings",
+      "action.chooseGame",
+      "action.arrangeWindows",
+      "action.openAfk",
+      "action.showShortcuts"
     ]
   },
   "resetProOnly": {
     "General": [
       "ShowProTags",
       "RestrictedBackgroundStyle",
-      "ReconnectSameServer",
-      "ReconnectDelays",
-      "ReconnectPresenceCheck",
-      "MemoryGrowthRestart",
-      "MemoryGrowthTimes",
-      "ReceiveTestVersions"
+      "ReceiveTestVersions",
+      "WaitForPcToSettle",
+      "SettleCpuPercent",
+      "SettleRamPercent",
+      "SettleMaxSeconds"
     ],
     "Optimization": [
+      "AdvancedClientSettings",
       "FollowFocus",
-      "MuteBackgroundClients",
-      "MemoryLimit",
-      "CloseOverMemoryLimit"
+      "MuteBackgroundClients"
     ],
     "Overlay": [
-      "Opacity"
+      "Opacity",
+      "ExecutionOverlay"
     ]
   },
   "kept": {

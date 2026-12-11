@@ -1,5 +1,5 @@
-import type { CSSProperties, ReactNode } from "react";
-import { Check, ChevronDown, ChevronRight, ChevronUp, GripVertical, Pencil, X } from "lucide-react";
+import { useState, type CSSProperties, type ReactNode } from "react";
+import { Check, ChevronDown, ChevronRight, ChevronUp, GripVertical, Lock, LockOpen, Pencil, SlidersHorizontal, X } from "lucide-react";
 import { useStore } from "../../store";
 import { groupLabel } from "../../types";
 import { useTr } from "../../i18n/text";
@@ -15,6 +15,8 @@ import { accountStatus, groupStatusCounts } from "../../utils/accountStatus";
 import { AvatarStack } from "./AccountAvatar";
 import { slotIndexIn } from "./accountDrag";
 import { useAccountDragActions, useAccountDragPreview } from "./useAccountDrag";
+import type { UsageKind } from "./AccountUsage";
+import { GroupDefaultsDialog } from "./GroupDefaultsDialog";
 /** Quantas folhas de vão a lista desenha para uma pilha de contas; o total vai no selo. */
 const MAX_SLOT_LINES = 5;
 
@@ -34,16 +36,21 @@ export function GroupSection({
   collapsed,
   onToggle,
   columns,
+  cardUsage,
 }: {
   group: ParsedGroup;
   collapsed: boolean;
   onToggle: () => void;
   /** Colunas opcionais da visão em lista. */
   columns?: ReadonlySet<AccountListColumn>;
+  /** Na grade: as partes da linha de uso de cada card. */
+  cardUsage?: readonly UsageKind[];
 }) {
   const t = useTr();
   const store = useStore();
   const renameGroup = useRenameGroup();
+  // Padrões do grupo (grátis): FPS, qualidade, limites e reconexão de todas as contas dele.
+  const [editingDefaults, setEditingDefaults] = useState(false);
   const titleColor = parseGroupColors(store.settings?.General?.[GROUP_COLORS_KEY])[group.key.trim()];
   // Cabeçalho: não no grupo implícito "__all__", só com grupos ligados e se o tema não os esconder.
   const showHeader = group.key !== "__all__" && store.showGroups && store.theme?.show_headers !== false;
@@ -54,6 +61,12 @@ export function GroupSection({
   const preview = useAccountDragPreview();
 
   const groupIds = group.accounts.map((account) => account.UserID);
+  /**
+   * Trancado (`General.LockedGroups`, só tela): sem arrastar, renomear, mudar
+   * de lugar ou remover contas pela lista. Launch, fila e a ida automática para
+   * `moderadas` não passam por aqui.
+   */
+  const locked = store.lockedGroups?.has(group.key) ?? false;
   const pickedHere = groupIds.filter((id) => store.selectedIds.has(id)).length;
   const allSelected = groupIds.length > 0 && pickedHere === groupIds.length;
   const someSelected = pickedHere > 0;
@@ -87,8 +100,8 @@ export function GroupSection({
    */
   const ordem = store.groups.filter((g) => g.key !== "__all__");
   const posicao = ordem.findIndex((g) => g.key === group.key);
-  const acima = posicao > 0 ? ordem[posicao - 1] : null;
-  const abaixo = posicao >= 0 && posicao < ordem.length - 1 ? ordem[posicao + 1] : null;
+  const acima = !locked && posicao > 0 ? ordem[posicao - 1] : null;
+  const abaixo = !locked && posicao >= 0 && posicao < ordem.length - 1 ? ordem[posicao + 1] : null;
 
   function moverPara(alvo: { key: string } | null, e: React.MouseEvent) {
     // Sem isto o clique sobe para o cabeçalho e colapsa o grupo.
@@ -189,6 +202,7 @@ export function GroupSection({
         account={account}
         variant={cards ? "card" : "row"}
         columns={cards ? undefined : columns}
+        cardUsage={cards ? cardUsage : undefined}
         dragHidden={preview?.carried.has(account.UserID) ?? false}
       />
     );
@@ -226,8 +240,13 @@ export function GroupSection({
           {/* Punho do arrasto: começa aqui, e não no cabeçalho inteiro, porque o
               cabeçalho também colapsa o grupo e recebe drop de conta. */}
           <div
-            draggable
+            draggable={!locked}
+            aria-disabled={locked ? true : undefined}
             onDragStart={(e) => {
+              if (locked) {
+                e.preventDefault();
+                return;
+              }
               e.stopPropagation();
               if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
               e.dataTransfer.setData("text/plain", group.key);
@@ -237,8 +256,8 @@ export function GroupSection({
             // conta acharia que ainda há um grupo sendo movido.
             onDragEnd={() => store.setGroupDragState(null)}
             onClick={(e) => e.stopPropagation()}
-            className="acct-group-grip"
-            title={t("Drag to reorder groups")}
+            className={`acct-group-grip ${locked ? "opacity-30 cursor-not-allowed" : ""}`}
+            title={locked ? t("This group is locked") : t("Drag to reorder groups")}
           >
             <GripVertical size={13} strokeWidth={1.6} aria-hidden="true" />
           </div>
@@ -269,6 +288,11 @@ export function GroupSection({
             className={`shrink-0 text-[var(--ink-muted)] transition-transform duration-200 ${collapsed ? "" : "rotate-90"}`}
           />
           <span className="acct-group-name">{label}</span>
+          {locked ? (
+            <span role="img" aria-label={t("Locked")} title={t("This group is locked")} className="shrink-0 text-[var(--ink-muted)]">
+              <Lock size={11} strokeWidth={2.2} aria-hidden="true" />
+            </span>
+          ) : null}
           <span className="acct-group-count">{group.accounts.length}</span>
           {collapsed && <AvatarStack accounts={group.accounts} />}
           {liveCounts.map((entry) => (
@@ -327,7 +351,40 @@ export function GroupSection({
               </button>
             )}
             {/* O `Default` (grupo implícito) não se renomeia, então não ganha o lápis. */}
-            {canRenameGroup(group.key) && (
+            <button
+              type="button"
+              data-testid={`group-lock-${group.key}`}
+              aria-pressed={locked}
+              onClick={(e) => {
+                e.stopPropagation();
+                store.setGroupLocked(group.key, !locked);
+              }}
+              onKeyDown={(e) => e.stopPropagation()}
+              aria-label={locked ? t("Unlock group") : t("Lock group")}
+              title={
+                locked
+                  ? t("Unlock group")
+                  : t("Lock group: no dragging, renaming or removing its accounts from the list. Launching is never blocked.")
+              }
+              className="acct-group-tool"
+            >
+              {locked ? <Lock size={12} strokeWidth={2} aria-hidden="true" /> : <LockOpen size={12} strokeWidth={2} aria-hidden="true" />}
+            </button>
+            <button
+              type="button"
+              data-testid={`group-defaults-${group.key}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                setEditingDefaults(true);
+              }}
+              onKeyDown={(e) => e.stopPropagation()}
+              aria-label={t("Group defaults")}
+              title={t("Group defaults: FPS, quality, limits and reconnect for every account in this group")}
+              className="acct-group-tool"
+            >
+              <SlidersHorizontal size={12} strokeWidth={2} aria-hidden="true" />
+            </button>
+            {!locked && canRenameGroup(group.key) && (
               <button
                 type="button"
                 onClick={(e) => {
@@ -367,6 +424,9 @@ export function GroupSection({
           </span>
         </div>
       )}
+      {editingDefaults ? (
+        <GroupDefaultsDialog group={group.key} open onClose={() => setEditingDefaults(false)} />
+      ) : null}
       <div data-dnd-body="true" className={`transition-[opacity] duration-200 ${hidden ? "hidden" : ""}`}>
         {/* Grade: ~7 cards por linha a 1440 px, menos na janela pequena. */}
         {cards ? <div className="acct-grid">{items}</div> : items}

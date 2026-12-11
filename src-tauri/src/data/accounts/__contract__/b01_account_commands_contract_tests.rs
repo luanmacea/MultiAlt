@@ -44,6 +44,8 @@ fn commands() -> Vec<(&'static str, bool, Vec<(String, String)>)> {
         ("is_accounts_encrypted", false, args(&[])),
         ("needs_password", false, args(&[])),
         ("vault_key_warning", false, args(&[])),
+        ("account_save_failure", false, args(&[])),
+        ("retry_account_save", false, args(&[])),
         ("set_encryption_password", false, args(&[("password", "Option<String>")])),
         ("verify_app_password", false, args(&[("password", "String")])),
         ("reorder_accounts", false, args(&[("user_ids", "Vec<i64>")])),

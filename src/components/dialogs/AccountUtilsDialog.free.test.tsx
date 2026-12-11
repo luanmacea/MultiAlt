@@ -17,14 +17,16 @@ beforeEach(resetTauriMocks);
 afterEach(cleanup);
 
 describe("Account Utilities in the free build", () => {
-  it("offers copying the avatar to other accounts, with no lock and no PRO badge", async () => {
+  it("offers copying the avatar to other accounts, with no lock and no PRO badge of its own", async () => {
     const account = makeAccount({ UserID: 42, Username: "ann" });
     setStore({ accounts: [account, makeAccount({ UserID: 43 })], selectedIds: new Set([42]), selectedAccounts: [account] });
     render(<AccountUtilsDialog open onClose={() => {}} />);
     await userEvent.click(screen.getByRole("tab", { name: "Avatar" }));
     expect(await screen.findByRole("button", { name: /^Copy to/ })).toBeInTheDocument();
     expect(screen.queryByTestId("pro-locked-copy-avatar")).toBeNull();
-    expect(screen.queryByTestId("pro-badge")).toBeNull();
+    // Os únicos selos da aba são os do guarda-roupa e do código de roupa (PRO desde 05/12/2026).
+    const badges = screen.queryAllByTestId("pro-badge").map((b) => b.getAttribute("data-pro-feature"));
+    expect(badges.sort()).toEqual(["avatar_wardrobe", "outfit_codes"]);
   });
 
   /** O relatório da conta é grátis desde 03/12/2026: o Premium dele aparece aqui também. */

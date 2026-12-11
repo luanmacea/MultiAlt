@@ -709,7 +709,181 @@ impl ExternalClientOs for WindowsExternalClientOs {
 /// Uma varredura de verdade: lê, decide e registra no tracker quem foi
 /// reconhecido. `saved_accounts`: conta → browser tracker id salvo.
 /// Devolve (PID, conta) de quem foi adotado agora.
-pub fn scan_external_clients(saved_accounts: &HashMap<i64, String>) -> Vec<(u32, i64)> {
+// ── Cliente do app que voltou como "de fora" ────────────────────────────────
+//
+// Relato de 05/12/2026 (24 contas por presets): seis quedas saíram como "Not
+// attempted: this Roblox window was opened outside MultiAlt". Os clientes
+// estavam abertos havia 15-29 min (relógio do log) mas "em jogo" havia só 4-8:
+// o MultiAlt tinha sido reaberto e a varredura os adotou como abertos pelo
+// site, então a reconexão não os tocava. Duas regras devolvem ao app o que é
+// dele (a ideia é a mesma da referência, `tracker.rs`: PID + hora de criação
+// gravados; e o cliente que o instalador reabre logo depois de um launch):
+// - o mesmo PID com a **mesma hora de criação** que o app gravou antes de
+//   fechar (`RAMOwnedClients.json`): é o mesmo processo, aberto pelo app;
+// - a conta que o app acabou de lançar quando o instalador do Roblox assumiu
+//   o launch (`note_installer_handoff`), num processo criado depois desse
+//   launch e dentro de `INSTALLER_HANDOFF_WINDOW_MS`.
+// Sem a hora de criação lida, nada é reclamado (PID reaproveitado).
+
+/// Um cliente que o app abriu, como fica gravado para sobreviver a reabrir o app.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnedClientRecord {
+    pub user_id: i64,
+    pub pid: u32,
+    pub started_ms: i64,
+}
+
+/// Por que um cliente que a varredura achou é do app afinal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnClaim {
+    /// O app o abriu antes de ser fechado e reaberto.
+    OpenedBeforeRestart,
+    /// O instalador do Roblox o reabriu depois de um launch do app.
+    ReopenedByInstaller,
+}
+
+/// Até quanto depois do launch o cliente que o instalador reabre ainda é do app.
+pub const INSTALLER_HANDOFF_WINDOW_MS: i64 = 20 * 60_000;
+/// Folga de relógio entre a hora do launch e a de criação do processo.
+const INSTALLER_HANDOFF_SKEW_MS: i64 = 5_000;
+
+/// O cliente `pid` da conta, que a varredura ia adotar como "de fora", é do app?
+pub fn claim_as_own(
+    user_id: i64,
+    pid: u32,
+    created_ms: Option<i64>,
+    saved: &[OwnedClientRecord],
+    handoffs: &HashMap<i64, i64>,
+) -> Option<OwnClaim> {
+    let created = created_ms?;
+    if saved
+        .iter()
+        .any(|r| r.user_id == user_id && r.pid == pid && r.started_ms == created)
+    {
+        return Some(OwnClaim::OpenedBeforeRestart);
+    }
+    let launched_at = *handoffs.get(&user_id)?;
+    (created >= launched_at - INSTALLER_HANDOFF_SKEW_MS && created <= launched_at + INSTALLER_HANDOFF_WINDOW_MS)
+        .then_some(OwnClaim::ReopenedByInstaller)
+}
+
+/// O que vai para o disco: os clientes que o app abriu (não os adotados), com
+/// a hora de criação lida. Em ordem, para comparar com a última gravação.
+pub fn owned_records(tracked: &[TrackedProcess]) -> Vec<OwnedClientRecord> {
+    let mut records: Vec<OwnedClientRecord> = tracked
+        .iter()
+        .filter(|p| !p.adopted)
+        .filter_map(|p| {
+            Some(OwnedClientRecord {
+                user_id: p.user_id,
+                pid: p.pid,
+                started_ms: p.started_ms?,
+            })
+        })
+        .collect();
+    records.sort_by_key(|r| (r.user_id, r.pid));
+    records
+}
+
+/// O que gravar: os clientes do app de agora (`owned_records`) mais os que
+/// estavam gravados e ainda não casaram (auditoria de 05/12/2026: a primeira
+/// varredura depois de reabrir, sem nada reclamado ainda, gravava `[]` por
+/// cima). Um salvo fica enquanto o mesmo processo vive (`created_ms_of(pid)`
+/// igual à hora gravada) e o tracker não tem aquele PID; o tracker manda no
+/// PID que ele conhece.
+pub fn owned_records_to_persist(
+    tracked: &[TrackedProcess],
+    saved: &[OwnedClientRecord],
+    created_ms_of: impl Fn(u32) -> Option<i64>,
+) -> Vec<OwnedClientRecord> {
+    let tracked_pids: HashSet<u32> = tracked.iter().map(|p| p.pid).collect();
+    let mut records = owned_records(tracked);
+    records.extend(
+        saved
+            .iter()
+            .filter(|r| !tracked_pids.contains(&r.pid) && created_ms_of(r.pid) == Some(r.started_ms))
+            .cloned(),
+    );
+    records.sort_by_key(|r| (r.user_id, r.pid));
+    records.dedup();
+    records
+}
+
+const OWNED_CLIENTS_FILE_NAME: &str = "RAMOwnedClients.json";
+
+fn owned_clients_path() -> PathBuf {
+    crate::data::settings::get_runtime_data_dir().join(OWNED_CLIENTS_FILE_NAME)
+}
+
+/// O que estava gravado quando o app abriu (lido uma vez).
+static SAVED_OWNED_CLIENTS: LazyLock<Vec<OwnedClientRecord>> = LazyLock::new(|| {
+    std::fs::read_to_string(owned_clients_path())
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+});
+
+/// A última lista gravada (para só regravar quando muda).
+static OWNED_CLIENTS_WRITTEN: LazyLock<Mutex<Option<Vec<OwnedClientRecord>>>> = LazyLock::new(|| Mutex::new(None));
+
+/// Conta → hora do launch em que o instalador do Roblox assumiu.
+static INSTALLER_HANDOFFS: LazyLock<Mutex<HashMap<i64, i64>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// O launch da conta passou para o instalador do Roblox agora: o cliente que
+/// ele reabrir para ela continua sendo do app.
+pub fn note_installer_handoff(user_id: i64, launched_at_ms: i64) {
+    if let Ok(mut handoffs) = INSTALLER_HANDOFFS.lock() {
+        handoffs.retain(|_, at| launched_at_ms - *at <= INSTALLER_HANDOFF_WINDOW_MS);
+        handoffs.insert(user_id, launched_at_ms);
+    }
+}
+
+/// Tira a passagem das contas cujo cliente do app já está rastreado (não os
+/// adotados): o instalador não ficou com o launch delas.
+pub fn drop_handoffs_of_tracked(handoffs: &mut HashMap<i64, i64>, tracked: &[TrackedProcess]) {
+    for process in tracked.iter().filter(|p| !p.adopted) {
+        handoffs.remove(&process.user_id);
+    }
+}
+
+/// O launch da conta achou o próprio cliente: a passagem anotada antes não vale mais.
+pub fn clear_installer_handoff(user_id: i64) {
+    if let Ok(mut handoffs) = INSTALLER_HANDOFFS.lock() {
+        handoffs.remove(&user_id);
+    }
+}
+
+/// Grava os clientes do app quando a lista muda (a varredura chama a cada passada).
+pub fn persist_owned_clients() {
+    // A lista salva é lida antes da primeira gravação (o LazyLock lê o arquivo
+    // aqui, se a varredura ainda não leu) e o que não casou continua nela.
+    let records = owned_records_to_persist(&tracker().get_all(), &SAVED_OWNED_CLIENTS, process_created_ms);
+    let Ok(mut written) = OWNED_CLIENTS_WRITTEN.lock() else {
+        return;
+    };
+    if written.as_ref() == Some(&records) {
+        return;
+    }
+    let Ok(text) = serde_json::to_string(&records) else {
+        return;
+    };
+    let path = owned_clients_path();
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, text).is_ok() && crate::data::versions::atomic_replace_io(&tmp, &path).is_ok() {
+        *written = Some(records);
+    }
+}
+
+/// O que uma varredura fez: quem foi adotado como "de fora" e quem voltou a
+/// ser do app (com o porquê).
+#[derive(Debug, Default)]
+pub struct ExternalScanResult {
+    pub adopted: Vec<(u32, i64)>,
+    pub reclaimed: Vec<(u32, i64, OwnClaim)>,
+}
+
+pub fn scan_external_clients(saved_accounts: &HashMap<i64, String>) -> ExternalScanResult {
     let tracker = tracker();
     let tracked: HashMap<i64, u32> = tracker
         .get_all()
@@ -719,16 +893,51 @@ pub fn scan_external_clients(saved_accounts: &HashMap<i64, String>) -> Vec<(u32,
     let ids: HashSet<i64> = saved_accounts.keys().copied().collect();
     let outcome = match EXTERNAL_SCANNER.lock() {
         Ok(mut scanner) => scanner.scan(&WindowsExternalClientOs, &tracked, &ids),
-        Err(_) => return Vec::new(),
+        Err(_) => return ExternalScanResult::default(),
     };
+    let all_tracked = tracker.get_all();
+    let handoffs = INSTALLER_HANDOFFS
+        .lock()
+        .map(|mut h| {
+            drop_handoffs_of_tracked(&mut h, &all_tracked);
+            h.clone()
+        })
+        .unwrap_or_default();
+    let mut result = ExternalScanResult::default();
     for (pid, user_id) in &outcome.adopt {
         let bt = saved_accounts.get(user_id).cloned().unwrap_or_default();
-        tracker.track_adopted(*user_id, *pid, bt);
+        match claim_as_own(*user_id, *pid, process_created_ms(*pid), &SAVED_OWNED_CLIENTS, &handoffs) {
+            Some(claim) => {
+                tracker.track_with_version(*user_id, *pid, bt, None);
+                if claim == OwnClaim::ReopenedByInstaller {
+                    if let Ok(mut handoffs) = INSTALLER_HANDOFFS.lock() {
+                        handoffs.remove(user_id);
+                    }
+                }
+                result.reclaimed.push((*pid, *user_id, claim));
+            }
+            None => {
+                tracker.track_adopted(*user_id, *pid, bt);
+                result.adopted.push((*pid, *user_id));
+            }
+        }
     }
     if let Ok(mut list) = UNIDENTIFIED_CLIENTS.lock() {
         *list = outcome.unidentified;
+        // Só uma varredura que terminou inteira marca a lista como em dia
+        // (trava envenenada ou varredor travado = fica velha).
+        LAST_SITE_SCAN_OK_MS.store(system_time_ms(SystemTime::now()), std::sync::atomic::Ordering::SeqCst);
     }
-    outcome.adopt
+    result
+}
+
+/// Quando a última varredura dos clientes do site terminou inteira (ms Unix;
+/// `0` = ainda não terminou nenhuma). O "Stuck Roblox processes" não fecha nada
+/// com ela velha (commands/cleanup.rs).
+static LAST_SITE_SCAN_OK_MS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+pub fn last_site_scan_ok_ms() -> i64 {
+    LAST_SITE_SCAN_OK_MS.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 static TRACKED_LOG_LOCATOR: LazyLock<Mutex<LogLocator>> =
@@ -1348,5 +1557,164 @@ mod external_client_scan_tests {
         assert_eq!(outcome.adopt.len(), 1);
         assert_eq!(outcome.unidentified.len(), 1);
         assert_eq!(outcome.unidentified[0].reason, UnidentifiedReason::AccountBusy);
+    }
+}
+
+/// Relato de 05/12/2026: clientes abertos pelo app voltavam como "abertos fora
+/// do app" depois de reabrir o MultiAlt, e a reconexão não os tocava.
+#[cfg(test)]
+mod external_client_ownership_tests {
+    use super::*;
+
+    const LAUNCH: i64 = 1_791_000_000_000;
+
+    fn record(user_id: i64, pid: u32, started_ms: i64) -> OwnedClientRecord {
+        OwnedClientRecord { user_id, pid, started_ms }
+    }
+
+    #[test]
+    fn a_client_the_app_opened_before_a_restart_is_still_the_apps() {
+        let saved = [record(7, 100, LAUNCH)];
+        let none = HashMap::new();
+        assert_eq!(claim_as_own(7, 100, Some(LAUNCH), &saved, &none), Some(OwnClaim::OpenedBeforeRestart));
+        // Outro processo que herdou o PID, outra conta, ou hora ilegível: de fora.
+        assert_eq!(claim_as_own(7, 100, Some(LAUNCH + 1), &saved, &none), None);
+        assert_eq!(claim_as_own(8, 100, Some(LAUNCH), &saved, &none), None);
+        assert_eq!(claim_as_own(7, 100, None, &saved, &none), None);
+        // Um cliente aberto pelo site depois, sem nada gravado: de fora.
+        assert_eq!(claim_as_own(7, 200, Some(LAUNCH + 60_000), &saved, &none), None);
+    }
+
+    #[test]
+    fn a_client_the_installer_reopens_after_the_apps_launch_is_the_apps() {
+        let handoffs = HashMap::from([(7, LAUNCH)]);
+        assert_eq!(
+            claim_as_own(7, 300, Some(LAUNCH + 90_000), &[], &handoffs),
+            Some(OwnClaim::ReopenedByInstaller)
+        );
+        assert_eq!(
+            claim_as_own(7, 300, Some(LAUNCH + INSTALLER_HANDOFF_WINDOW_MS), &[], &handoffs),
+            Some(OwnClaim::ReopenedByInstaller)
+        );
+        // Muito depois, antes do launch, ou de outra conta: de fora.
+        assert_eq!(claim_as_own(7, 300, Some(LAUNCH + INSTALLER_HANDOFF_WINDOW_MS + 1), &[], &handoffs), None);
+        assert_eq!(claim_as_own(7, 300, Some(LAUNCH - 60_000), &[], &handoffs), None);
+        assert_eq!(claim_as_own(9, 300, Some(LAUNCH + 90_000), &[], &handoffs), None);
+    }
+
+    #[test]
+    fn only_the_apps_own_clients_with_a_start_time_are_saved() {
+        let tracked = vec![
+            TrackedProcess {
+                pid: 20,
+                user_id: 2,
+                browser_tracker_id: String::new(),
+                version_id: None,
+                adopted: false,
+                started_ms: Some(LAUNCH + 2),
+            },
+            TrackedProcess {
+                pid: 10,
+                user_id: 1,
+                browser_tracker_id: String::new(),
+                version_id: None,
+                adopted: false,
+                started_ms: Some(LAUNCH),
+            },
+            TrackedProcess {
+                pid: 30,
+                user_id: 3,
+                browser_tracker_id: String::new(),
+                version_id: None,
+                adopted: true,
+                started_ms: Some(LAUNCH),
+            },
+            TrackedProcess {
+                pid: 40,
+                user_id: 4,
+                browser_tracker_id: String::new(),
+                version_id: None,
+                adopted: false,
+                started_ms: None,
+            },
+        ];
+        assert_eq!(owned_records(&tracked), vec![record(1, 10, LAUNCH), record(2, 20, LAUNCH + 2)]);
+        // Ida e volta pelo JSON do arquivo.
+        let text = serde_json::to_string(&owned_records(&tracked)).unwrap();
+        let back: Vec<OwnedClientRecord> = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, owned_records(&tracked));
+    }
+
+    /// Auditoria de 05/12/2026: a primeira varredura depois de reabrir, com
+    /// nada adotado ainda (contas trancadas atrás da senha, log sem casar),
+    /// gravava `[]` por cima do arquivo. O que estava gravado e ainda não casou
+    /// continua no arquivo enquanto o mesmo processo (PID e hora) vive.
+    #[test]
+    fn saved_clients_not_matched_yet_survive_the_first_write() {
+        let saved = vec![record(7, 100, LAUNCH), record(8, 200, LAUNCH + 5)];
+        let alive = |pid: u32| match pid {
+            100 => Some(LAUNCH),
+            200 => Some(LAUNCH + 5),
+            _ => None,
+        };
+        assert_eq!(owned_records_to_persist(&[], &saved, alive), saved, "nothing adopted yet: nothing erased");
+        // Processo que morreu, ou PID reaproveitado por outro: sai.
+        let gone = |pid: u32| (pid == 100).then_some(LAUNCH);
+        assert_eq!(owned_records_to_persist(&[], &saved, gone), vec![record(7, 100, LAUNCH)]);
+        let reused = |pid: u32| (pid == 100).then_some(LAUNCH + 99);
+        assert_eq!(owned_records_to_persist(&[], &saved, reused), vec![]);
+        // Já reclamado (o tracker tem o PID): uma vez só, do tracker.
+        let tracked = vec![TrackedProcess {
+            pid: 100,
+            user_id: 7,
+            browser_tracker_id: String::new(),
+            version_id: None,
+            adopted: false,
+            started_ms: Some(LAUNCH),
+        }];
+        assert_eq!(owned_records_to_persist(&tracked, &saved, alive), saved);
+        // O tracker adotou o PID como outra coisa: o tracker manda nele.
+        let adopted = vec![TrackedProcess { adopted: true, ..tracked[0].clone() }];
+        assert_eq!(owned_records_to_persist(&adopted, &saved, alive), vec![record(8, 200, LAUNCH + 5)]);
+        // A gravação passa pela lista salva.
+        let source = include_str!("external_clients.rs");
+        let persist = &source[source.find("pub fn persist_owned_clients(").unwrap()..];
+        let persist = &persist[..persist.find("\n}\n").unwrap()];
+        assert!(persist.contains("owned_records_to_persist(") && persist.contains("SAVED_OWNED_CLIENTS"));
+    }
+
+    /// Auditoria de 05/12/2026: a passagem anotada sai assim que o cliente do
+    /// app daquela conta está rastreado (por exemplo o launch que resolveu o
+    /// PID depois), sem esperar os 20 min.
+    #[test]
+    fn a_handoff_is_dropped_once_the_apps_client_is_tracked() {
+        let process = |user_id: i64, adopted: bool| TrackedProcess {
+            pid: 10 + user_id as u32,
+            user_id,
+            browser_tracker_id: String::new(),
+            version_id: None,
+            adopted,
+            started_ms: Some(LAUNCH),
+        };
+        let mut handoffs = HashMap::from([(1, LAUNCH), (2, LAUNCH), (3, LAUNCH)]);
+        drop_handoffs_of_tracked(&mut handoffs, &[process(1, false), process(2, true)]);
+        // A conta 1 tem o cliente do app; a 2 só um adotado (de fora); a 3 nada.
+        assert_eq!(handoffs, HashMap::from([(2, LAUNCH), (3, LAUNCH)]));
+        let source = include_str!("external_clients.rs");
+        let scan = &source[source.find("pub fn scan_external_clients(").unwrap()..];
+        let scan = &scan[..scan.find("\n}\n").unwrap()];
+        assert!(scan.find("drop_handoffs_of_tracked(").unwrap() < scan.find("claim_as_own(").unwrap());
+    }
+
+    /// A varredura passa pela regra antes de adotar, e o instalador que assume
+    /// um launch anota a conta.
+    #[test]
+    fn the_scan_and_the_installer_warning_use_the_rule() {
+        let source = include_str!("external_clients.rs");
+        let scan = &source[source.find("pub fn scan_external_clients(").unwrap()..];
+        let scan = &scan[..scan.find("\n}\n").unwrap()];
+        assert!(scan.find("claim_as_own(").unwrap() < scan.find("track_adopted(").unwrap());
+        let guard = include_str!("../../commands/installer_guard.rs");
+        assert!(guard.contains("note_installer_handoff("));
     }
 }

@@ -18,6 +18,7 @@ vi.mock("../../../pro/edition", () => ({ IS_PRO_BUILD: false }));
 vi.mock("../../../pro/upgradeDialogState", () => ({ openUpgradeDialog: vi.fn() }));
 
 import { OptimizationTab, WINDOWS_FASTFLAG_ALLOWLIST as REEXPORTED } from "../../settings/OptimizationTab";
+import { PerformanceTab } from "../../settings/PerformanceTab";
 import { WINDOWS_FASTFLAG_ALLOWLIST } from "../../../utils/fastFlagPresets";
 import { useSettings } from "../../../hooks/useSettings";
 import { setStore } from "../../../test-utils/renderWithStore";
@@ -33,7 +34,13 @@ function Harness() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   if (!s.loaded) return <div>Loading settings...</div>;
-  return <OptimizationTab s={s} />;
+  // O conteúdo foi para Settings › Performance (06/12/2026); a Optimization só aponta para lá.
+  return (
+    <>
+      <OptimizationTab s={s} />
+      <PerformanceTab s={s} />
+    </>
+  );
 }
 
 function renderTab(general: Record<string, string>) {

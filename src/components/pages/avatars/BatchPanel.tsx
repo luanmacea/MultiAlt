@@ -1,5 +1,6 @@
 import { Loader2 } from "lucide-react";
 import { useTr } from "../../../i18n/text";
+import { useCountdown } from "../../../hooks/useCountdown";
 import { Headshot, type AvatarAccountResult, type AvatarBatchSnapshot } from "./shared";
 
 /** Progresso do lote e, no fim, o resultado de cada conta. */
@@ -21,6 +22,7 @@ export function BatchPanel({
   headshot: (userId: number) => string | undefined;
 }) {
   const t = useTr();
+  const nextIn = useCountdown(batch.running ? batch.nextAtMs : null);
   const total = Math.max(batch.total, batch.done);
   const percent = total > 0 ? Math.round((batch.done / total) * 100) : 0;
 
@@ -86,6 +88,10 @@ export function BatchPanel({
                   {t("Now: {{name}}", { name: accountName(batch.currentUserId) })}
                 </span>
               </>
+            ) : nextIn ? (
+              <span role="status" className="flex-1 text-[11.5px] theme-muted tabular-nums">
+                {t("Next account in {{time}}", { time: nextIn })}
+              </span>
             ) : (
               <span className="flex-1 text-[11.5px] theme-muted">{t("Starting...")}</span>
             )}

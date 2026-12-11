@@ -1,15 +1,15 @@
 import "@testing-library/jest-dom/vitest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, screen, within } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 vi.mock("../../store", async () => (await import("../../test-utils/renderWithStore")).storeModuleMock());
 vi.mock("@tauri-apps/api/core", async () => (await import("../../test-utils/tauriMocks")).tauriCoreMock());
 vi.mock("@tauri-apps/api/event", async () => (await import("../../test-utils/tauriMocks")).tauriEventMock());
 vi.mock("../../hooks/usePrompt", async () => (await import("../../test-utils/promptMocks")).promptModuleMock());
-// A build grátis (14/11/2026): o diagnóstico vale, mas nada é aplicado
-// sozinho — as recomendações grátis vêm como texto, com onde mudar cada uma, e
-// as que só o PRO faz aparecem borradas (`easy_setup`).
+// A build grátis: a otimização de um clique é grátis desde 05/12/2026 (foi PRO
+// de 14/11 a 05/12), com a prévia de cada mudança antes de gravar. O "Find my
+// maximum", a eficiência extrema e as FastFlags de desempenho, desde 07/12/2026.
 vi.mock("../../pro/edition", () => ({ IS_PRO_BUILD: false }));
 vi.mock("../../pro/upgradeDialogState", () => ({ openUpgradeDialog: vi.fn() }));
 
@@ -66,57 +66,67 @@ afterEach(() => {
 });
 
 describe("Easy setup in the free build", () => {
-  it("diagnoses the PC and gives the same honest answer", async () => {
+  it("diagnoses the PC with the memory limit counted, like the PRO", async () => {
     renderFree();
     const result = await analyze();
-    // 16 GB com 12000 MB livres: os outros programas usam 4384 MB. Sem o teto de
-    // memória (PRO), ~1,1 GB por janela: (16384 − 4384) ÷ (1094 × 1,1) = 9.
-    expect(within(result).getByRole("heading", { name: "For 13 accounts, this PC holds about 9 comfortably" })).toBeInTheDocument();
+    // O teto de memória é grátis desde 05/12/2026: com ele as 13 cabem, como na
+    // PRO (sem ele eram ~9).
+    expect(within(result).getByRole("heading", { name: "This PC runs 13 accounts like this" })).toBeInTheDocument();
     // Por conta e para o grupo, dizendo quantas.
     const usage = within(result).getByTestId("easy-setup-usage");
     expect(within(usage).getByText("All 13 accounts")).toBeInTheDocument();
     expect(within(usage).getByText(/Measured in one game/)).toBeInTheDocument();
   });
 
-  it("has no PRO apply: the PRO list is blurred, the one-click button is locked and opens the upgrade", async () => {
+  it("applies the plan in one click with no licence, after a preview of every change", async () => {
     const { updateSetting, store } = renderFree();
     const result = await analyze();
-    expect(screen.queryByTestId("easy-setup-pro-apply")).toBeNull();
-    const locked = within(result).getByTestId("easy-setup-pro-locked");
-    // Dá para ver que existe, não para copiar à mão (regra C): o nome aparece,
-    // o valor vem mascarado e borrado.
-    expect(within(locked).getByText("Memory limit per window")).toBeInTheDocument();
-    expect(within(locked).getByText("Performance FastFlags")).toBeInTheDocument();
-    const values = within(locked).getAllByTestId("easy-setup-blurred-value");
-    expect(values.length).toBeGreaterThan(1);
-    for (const value of values) expect(value.textContent).not.toMatch(/[1-9]/);
-    // O FPS e os gráficos são grátis: não ficam na lista do PRO.
-    expect(within(locked).queryByText("Frame rate cap")).toBeNull();
-    expect(within(locked).getAllByTestId("pro-badge").length).toBeGreaterThan(0);
-    await userEvent.click(within(locked).getByRole("button", { name: /Apply optimizations/ }));
-    expect(openUpgradeDialog).toHaveBeenCalledWith("easy_setup");
+    expect(within(result).queryByTestId("easy-setup-pro-locked")).toBeNull();
+    expect(within(result).queryByTestId("easy-setup-blurred-value")).toBeNull();
+    const oneClick = within(result).getByTestId("easy-setup-one-click");
+    // Só a linha das janelas fora de uso (`background_windows`, PRO) leva o selo.
+    expect(within(oneClick).getAllByTestId("pro-badge").map((b) => b.getAttribute("data-pro-feature"))).toEqual(["background_windows"]);
+    expect(within(oneClick).getByText("Memory limit per window")).toBeInTheDocument();
+
+    // Cancel: nada muda.
+    await userEvent.click(within(oneClick).getByTestId("easy-setup-apply"));
+    const dialog = await screen.findByTestId("confirm-changes-dialog");
+    const width = within(dialog).getByText("Window width").closest("li") as HTMLElement;
+    expect(within(width).getByTestId("confirm-changes-before")).toHaveTextContent("1280");
+    expect(within(width).getByTestId("confirm-changes-after")).not.toHaveTextContent("1280");
+    await userEvent.click(within(dialog).getByTestId("confirm-changes-cancel"));
+    await waitFor(() => expect(screen.queryByTestId("confirm-changes-dialog")).toBeNull());
     expect(updateSetting).not.toHaveBeenCalled();
     expect(store.updateAccount).not.toHaveBeenCalled();
+    expect(openUpgradeDialog).not.toHaveBeenCalled();
+
+    // Apply: grava o que a prévia mostrou, sem licença nenhuma.
+    await userEvent.click(within(oneClick).getByTestId("easy-setup-apply"));
+    await userEvent.click(within(await screen.findByTestId("confirm-changes-dialog")).getByTestId("confirm-changes-apply"));
+    await waitFor(() => expect(updateSetting).toHaveBeenCalledWith("General", "ClientWindowWidth", expect.any(String)));
+    expect(updateSetting.mock.calls.some((c) => c[1] === "MemoryLimit")).toBe(true);
+    expect(openUpgradeDialog).not.toHaveBeenCalled();
+    expect(await screen.findByTestId("easy-setup-undo-inline")).toHaveTextContent(/Applied/);
   });
 
-  it("applies nothing by itself: the free settings come as text, with where to change each one", async () => {
-    const { updateSetting, store } = renderFree();
+  // Auditoria de 05/12/2026: "liberar memória das janelas fora de uso" (`FollowFocus`) é do
+  // `background_windows`, que continua PRO. A grátis mostra a linha travada com o selo e nunca a grava.
+  it("shows the background-windows row locked with the PRO badge and never writes FollowFocus", async () => {
+    const { updateSetting } = renderFree();
     const result = await analyze();
-    expect(within(result).queryByTestId("easy-setup-free-apply")).toBeNull();
-    expect(within(result).queryByRole("button", { name: "Apply these settings" })).toBeNull();
-    expect(within(result).queryByRole("button", { name: "Undo" })).toBeNull();
-    const manual = within(result).getByTestId("easy-setup-free-manual");
-    expect(within(manual).getByText("Window size")).toBeInTheDocument();
-    expect(within(manual).getByText("Window management › Window size")).toBeInTheDocument();
-    expect(within(manual).getByText("Frame rate cap")).toBeInTheDocument();
-    expect(within(manual).getByText("30 FPS")).toBeInTheDocument();
-    expect(within(manual).getByText("Settings › Optimization › Unlock FPS and Max FPS")).toBeInTheDocument();
-    expect(within(manual).getByText("Graphics quality")).toBeInTheDocument();
-    expect(updateSetting).not.toHaveBeenCalled();
-    expect(store.updateAccount).not.toHaveBeenCalled();
+    const oneClick = within(result).getByTestId("easy-setup-one-click");
+    const row = oneClick.querySelector('[data-change="freeBackground"]') as HTMLElement;
+    expect(row).not.toBeNull();
+    expect(within(row).getByTestId("pro-badge")).toHaveAttribute("data-pro-feature", "background_windows");
+    await userEvent.click(within(oneClick).getByTestId("easy-setup-apply"));
+    const dialog = await screen.findByTestId("confirm-changes-dialog");
+    expect(within(dialog).queryByText(/FollowFocus|Free memory from the windows/)).toBeNull();
+    await userEvent.click(within(dialog).getByTestId("confirm-changes-apply"));
+    await waitFor(() => expect(updateSetting).toHaveBeenCalled());
+    expect(updateSetting.mock.calls.some((c) => c[1] === "FollowFocus")).toBe(false);
   });
 
-  it("keeps what an older free version applied stored, without an Undo here", async () => {
+  it("shows the Undo for what an older version applied, keeping it stored", async () => {
     const saved = JSON.stringify({
       appliedAt: Date.now(),
       settings: [{ section: "General", key: "ClientWindowWidth", previous: "1280", applied: "800" }],
@@ -125,8 +135,7 @@ describe("Easy setup in the free build", () => {
     localStorage.setItem(EASY_SETUP_UNDO_KEY, saved);
     renderFree();
     await analyze();
-    expect(screen.queryByTestId("easy-setup-undo-top")).toBeNull();
-    expect(screen.queryByTestId("easy-setup-undo-inline")).toBeNull();
+    expect(screen.getByTestId("easy-setup-undo-top")).toBeInTheDocument();
     expect(localStorage.getItem(EASY_SETUP_UNDO_KEY)).toBe(saved);
   });
 
@@ -141,45 +150,62 @@ describe("Easy setup in the free build", () => {
   });
 });
 
-describe("Easy setup in the free build: Find my maximum and Extreme efficiency are PRO", () => {
-  it("Find my maximum is shown with the PRO badge and opens the upgrade, the number stays", async () => {
+describe("Easy setup in the free build: Find my maximum, Extreme efficiency and the extras are free (07/12/2026)", () => {
+  it("Find my maximum works with no badge and no licence", async () => {
     renderFree();
     await screen.findByText("Intel Core i7-7700");
     const findMax = screen.getByTestId("easy-setup-find-max");
-    expect(within(findMax).getByTestId("pro-badge")).toBeInTheDocument();
+    expect(within(findMax).queryByTestId("pro-badge")).toBeNull();
     await userEvent.click(findMax);
-    expect(openUpgradeDialog).toHaveBeenCalledWith("easy_setup_max");
-    expect(findMax).toHaveAttribute("aria-pressed", "false");
-    expect(screen.getByLabelText("How many accounts at the same time?")).toHaveValue("13");
+    expect(openUpgradeDialog).not.toHaveBeenCalled();
+    expect(findMax).toHaveAttribute("aria-pressed", "true");
+    await userEvent.click(screen.getByTestId("easy-setup-analyze"));
+    const result = await screen.findByTestId("easy-setup-result");
+    expect(within(result).getByTestId("easy-setup-max-verdict")).toHaveTextContent(/This PC runs/);
   });
 
-  it("Extreme efficiency is shown with the PRO badge, opens the upgrade and is never picked", async () => {
-    renderFree();
+  it("Extreme efficiency can be picked with no badge, plans 1 FPS and applies with no licence", async () => {
+    const { updateSetting } = renderFree();
     await screen.findByText("Intel Core i7-7700");
     const extreme = screen.getByRole("radio", { name: /Extreme efficiency/ });
-    expect(within(extreme).getByTestId("pro-badge")).toBeInTheDocument();
+    expect(within(extreme).queryByTestId("pro-badge")).toBeNull();
     await userEvent.click(extreme);
-    expect(openUpgradeDialog).toHaveBeenCalledWith("easy_setup_max");
-    expect(extreme).toHaveAttribute("aria-checked", "false");
-    expect(screen.getByRole("radio", { name: /Balanced/ })).toHaveAttribute("aria-checked", "true");
-    // As setas pulam a opção travada.
+    expect(openUpgradeDialog).not.toHaveBeenCalled();
+    expect(extreme).toHaveAttribute("aria-checked", "true");
+    // As setas passam por ela também (Balanced → Quality on my main → Extreme).
+    await userEvent.click(screen.getByRole("radio", { name: /Balanced/ }));
     screen.getByRole("radio", { name: /Balanced/ }).focus();
     await userEvent.keyboard("{ArrowDown}{ArrowDown}");
-    expect(screen.getByRole("radio", { name: /Most accounts/ })).toHaveAttribute("aria-checked", "true");
-    expect(screen.queryByText("Main account (optional)")).toBeNull();
+    expect(screen.getByRole("radio", { name: /Extreme efficiency/ })).toHaveAttribute("aria-checked", "true");
+    await userEvent.click(screen.getByTestId("easy-setup-analyze"));
+    const result = await screen.findByTestId("easy-setup-result");
+    expect(within(result).getByTestId("easy-setup-extreme-warning")).toBeInTheDocument();
+    const oneClick = await screen.findByTestId("easy-setup-one-click");
+    await userEvent.click(within(oneClick).getByTestId("easy-setup-apply"));
+    await userEvent.click(within(await screen.findByTestId("confirm-changes-dialog")).getByTestId("confirm-changes-apply"));
+    await waitFor(() => expect(updateSetting).toHaveBeenCalledWith("General", "MaxFPSValue", "1"));
+    expect(updateSetting).toHaveBeenCalledWith("Optimization", "CpuPriority", "low");
+    expect(openUpgradeDialog).not.toHaveBeenCalled();
+    // As janelas em segundo plano continuam PRO: nada de FollowFocus.
+    expect(updateSetting.mock.calls.some((c) => c[1] === "FollowFocus")).toBe(false);
   });
 
-  it("the performance FastFlags option is locked too", async () => {
-    renderFree();
+  it("the performance FastFlags option is a plain checkbox and writes the FastFlags", async () => {
+    const { updateSetting } = renderFree();
     await screen.findByText("Intel Core i7-7700");
-    expect(screen.queryByRole("checkbox", { name: /Also apply performance FastFlags/ })).toBeNull();
-    const locked = screen.getByTestId("easy-setup-fastflags-locked");
-    expect(within(locked).getByTestId("pro-badge")).toBeInTheDocument();
-    await userEvent.click(locked);
-    expect(openUpgradeDialog).toHaveBeenCalledWith("easy_setup_max");
+    expect(screen.queryByTestId("easy-setup-fastflags-locked")).toBeNull();
+    const box = screen.getByRole("checkbox", { name: /Also apply performance FastFlags/ });
+    await userEvent.click(box);
+    expect(openUpgradeDialog).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByTestId("easy-setup-analyze"));
+    const oneClick = await screen.findByTestId("easy-setup-one-click");
+    expect(within(oneClick).getAllByText(/^FastFlag:/).length).toBeGreaterThan(0);
+    await userEvent.click(within(oneClick).getByTestId("easy-setup-apply"));
+    await userEvent.click(within(await screen.findByTestId("confirm-changes-dialog")).getByTestId("confirm-changes-apply"));
+    await waitFor(() => expect(updateSetting).toHaveBeenCalledWith("Optimization", "NormalEnableFastFlags", "true"));
   });
 
-  it("the analysis checklist is shorter, and the result has no PRO-only parts", async () => {
+  it("in number mode the checklist has no Find my maximum step and the result no maximum verdict", async () => {
     const list: Account[] = Array.from({ length: 13 }, (_, i) => makeAccount({ UserID: 100 + i, Username: `alt${i + 1}` }));
     renderWithStore(<EasySetupPage active onLeave={vi.fn()} analyzeMs={300} />, { accounts: list, settings: { General: {}, Optimization: {} } });
     await screen.findByText("Intel Core i7-7700");
@@ -193,6 +219,7 @@ describe("Easy setup in the free build: Find my maximum and Extreme efficiency a
       "Checking the processor",
       "Reading the page file",
       "Picking window size and frame rate",
+      "Fitting memory limits",
       "Building your plan",
     ]);
     const result = await screen.findByTestId("easy-setup-result");
@@ -216,14 +243,14 @@ describe("Easy setup in the free build: Find my maximum and Extreme efficiency a
 });
 
 describe("Easy setup page (free) — ignoring the reserve limit", () => {
-  it("is shown locked with the PRO badge and opens the upgrade", async () => {
+  it("is a plain checkbox with no badge (free since 07/12/2026)", async () => {
     renderFree();
     await screen.findByText("Intel Core i7-7700");
-    const locked = screen.getByTestId("easy-setup-ignore-reserve-locked");
-    expect(locked).toHaveTextContent("Ignore the reserve limit");
-    expect(within(locked).getByText("PRO")).toBeInTheDocument();
-    expect(screen.queryByRole("checkbox", { name: /Ignore the reserve limit/ })).toBeNull();
-    await userEvent.click(locked);
-    expect(openUpgradeDialog).toHaveBeenCalledWith("easy_setup_max");
+    expect(screen.queryByTestId("easy-setup-ignore-reserve-locked")).toBeNull();
+    const box = screen.getByRole("checkbox", { name: /Ignore the reserve limit/ });
+    expect(within(box.closest("label")!).queryByTestId("pro-badge")).toBeNull();
+    await userEvent.click(box);
+    expect(box).toBeChecked();
+    expect(openUpgradeDialog).not.toHaveBeenCalled();
   });
 });

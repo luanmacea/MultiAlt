@@ -13,6 +13,7 @@ import {
   type AccountCheckOutcome,
 } from "../../utils/accountCheck";
 import { moderationLabel } from "../../utils/moderation";
+import { buildFixPlan, runFixPlan } from "../../utils/fixAll";
 
 const ICONS: Record<AccountCheckOutcome, LucideIcon> = {
   banned: Ban,
@@ -72,6 +73,7 @@ export function AccountCheckResultsDialog({ open, onClose }: { open: boolean; on
   const unknownIds = built.rows.filter((r) => r.outcome === "unknown").map((r) => r.userId);
   const invalidIds = built.rows.filter((r) => r.outcome === "invalid").map((r) => r.userId);
   const checking = store.accountCheckProgress !== null;
+  const fixPlan = buildFixPlan(built.rows, store.moderationByUserId);
 
   const outcomeLabel = (outcome: AccountCheckOutcome): string => {
     switch (outcome) {
@@ -107,6 +109,36 @@ export function AccountCheckResultsDialog({ open, onClose }: { open: boolean; on
     await store.reloginAccounts(invalidIds);
   }
 
+  /**
+   * "Fix all" (lote RAM+, onda 6): um por vez, sempre com a pessoa. Os novos
+   * logins vão pelo "Sign in again" de sempre (o backend confere de quem é a
+   * sessão e só troca a senha por `replace_password`); trava e ban vencido
+   * abrem o navegador da conta, perguntando antes de cada uma (utils/fixAll.ts).
+   */
+  async function fixAll() {
+    if (fixPlan.length === 0 || checking) return;
+    const signIn = fixPlan.filter((s) => s.action === "signIn").length;
+    const browser = fixPlan.length - signIn;
+    const ok = await confirm(
+      t(
+        "Fix {{count}} account(s), one at a time, with you at the screen: {{signIn}} sign in again in a browser window (you solve the CAPTCHA), {{browser}} open in the browser so you can finish on roblox.com.",
+        { count: fixPlan.length, signIn, browser }
+      )
+    );
+    if (!ok) return;
+    handleClose();
+    await runFixPlan(fixPlan, {
+      relogin: (ids) => store.reloginAccounts(ids),
+      openBrowser: (id) => store.openAccountBrowser(id),
+      confirmNext: (id) =>
+        confirm(
+          t("Open {{name}} in the browser? Finish on roblox.com, then come back for the next one.", {
+            name: accountLabel(accountsById.get(id), id),
+          })
+        ),
+    });
+  }
+
   async function retryUnchecked() {
     if (!report || unknownIds.length === 0 || checking) return;
     const summary = await store.checkAccounts(unknownIds);
@@ -128,6 +160,11 @@ export function AccountCheckResultsDialog({ open, onClose }: { open: boolean; on
       {unknownIds.length > 0 && (
         <Button size="sm" variant="ghost" onClick={() => void retryUnchecked()} disabled={checking}>
           {t("Retry {{count}} that couldn't be checked", { count: unknownIds.length })}
+        </Button>
+      )}
+      {fixPlan.length > 0 && (
+        <Button size="sm" variant="ghost" onClick={() => void fixAll()} disabled={checking}>
+          {t("Fix all ({{count}})", { count: fixPlan.length })}
         </Button>
       )}
       {invalidIds.length > 0 && (

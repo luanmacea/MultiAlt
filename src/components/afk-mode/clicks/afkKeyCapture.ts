@@ -28,8 +28,12 @@ export type AfkKeyRefusal = "empty" | "unsupported" | "closesClient" | "reserved
 
 export type AfkKeyCheck = { ok: true; key: string } | { ok: false; reason: AfkKeyRefusal };
 
-/** Os pares de setas que se anulam (ideia 24): atalhos ao lado do campo. */
-export const AFK_KEY_PRESETS = ["Right+Left", "Up+Down"] as const;
+/**
+ * Atalhos ao lado do campo: o F13 (item 12 da referência — tecla que o Windows
+ * conhece, mas que teclado comum não tem e o jogo ignora) e os pares de setas
+ * que se anulam (ideia 24).
+ */
+export const AFK_KEY_PRESETS = ["F13", "Right+Left", "Up+Down"] as const;
 
 /** Na ordem em que o nome canônico os escreve (e o backend os pressiona). */
 const MODIFIERS = ["Ctrl", "Shift", "Alt"] as const;

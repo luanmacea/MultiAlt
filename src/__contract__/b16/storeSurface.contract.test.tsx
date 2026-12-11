@@ -146,6 +146,14 @@ const STORE_KEYS: Record<keyof StoreValue, true> = {
   clearAwayEvents: true,
   clearLaunchLogs: true,
   clientCpu: true,
+  clientUsage: true,
+  setMainAccount: true,
+  pinnedAccounts: true,
+  setAccountPinned: true,
+  lockedGroups: true,
+  setGroupLocked: true,
+  streamerMode: true,
+  setStreamerMode: true,
   clientHealth: true,
   clientMemory: true,
   closeAfkMode: true,
@@ -395,6 +403,8 @@ describe("B16 — o que o módulo store exporta", () => {
         "normalizeServerPreference",
         "normalizeServerScanPages",
         "parsePrivateServerCode",
+        // Pausa do "Sign in again" em lote (06/12/2026), objeto para os testes encurtarem.
+        "reloginPacing",
         "useStore",
       ].sort()
     );
@@ -431,6 +441,9 @@ describe("B16 — o que o módulo store exporta", () => {
       ["Random", "random"],
       ["emptiest", "emptiest"],
       ["FULLEST", "fullest"],
+      // Lote RAM+, onda 3: as escolhas de ping sobrevivem a reabrir o app.
+      ["lowestping", "lowestping"],
+      [" PingEmptiest ", "pingemptiest"],
       ["bestfit", "bestfit"],
       ["default", "bestfit"],
       ["", "bestfit"],
@@ -514,7 +527,7 @@ describe("B16 — o contexto", () => {
 describe("B16 — assinaturas (conferidas pelo tsc)", () => {
   it("contas, seleção e grupos", () => {
     expectTypeOf<StoreValue["accounts"]>().toEqualTypeOf<Account[]>();
-    expectTypeOf<StoreValue["addAccountByCookie"]>().toEqualTypeOf<(cookie: string, password?: string) => Promise<void>>();
+    expectTypeOf<StoreValue["addAccountByCookie"]>().toEqualTypeOf<(cookie: string, password?: string, typedName?: string) => Promise<void>>();
     expectTypeOf<StoreValue["updateAccount"]>().toEqualTypeOf<(account: Account) => Promise<void>>();
     expectTypeOf<StoreValue["removeAccounts"]>().toEqualTypeOf<
       (userIds: number[], options?: ActionReportOptions) => Promise<void>
@@ -590,10 +603,13 @@ describe("B16 — assinaturas (conferidas pelo tsc)", () => {
       | "afk"
       | "discord"
       | "live"
+      | "remote"
       | "avatars"
       | "groups"
       | "scripts"
+      | "notes"
       | "theme"
+      | "mods"
       | "nexus"
       | "webserver"
       | "settings"

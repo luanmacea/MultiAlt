@@ -186,6 +186,8 @@ function afkFailureText(event: AwayEvent, t: Translate): string {
       return t("AFK send failed: Windows refused the key");
     case "clickRefused":
       return t("AFK send failed: Windows refused the click");
+    case "pointCovered":
+      return t("AFK send failed: another window covers the click point");
     default:
       return event.error ? t("AFK send failed: {{error}}", { error: event.error }) : t("AFK send failed");
   }

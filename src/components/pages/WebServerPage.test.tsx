@@ -1,6 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 vi.mock("../../store", async () => (await import("../../test-utils/renderWithStore")).storeModuleMock());
@@ -77,10 +77,23 @@ describe("WebServerPage", () => {
     await waitFor(() => expect(screen.getByTestId("setup-step-server")).toHaveAttribute("data-state", "done"));
   });
 
+  // Revisão do dono (07/12/2026): o liga/desliga é o cartão padrão (o do Discord alerts).
+  it("turns on from the same on/off card as Discord alerts, not a header button", async () => {
+    renderPage();
+    const card = await screen.findByTestId("webserver-status");
+    expect(card).toHaveClass("afk-bar");
+    expect(card).toHaveTextContent("Web Server is off");
+    const header = screen.getByRole("heading", { level: 1, name: "Web Server" }).closest("header") as HTMLElement;
+    expect(within(header).queryByRole("button", { name: "Start" })).toBeNull();
+    await userEvent.click(within(card).getByRole("button", { name: "Turn on the Web Server" }));
+    await waitFor(() => expect(invokeMock.mock.calls.some((c) => c[0] === "start_web_server")).toBe(true));
+  });
+
   it("needs no Developer Mode: the options show without the lock", async () => {
     renderPage({ Developer: { DevMode: "false", EnableWebServer: "false" } });
     await userEvent.click(await screen.findByRole("button", { name: "Settings" }));
-    expect(screen.queryByText("Web Server is off")).not.toBeInTheDocument();
+    // O aviso de trava do WebServerTab (h3); o cartão de liga/desliga (h2) diz o mesmo de propósito.
+    expect(screen.queryByText("Web Server is off", { selector: "h3" })).not.toBeInTheDocument();
     expect(screen.getByRole("switch", { name: "Read login cookies" })).toBeInTheDocument();
   });
 

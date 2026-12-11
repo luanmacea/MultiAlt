@@ -7,6 +7,7 @@
 import type { TOptions } from "i18next";
 import { formatMemoryMb } from "../../utils/memoryLimit";
 import type { SetupPlan } from "../../utils/easySetup";
+import type { ProFeatureCode } from "../../pro/catalog";
 
 type Translate = (text: string, options?: TOptions) => string;
 
@@ -19,6 +20,10 @@ export interface SetupChange {
   why: string;
   /** Onde a pessoa muda isso à mão (a grátis não aplica nada sozinha). */
   where?: string;
+  /** Linha de uma função PRO: leva o selo sempre, com ou sem licença (regra de 14/11/2026). */
+  proFeature?: ProFeatureCode;
+  /** A função PRO não vale agora (sem licença ativa): aparece travada e nada é gravado. */
+  proLocked?: boolean;
 }
 
 function size(w: number, h: number): string {

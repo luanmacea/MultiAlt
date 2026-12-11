@@ -15,6 +15,7 @@ import { openUpgradeDialog } from "../../pro/upgradeDialogState";
 // Rodar um preset é PRO (`launch_presets`): só a build PRO usa este módulo, e o
 // `IS_PRO_BUILD` constante deixa ele fora do bundle grátis (canário).
 type PresetLaunchButton = any; const PresetLaunchButton: any = undefined; type PresetOpenWindowsRow = any; const PresetOpenWindowsRow: any = undefined;
+type StartupPresetToggle = any; const StartupPresetToggle: any = undefined;
 import { Dialog } from "../ui/Dialog";
 import { GameBadge } from "../ui/GameBadge";
 import { useListSelection } from "../../hooks/useListSelection";
@@ -653,7 +654,7 @@ function PresetEditor({ initial, onDone }: { initial: LaunchPreset; onDone: () =
           checked={draft.arrangeGrid}
           onChange={(v) => setDraft((d) => ({ ...d, arrangeGrid: v }))}
           label="Arrange the windows in a grid when done"
-          description="Same as the Arrange in grid button on the Console page."
+          description="Same as the Arrange in grid button on the Windows page."
         />
 
         {/* Horário de abrir/fechar: PRO (`launch_presets`). Na grátis a seção
@@ -722,6 +723,8 @@ function PresetEditor({ initial, onDone }: { initial: LaunchPreset; onDone: () =
               </div>
             )}
             {errorFor("schedule")}
+            {/* Ao ligar o Windows (PRO): commands/launch_preset_startup.rs. */}
+            <StartupPresetToggle presetId={draft.id} />
           </div>
         ) : (
           <div data-testid="preset-schedule-locked" className="rounded-xl border theme-border p-3">
@@ -733,6 +736,7 @@ function PresetEditor({ initial, onDone }: { initial: LaunchPreset; onDone: () =
             <p className="text-[11px] theme-muted mt-1">
               {t("Opening and closing presets is a PRO feature. A schedule that's already saved stays saved.")}
             </p>
+            <p className="text-[11px] theme-muted mt-1">{t("Opening a preset when Windows starts is PRO too.")}</p>
             <button
               type="button"
               onClick={() => openUpgradeDialog("launch_presets")}

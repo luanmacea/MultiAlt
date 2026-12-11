@@ -11,6 +11,7 @@ import {
   moderatedErrorDetail,
   moderatedHintText,
   moderatedNoticeText,
+  movedToModeratedIsLock,
   launchErrorText,
   LAUNCH_ALREADY_ACTIVE_CODE,
 } from "./robloxErrors";
@@ -168,5 +169,33 @@ describe("account moderated launch error", () => {
       expect(es[key], key).toBeTruthy();
     }
     expect(moderatedNoticeText(["Ana"], ptT)).toContain("Ana");
+  });
+});
+
+/**
+ * Regressão (07/12/2026): a conta travada ("confirme que é humano") voltou a ir
+ * para o grupo Moderated. O evento `account-moderated` traz o estado lido do
+ * Roblox, e o toast de travada não fala em ban (a decisão de 04/12 continua).
+ */
+describe("account moved to the Moderated group", () => {
+  it("is a lock only when Roblox's state says locked", () => {
+    expect(movedToModeratedIsLock("locked")).toBe(true);
+    for (const state of ["banned", "terminated", "warned", "clean", undefined, null, 3]) {
+      expect(movedToModeratedIsLock(state)).toBe(false);
+    }
+  });
+
+  it("the store toasts a locked account with the not-a-ban sentence", () => {
+    const store = readFileSync(resolve(__dirname, "../store.tsx"), "utf8");
+    const start = store.indexOf('listen<{ userId: number; group?: string; state?: string }>("account-moderated"');
+    expect(start).toBeGreaterThan(-1);
+    const body = store.slice(start, start + 1200);
+    expect(body).toContain("movedToModeratedIsLock(e.payload.state)");
+    expect(body).toContain("lockedNoticeText(");
+  });
+
+  it("the backend sends the state with the event", () => {
+    const source = readFileSync(resolve(__dirname, "../../src-tauri/src/commands/launch_shared.rs"), "utf8");
+    expect(source).toContain('serde_json::json!({ "userId": user_id, "group": MODERATED_GROUP, "state": status.state })');
   });
 });

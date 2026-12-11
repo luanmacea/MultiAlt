@@ -77,7 +77,9 @@ describe("what the section says", () => {
     await renderTab();
     // eslint-disable-next-line testing-library/no-node-access
     const headings = Array.from(document.querySelectorAll(".set-heading-text")).map((h) => h.textContent);
-    expect(headings).toEqual(["Account Generator", "Provider", "BloxGen", "Generation"]);
+    // O primeiro virou "Service" com os subgrupos (06/12/2026): o cabeçalho do
+    // grupo é um botão, e "Account Generator" já é o nome do botão da seção.
+    expect(headings).toEqual(["Service", "Provider", "BloxGen", "Generation"]);
   });
 
   it("labels every field", async () => {

@@ -17,6 +17,8 @@ pub const DATA_FILES: &[&str] = &[
     "RAMThemePresets.json",
     "RAMScripts.json",
     "RAMAvatars.json",
+    // Bloco de notas (página Notes): entra no backup.
+    "RAMNotes.json",
     "RAMGameLists.json",
     "RAMLaunchPresets.json",
     "RAMRecordings.json",
@@ -41,6 +43,32 @@ pub fn exe_dir() -> PathBuf {
 
 fn env_path(name: &str) -> Option<PathBuf> {
     std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+/// A pasta de dados foi forçada por `RAM_DATA_DIR` (não vazia)? Puro.
+fn data_dir_forced_by(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|v| !v.is_empty())
+}
+
+/// Esta cópia roda com a pasta de dados forçada (testes, driver E2E, boot
+/// check da release). Aí ela não passa os argumentos para o app já aberto no
+/// PC (instância única): roda sozinha, na pasta dela.
+pub fn data_dir_is_forced() -> bool {
+    data_dir_forced_by(std::env::var_os(DATA_DIR_ENV).as_deref())
+}
+
+/// Pasta-base dos perfis do WebView2 quando a pasta de dados é forçada. Puro.
+fn forced_webview_base_for(forced: Option<&std::ffi::OsStr>, data_dir: &Path) -> Option<PathBuf> {
+    data_dir_forced_by(forced).then(|| data_dir.join("webview"))
+}
+
+/// Onde as janelas de uma cópia de teste guardam o perfil do WebView2
+/// (localStorage, cache): `<RAM_DATA_DIR>/webview`. `None` no app normal, que
+/// segue no perfil padrão. Sem isso, um teste mexia no estado da tela do dono
+/// (filtros, abas, tema guardados no localStorage), porque o perfil padrão é
+/// o mesmo para todo exe com o mesmo identificador.
+pub fn forced_webview_base() -> Option<PathBuf> {
+    forced_webview_base_for(std::env::var_os(DATA_DIR_ENV).as_deref(), &get_runtime_data_dir())
 }
 
 /// A pasta de dados do perfil do usuário, conforme o sistema.
@@ -244,6 +272,10 @@ pub fn get_avatars_path() -> PathBuf {
     in_data_dir("RAMAvatars.json")
 }
 
+pub fn get_notes_path() -> PathBuf {
+    in_data_dir("RAMNotes.json")
+}
+
 #[cfg(test)]
 pub fn get_recordings_path() -> PathBuf {
     in_data_dir("RAMRecordings.json")
@@ -264,6 +296,26 @@ mod settings_paths_tests {
     use super::*;
 
     #[test]
+    fn only_a_non_empty_override_forces_the_data_folder() {
+        use std::ffi::OsStr;
+        assert!(data_dir_forced_by(Some(OsStr::new("C:/tmp/test-data"))));
+        assert!(!data_dir_forced_by(Some(OsStr::new(""))), "empty is ignored, like decide_data_dir");
+        assert!(!data_dir_forced_by(None));
+    }
+
+    #[test]
+    fn a_forced_copy_keeps_its_webview_profile_inside_its_data_folder() {
+        use std::ffi::OsStr;
+        let data = Path::new("C:/tmp/test-data");
+        assert_eq!(
+            forced_webview_base_for(Some(OsStr::new("C:/tmp/test-data")), data),
+            Some(data.join("webview"))
+        );
+        assert_eq!(forced_webview_base_for(Some(OsStr::new("")), data), None);
+        assert_eq!(forced_webview_base_for(None, data), None, "the normal app keeps the default profile");
+    }
+
+    #[test]
     fn an_empty_env_override_does_not_count() {
         let exe = PathBuf::from("/opt/app");
         assert_eq!(decide_data_dir(Some(PathBuf::from("")), true, None, exe.clone()), exe);
@@ -272,7 +324,7 @@ mod settings_paths_tests {
     #[test]
     fn every_data_dir_is_listed_and_the_font_dir_is_one_of_them() {
         assert!(DATA_DIRS.contains(&THEME_FONTS_DIR_NAME));
-        assert_eq!(DATA_FILES.len(), 13);
+        assert_eq!(DATA_FILES.len(), 14);
         assert!(DATA_FILES.contains(&"RAMSessionHistory.jsonl"));
         // A soma do resumo do Discord acompanha backup, restauração e migração.
         assert!(DATA_FILES.contains(&"RAMDiscordStats.json"));

@@ -135,6 +135,7 @@ fn live_phase_text(view: &ReconnectEntryView, now_ms: i64) -> String {
         "waiting" => format!("waiting before attempt {}{next}", view.attempt),
         "waitingForInternet" => format!("waiting for the internet to come back (attempt {})", view.attempt),
         "waitingForMemory" => format!("waiting for Windows to free memory (attempt {}){next}", view.attempt),
+        "waitingForLaunchQueue" => format!("waiting for another launch to finish (attempt {})", view.attempt),
         "launching" => format!("opening Roblox now (attempt {})", view.attempt),
         "checking" => format!("reopened, checking it stays in the game for 2 min (attempt {})", view.attempt),
         _ => format!(
@@ -153,6 +154,7 @@ fn stop_reason_text_of(reason: ReconnectStopReason) -> &'static str {
         ReconnectStopReason::JoinedElsewhere => "the same account joined from another place",
         ReconnectStopReason::ClosedByUser => "the Roblox window was closed",
         ReconnectStopReason::Banned => "the account is banned",
+        ReconnectStopReason::Locked => "Roblox wants a human check on the account",
         ReconnectStopReason::SessionExpired => "the login session expired",
         ReconnectStopReason::NoDestination => "no game to return to",
         ReconnectStopReason::OpenedOutsideApp => "the account was opened outside MultiAlt",
@@ -400,6 +402,7 @@ fn get_problem_report(app: tauri::AppHandle) -> ProblemReportData {
     let now_ms = chrono::Utc::now().timestamp_millis();
     let settings = app.state::<SettingsStore>();
     let all_accounts = app.state::<AccountStore>().get_all().unwrap_or_default();
+    let group_defaults = data::accounts::GroupDefaults::load(&settings);
     let accounts: Vec<ProblemReportAccount> = all_accounts
         .iter()
         .map(|a| ProblemReportAccount {
@@ -410,7 +413,8 @@ fn get_problem_report(app: tauri::AppHandle) -> ProblemReportData {
                     .filter(|n| !n.trim().is_empty())
                     .collect(),
             },
-            reconnect_field: a.fields.get("AutoReconnect").cloned(),
+            // Com os padrões do grupo da conta por baixo (group_defaults.rs).
+            reconnect_field: group_defaults.resolve(a).get("AutoReconnect").cloned(),
         })
         .collect();
     let live = with_reconnect_book(|book| book.views());
@@ -918,6 +922,9 @@ mod roblox_log_export_tests {
                     ClientLogEvent::JoinedGame { place_id, .. } => format!("joined {place_id:?}"),
                     ClientLogEvent::ServerAddress { .. } => "server address".to_string(),
                     ClientLogEvent::JoinedAs { .. } => "joined as".to_string(),
+                    // O endereço da conexão também sai de propósito.
+                    ClientLogEvent::ConnectedToServer { .. } => "connected".to_string(),
+                    ClientLogEvent::DisconnectFrom { .. } => "disconnect from".to_string(),
                     other => format!("{other:?}"),
                 })
                 // O IP e o id da conta saem de propósito.
