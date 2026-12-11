@@ -18,6 +18,7 @@
     "typecheck": "tsc --noEmit",
     "check": "bun run typecheck && bun run test && bun run test:rust && bun run test:rust:free && bun run prune:cache",
     "prune:cache": "bun scripts/prune-build-cache.ts",
+    "stack-check": "bun scripts/check-stack-frames.ts",
     "notices": "bun scripts/notices.ts",
     "dev:ui": "UI_HARNESS=1 vite"
   },
