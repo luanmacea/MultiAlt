@@ -156,6 +156,38 @@ export function tourHandler(base: InvokeHandler, userIds: number[]): InvokeHandl
           ],
         };
       }
+      // Descobrir no formato Charts: primeira página com o sort de filtros e
+      // fileiras com jogos; uma vem sem jogos (pede o conteúdo ao aparecer) e há
+      // uma segunda página, pedida quando o fim da lista aparece.
+      case "get_discover_sorts": {
+        if (args.sortsPageToken) {
+          return {
+            sorts: [
+              { sortId: "top-rated", sortDisplayName: "Top Rated", contentType: "Games", games: [...GAMES].reverse() },
+              { sortId: "most-popular", sortDisplayName: "Most Popular", contentType: "Games", games: GAMES },
+            ],
+          };
+        }
+        return {
+          sorts: [
+            {
+              sortId: "filters_v5",
+              contentType: "Filters",
+              filters: [
+                { filterType: "device", filterOptions: ["all", "computer", "high_end_phone", "low_end_phone", "high_end_tablet", "low_end_tablet", "console", "vr"].map((optionId) => ({ optionId })) },
+                { filterType: "country", filterOptions: [{ optionId: "all", optionDisplayName: "All Locations" }, { optionId: "br", optionDisplayName: "Brazil" }, { optionId: "us", optionDisplayName: "United States" }, { optionId: "de", optionDisplayName: "Germany" }] },
+              ],
+            },
+            { sortId: "top-trending", sortDisplayName: "Top Trending", contentType: "Games", topicLayoutData: { infoText: "Top experiences with the largest relative increase in daily active users over the past week." }, games: GAMES },
+            { sortId: "up-and-coming", sortDisplayName: "Up-and-Coming", contentType: "Games", games: [...GAMES].reverse() },
+            { sortId: "top-playing-now", sortDisplayName: "Top Playing Now", subtitle: "Results for all devices and locations", contentType: "Games", games: [...GAMES].sort((a, b) => b.playerCount - a.playerCount) },
+            { sortId: "fun-with-friends", sortDisplayName: "Fun with Friends", contentType: "Games" },
+          ],
+          nextSortsPageToken: "harness-page-2",
+        };
+      }
+      case "get_discover_sort_content":
+        return { sortId: args.sortId, sortDisplayName: "Fun with Friends", contentType: "Games", games: GAMES };
       case "batched_get_game_icon": {
         const placeId = Number(args.placeId ?? 0);
         const game = GAMES.find((g) => g.rootPlaceId === placeId);
@@ -251,10 +283,15 @@ export function tourHandler(base: InvokeHandler, userIds: number[]): InvokeHandl
             { channel: "production", versionHash: "version-8f2c1d9a44e24b10", displayVersion: "0.712.1.7120586", binaryType: "WindowsPlayer" },
           ],
           past: [
+            // Desde 17/03/2026 o DeployHistory do Roblox esconde o hash: número e data, sem instalar.
+            { channel: "LIVE", versionHash: null, displayVersion: "0.712.0.7120400", deployDate: "2026-03-17 09:12", binaryType: "WindowsPlayer" },
             { channel: "production", versionHash: "version-6d4e2f8a11c34b55", displayVersion: "0.711.0.7110331", binaryType: "WindowsPlayer" },
           ],
           pastError: null,
         };
+      case "versions_third_party_hashes":
+        // Só depois do clique em "Load hashes of older builds".
+        return [{ channel: "LIVE", versionHash: "version-3a1b2c3d4e5f6071", displayVersion: "0.712.0.7120400", binaryType: "WindowsPlayer" }];
 
       case "list_backups":
         return [

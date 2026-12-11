@@ -23,7 +23,7 @@ impl TempFile {
     fn new(tag: &str) -> Self {
         let nanos = std::time::UNIX_EPOCH.elapsed().map_or(0, |since| since.as_nanos());
         let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-        TempFile(std::env::temp_dir().join(format!("ram-scripts-contract-{tag}-{nanos}-{n}.json")))
+        TempFile(std::env::temp_dir().join(format!("ram-scripts-contract-{tag}-{}-{nanos}-{n}.json", std::process::id())))
     }
     fn path(&self) -> PathBuf {
         self.0.clone()
@@ -44,7 +44,7 @@ fn script(id: &str, name: &str) -> ManagedScript {
         description: String::new(),
         language: String::from("javascript"),
         source: String::from("ram.info('ok');"),
-        enabled: true, trusted: false, auto_start: false,
+        enabled: true, trusted: false, auto_start: false, can_run_from_phone: false,
         permissions: ScriptPermissions::default(),
         created_at_ms: 0, updated_at_ms: 0,
     }
@@ -101,7 +101,7 @@ fn scripts_contract_file_format_is_a_pretty_camel_case_array() {
     assert_eq!(
         keys,
         vec![
-            "autoStart", "createdAtMs", "description", "enabled", "id", "language", "name",
+            "autoStart", "canRunFromPhone", "createdAtMs", "description", "enabled", "id", "language", "name",
             "permissions", "source", "trusted", "updatedAtMs",
         ]
     );

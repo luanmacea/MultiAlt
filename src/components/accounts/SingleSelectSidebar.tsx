@@ -1,5 +1,6 @@
+import { AccountGroupDefaultsSection } from "./AccountGroupDefaultsSection";
 import { invoke } from "@tauri-apps/api/core";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { Globe, LayoutList, Server, Users, Wrench } from "lucide-react";
 import { useStore } from "../../store";
@@ -7,9 +8,8 @@ import { useTr } from "../../i18n/text";
 import { MAX_ALIAS_LENGTH, type Account } from "../../types";
 import { accountLabel } from "../../utils/accountName";
 import { moderationBadge, moderationLabel } from "../../utils/moderation";
-import { IS_PRO_BUILD } from "../../pro/edition";
-import { ProLockedRow } from "../../pro/ProLockedRow";
 import { usePrompt } from "../../hooks/usePrompt";
+import { launchSettingsNotices } from "../../utils/launchSettingsNotice";
 import { ClientHealthNote, WrongAccountNote } from "../session/ClientHealthNote";
 import { Select } from "../ui/Select";
 import type { VersionEntry } from "../settings/versions/versionsShared";
@@ -17,15 +17,18 @@ import { AccountAvatar } from "./AccountAvatar";
 import { AccountHistory } from "./AccountHistory";
 import { AccountPanelResizeHandle, useAccountPanelWidth } from "./AccountPanelResizeHandle";
 import { SidebarSection } from "./SidebarSection";
+import { AccountLaunchOverrides } from "./AccountLaunchOverrides";
 import { StatusBadge, STATUS_COLORS } from "./StatusBadge";
 import { AccountReportCard } from "./AccountReportCard";
+import { AccountQuickToggles } from "./AccountQuickToggles";
+import { AccountWindowSection } from "../window-management/AccountWindowSection";
+import { UsageLine } from "./AccountUsage";
+import { useAccountReport } from "./accountReportStore";
+import type { AccountReport } from "../../utils/accountReport";
 
-// Na build PRO as exceções de launch chegam sob demanda; na grátis a constante
-// é `false` e o código delas nem entra no pacote. O relatório da conta ("Check
-// account") é grátis desde 03/12/2026 e vai nas duas builds.
-const AccountLaunchOverrides = IS_PRO_BUILD
-  ? lazy(() => Promise.resolve({} as Record<string, import("react").ComponentType<any> & ((...args: any[]) => any) & Record<string, any>>).then((m) => ({ default: m.AccountLaunchOverrides })))
-  : null;
+// As exceções de launch por conta são grátis nas duas builds desde 05/12/2026
+// (foram PRO de 13/11 a 05/12). O relatório da conta ("Check account") é
+// grátis desde 03/12/2026.
 
 const PRESENCE_TEXT = ["Offline", "Online", "In Game", "In Studio"] as const;
 
@@ -118,6 +121,41 @@ function RobuxChip({ account }: { account: Account }) {
   );
 }
 
+/**
+ * E-mail e 2FA no cabeçalho (lote RAM+, onda 1): o que o último relatório da
+ * conta leu. Sem relatório (ou com a leitura que falhou), nada.
+ */
+function SecurityChips({ report }: { report: AccountReport | null }) {
+  const t = useTr();
+  if (!report) return null;
+  const email = report.email.value;
+  const twoStep = report.twoStep.value;
+  const chips: { key: string; text: string; ok: boolean }[] = [];
+  if (email) {
+    chips.push({
+      key: "email",
+      ok: email.present && email.verified,
+      text: !email.present ? t("No email") : email.verified ? t("Email verified") : t("Email not verified"),
+    });
+  }
+  if (twoStep) chips.push({ key: "2fa", ok: twoStep.enabled, text: twoStep.enabled ? t("2FA on") : t("2FA off") });
+  if (chips.length === 0) return null;
+  return (
+    <>
+      {chips.map((chip) => (
+        <span
+          key={chip.key}
+          data-testid={`account-chip-${chip.key}`}
+          className={`ui-chip ${chip.ok ? "acct-chip-ok" : ""}`}
+          title={t("From the last account report")}
+        >
+          {chip.text}
+        </span>
+      ))}
+    </>
+  );
+}
+
 /** O painel de uma conta: cabeçalho, verificações, ferramentas, versão, apelido, notas e histórico. */
 export function SingleSelectSidebar() {
   const store = useStore();
@@ -131,6 +169,8 @@ export function SingleSelectSidebar() {
   const [aliasDraft, setAliasDraft] = useState(account?.Alias ?? "");
   const [notesDraft, setNotesDraft] = useState(account?.Description ?? "");
   const shownUserId = account?.UserID ?? null;
+  // Avisos do último launch (gráficos não gravados, launch pelo handler do Roblox).
+  const settingsNotices = shownUserId == null ? [] : launchSettingsNotices(store.launchLogs, shownUserId);
   const [versionsKey, setVersionsKey] = useState(0);
 
   // Outra conta no painel: campos com os valores dela, rolagem no topo e a
@@ -146,6 +186,7 @@ export function SingleSelectSidebar() {
   }, [shownUserId, account]);
 
   const versions = useInstalledVersions(versionsKey);
+  const report = useAccountReport(account?.UserID ?? 0);
 
   if (!account) return null;
 
@@ -240,7 +281,19 @@ export function SingleSelectSidebar() {
           ) : null}
           {!hidden ? <span className="acct-chip-id">{`ID: ${account.UserID}`}</span> : null}
           <RobuxChip account={account} />
+          <SecurityChips report={report} />
         </div>
+        <UsageLine userId={account.UserID} className="mt-2" />
+        <AccountQuickToggles account={account} />
+        {settingsNotices.length > 0 ? (
+          <div data-testid="launch-settings-notice" className="acct-panel-health flex-col gap-1">
+            {settingsNotices.map((key) => (
+              <p key={key} className="text-[11.5px] font-medium text-[var(--status-launching-ink)]">
+                {t(key)}
+              </p>
+            ))}
+          </div>
+        ) : null}
         {health ? (
           <div className="acct-panel-health flex-col gap-1">
             <ClientHealthNote health={health} wrap />
@@ -269,19 +322,17 @@ export function SingleSelectSidebar() {
           </div>
         </SidebarSection>
 
-        {AccountLaunchOverrides ? (
-          // `acct-overrides` (display: contents) não entra no gap da coluna; só
-          // dá à coluna dos rótulos (FPS, Volume...) e aos campos o desenho do painel.
-          <div className="acct-overrides">
-            <Suspense fallback={null}>
-              <AccountLaunchOverrides account={account} />
-            </Suspense>
-          </div>
-        ) : (
-          <SidebarSection title="Launch Exceptions">
-            <ProLockedRow feature="account_overrides" layout="stacked" />
-          </SidebarSection>
-        )}
+        {/* Lote RAM+, onda 2: vaga na grade desta conta (grátis; some fora do Windows). */}
+        <AccountWindowSection account={account} />
+
+        {/* `acct-overrides` (display: contents) não entra no gap da coluna; só
+            dá à coluna dos rótulos (FPS, Volume...) e aos campos o desenho do painel. */}
+        <div className="acct-overrides">
+          <AccountLaunchOverrides account={account} />
+        </div>
+
+        {/* Padrões do grupo (grátis nas duas builds, 05/12/2026): de onde vem cada ajuste. */}
+        <AccountGroupDefaultsSection account={account} />
 
         {versions.length > 0 ? (
           <SidebarSection

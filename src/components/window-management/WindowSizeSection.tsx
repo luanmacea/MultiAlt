@@ -91,7 +91,19 @@ export function WindowSizeSection({ s, isWindows }: { s: SettingsAccess; isWindo
           checked={autoFit}
           onChange={(v) => s.setBool("General", "GridAutoFit", v)}
           label="Best size for each monitor"
-          description="When the grid arranges the windows, each one gets the largest landscape size that still fits every window on the grid monitors, with the gap. Turns off the width, height and smaller-windows options below."
+          description="When the grid arranges the windows, they fill the grid monitors edge to edge, with the gap. Turns off the width, height and smaller-windows options below."
+        />
+      ) : null}
+      {/* Item 7 da referência (dono, 06/12/2026): por padrão o melhor tamanho enche
+          a área inteira (as janelas podem ficar mais altas ou mais largas que o
+          normal); `GridKeepLandscape` volta à regra antiga, só deitadas (4:3 a
+          16:9), que pode deixar margem. Só faz sentido com o melhor tamanho. */}
+      {autoFit ? (
+        <Toggle
+          checked={s.getBool("General", "GridKeepLandscape")}
+          onChange={(v) => s.setBool("General", "GridKeepLandscape", v)}
+          label="Keep windows landscape (may leave margins)"
+          description="Off: windows fill the whole screen, even if that makes them taller or wider than usual."
         />
       ) : null}
       <NumberField

@@ -29,6 +29,25 @@ function useNoRecordings(): { payload: RecordingsPayload | null } {
 }
 const useRecordingsPayload = IS_PRO_BUILD ? useRecordings : useNoRecordings;
 
+/** Quanto depois de ligar o toque inicial sai sem uso da janela (`AFK_INITIAL_PRESS_QUIET_MS`). */
+export const AFK_INITIAL_PRESS_QUIET_MS = 30_000;
+/** Folga do relógio entre ligar e o backend marcar o toque. */
+const AFK_INITIAL_PRESS_SLACK_MS = 1_500;
+
+/**
+ * O toque inicial foi adiado porque a pessoa usou o MultiAlt (cada uso joga o
+ * toque para "agora + 30 s"). Aí a contagem voltaria a 0:30 a cada clique — um
+ * número falso — e o cartão diz só "when idle" (dono, 07/12/2026).
+ */
+export function afkFirstPressWaitsForIdle(
+  status: { active: boolean; startedAtMs: number | null; initialPressAt?: number | null } | null | undefined
+): boolean {
+  if (!status?.active || status.startedAtMs === null) return false;
+  const at = status.initialPressAt;
+  if (typeof at !== "number") return false;
+  return at - status.startedAtMs > AFK_INITIAL_PRESS_QUIET_MS + AFK_INITIAL_PRESS_SLACK_MS;
+}
+
 /**
  * Tempo até o próximo envio, no formato `m:ss` — nunca acima do intervalo.
  *
@@ -307,6 +326,8 @@ export function useClicksController({ targetUserIds }: ClicksTabOptions = {}) {
         return t("{{name}}: Windows refused the key.", { name });
       case "clickRefused":
         return t("{{name}}: Windows refused the click.", { name });
+      case "pointCovered":
+        return t("{{name}}: another window covers the click point, so nothing was clicked.", { name });
       default:
         return `${name}: ${raw ?? ""}`.trim();
     }

@@ -41,16 +41,14 @@ impl RobloxRequest for reqwest::RequestBuilder {
 /// The client the join endpoints expect: they answer the Roblox player, so the
 /// requests say they come from it.
 fn game_join_client() -> reqwest::Client {
-    http_client::builder()
-        .user_agent("Roblox/WinInet")
+    http_client::builder_for(http_client::ClientKind::PlayerAgent)
         .build()
         .expect("TLS backend for the game join client")
 }
 
 /// A client that hands a 3xx back instead of following it.
 fn no_redirect_client() -> reqwest::Client {
-    http_client::builder()
-        .redirect(reqwest::redirect::Policy::none())
+    http_client::builder_for(http_client::ClientKind::NoRedirect)
         .build()
         .expect("TLS backend for the no-redirect client")
 }
@@ -138,5 +136,18 @@ mod roblox_http_helpers_tests {
         let kept: Vec<i64> = decodable_items(Some(&list));
         assert_eq!(kept, vec![1, 3]);
         assert!(decodable_items::<i64>(None).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod roblox_http_agent_tests {
+    use super::*;
+
+    /// O join fala com o Roblox como o player: o agente honesto do app não
+    /// pode trocar o `Roblox/WinInet` dele (regra nº 1).
+    #[tokio::test]
+    async fn the_game_join_client_still_says_roblox_wininet() {
+        let seen = crate::api::http_client::http_user_agent_tests::agent_seen(&game_join_client(), "/ua-probe/join").await;
+        assert_eq!(seen.as_deref(), Some("Roblox/WinInet"));
     }
 }

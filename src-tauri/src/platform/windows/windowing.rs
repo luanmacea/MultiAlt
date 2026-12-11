@@ -963,7 +963,8 @@ struct GridCell {
 }
 
 struct MonitorCollect {
-    list: Vec<(RECT, bool, Option<u32>)>,
+    /// `(área útil, monitor inteiro, principal, número do Windows)`.
+    list: Vec<(RECT, RECT, bool, Option<u32>)>,
 }
 
 /// O número do monitor no nome do dispositivo: `\\.\DISPLAY2` → 2.
@@ -995,13 +996,21 @@ unsafe extern "system" fn monitor_enum_cb(
         let len = mi.szDevice.iter().position(|&c| c == 0).unwrap_or(mi.szDevice.len());
         let device = String::from_utf16_lossy(&mi.szDevice[..len]);
         // Use the work area (rcWork) so windows don't hide behind the taskbar.
-        data.list.push((mi.monitorInfo.rcWork, primary, display_number(&device)));
+        data.list.push((mi.monitorInfo.rcWork, mi.monitorInfo.rcMonitor, primary, display_number(&device)));
     }
     1
 }
 
 /// Physical monitors (work areas), ordered left→top, 1-based index.
 pub fn list_monitors() -> Vec<MonitorInfoDto> {
+    grid_monitor_list(false)
+}
+
+/// Os monitores como a grade os usa. `cover_taskbar`
+/// (`General.GridCoverTaskbar`, lote RAM+ onda 2): o monitor inteiro em vez da
+/// área útil, para as janelas irem até embaixo da barra de tarefas. A ordem e
+/// os índices são sempre os da área útil (os mesmos de `General.GridMonitors`).
+pub fn grid_monitor_list(cover_taskbar: bool) -> Vec<MonitorInfoDto> {
     let mut data = MonitorCollect { list: Vec::new() };
     unsafe {
         EnumDisplayMonitors(
@@ -1011,11 +1020,18 @@ pub fn list_monitors() -> Vec<MonitorInfoDto> {
             &mut data as *mut _ as isize,
         );
     }
-    data.list.sort_by_key(|(r, _, _)| (r.left, r.top));
-    data.list
+    grid_monitors_from_rects(data.list, cover_taskbar)
+}
+
+/// A parte pura de `grid_monitor_list`: `(área útil, monitor inteiro,
+/// principal, número)` → monitores da grade, na ordem da área útil.
+fn grid_monitors_from_rects(mut list: Vec<(RECT, RECT, bool, Option<u32>)>, cover_taskbar: bool) -> Vec<MonitorInfoDto> {
+    list.sort_by_key(|(r, _, _, _)| (r.left, r.top));
+    list
         .into_iter()
         .enumerate()
-        .map(|(i, (r, primary, display))| MonitorInfoDto {
+        .map(|(i, (work, full, primary, display))| (i, if cover_taskbar { full } else { work }, primary, display))
+        .map(|(i, r, primary, display)| MonitorInfoDto {
             index: i + 1,
             display,
             x: r.left,
@@ -1764,6 +1780,82 @@ fn best_fit_cell(
     best
 }
 
+/// A célula do "melhor tamanho": só deitada (`keep_landscape`, a regra de
+/// antes) ou enchendo a área (o padrão desde 06/12/2026).
+fn auto_fit_cell(
+    monitors: &[MonitorInfoDto],
+    gap: impl Into<GridGap>,
+    count: usize,
+    blockers: &[(i32, i32, i32, i32)],
+    keep_landscape: bool,
+) -> Option<(i32, i32)> {
+    if keep_landscape {
+        best_fit_cell(monitors, gap, count, blockers)
+    } else {
+        best_fill_cell(monitors, gap, count, blockers)
+    }
+}
+
+/// "Melhor tamanho" que **enche** a área, como a referência (item 7, dono em
+/// 06/12/2026): sem margem em cima e embaixo, mesmo que a janela fique mais
+/// alta ou mais larga que o normal.
+///
+/// Para cada área (cada monitor, ou cada faixa ao lado de uma janela de fora —
+/// `area_layouts`), cada `c` colunas e `r` linhas dão a célula que encosta nas
+/// quatro bordas: `(largura - (c+1)*gap) / c` × `(altura - (r+1)*gap) / r`, mais
+/// a borda invisível. Das que cabem (`free_grid_slots` acha `count` células
+/// livres) e passam do piso, vence a que mostra a maior imagem 4:3 — `min(w,
+/// h*4/3)` da parte visível, a conta da referência —; empate fica com a de mais área
+/// e depois com a de menos colunas.
+///
+/// As coordenadas são as do `MONITORINFO` (área útil ou o monitor inteiro, por
+/// `General.GridCoverTaskbar`), em pixels físicos: não há conta de DPI aqui.
+fn best_fill_cell(
+    monitors: &[MonitorInfoDto],
+    gap: impl Into<GridGap>,
+    count: usize,
+    blockers: &[(i32, i32, i32, i32)],
+) -> Option<(i32, i32)> {
+    if count == 0 || monitors.is_empty() {
+        return None;
+    }
+    let gap: GridGap = gap.into();
+    let (g, f) = (gap.gap.max(0), gap.frame);
+    let (frame_w, frame_h) = (f.left + f.right, f.top + f.bottom);
+    let lines = count.min(MAX_GRID_SLOTS) as i32;
+    let mut areas: Vec<GridArea> = monitors
+        .iter()
+        .flat_map(|m| area_layouts(monitor_area(m), blockers, f).into_iter().flatten())
+        .collect();
+    areas.sort_unstable();
+    areas.dedup();
+    // (imagem 4:3, área, -colunas, largura, altura): ordenado do melhor ao pior.
+    let mut candidates: Vec<(i64, i64, i32, i32, i32)> = Vec::new();
+    for &(_, _, aw, ah) in &areas {
+        for c in 1..=lines {
+            let w = (aw - (c + 1) * g) / c + frame_w;
+            if w < MIN_SMALL_GRID_CELL.0 {
+                break;
+            }
+            for r in 1..=lines {
+                let h = (ah - (r + 1) * g) / r + frame_h;
+                if h < MIN_SMALL_GRID_CELL.1 {
+                    break;
+                }
+                let (vw, vh) = ((w - frame_w) as i64, (h - frame_h) as i64);
+                let picture = vw.min(vh * 4 / 3);
+                candidates.push((picture, w as i64 * h as i64, -c, w, h));
+            }
+        }
+    }
+    candidates.sort_unstable_by(|a, b| b.cmp(a));
+    candidates.dedup_by_key(|c| (c.3, c.4));
+    candidates
+        .into_iter()
+        .map(|(_, _, _, w, h)| (w, h))
+        .find(|&cell| free_grid_slots(monitors, cell, gap, blockers).len() >= count)
+}
+
 /// A célula para a janela nova: a menos ocupada, empate na de menor índice —
 /// ou seja, a primeira livre; com a grade cheia, dá a volta a partir da 0.
 /// `occupants`: retângulos `(x, y, w, h)` das janelas da grade já abertas; uma
@@ -1834,6 +1926,14 @@ pub struct GridWindowStyle {
     pub auto_fit: bool,
     /// `General.GridAlign`: onde a grade começa em cada monitor.
     pub align: GridAlign,
+    /// `General.GridCoverTaskbar`: a grade usa o monitor inteiro, por baixo
+    /// da barra de tarefas (desligado por padrão).
+    pub cover_taskbar: bool,
+    /// `General.GridKeepLandscape` (item 7 da referência, dono em 06/12/2026): o
+    /// "melhor tamanho" fica só nos formatos deitados (`best_fit_cell`, a regra
+    /// de antes, que pode deixar margem). Desligado (padrão), ele enche a área
+    /// inteira (`best_fill_cell`).
+    pub keep_landscape: bool,
 }
 
 impl GridWindowStyle {
@@ -2045,6 +2145,8 @@ fn release_borderless_for(pids: &std::collections::HashSet<u32>) {
 struct GridCellMemory {
     rect: (i32, i32, i32, i32),
     was_minimized: bool,
+    /// "Manter nas vagas" (`General.GridKeepInSlots`, `grid_rules.rs`).
+    keep: KeepSlotState,
 }
 
 static GRID_CELLS: std::sync::LazyLock<Mutex<HashMap<isize, GridCellMemory>>> =
@@ -2056,7 +2158,7 @@ fn remember_grid_cell(hwnd: isize, rect: Option<(i32, i32, i32, i32)>, minimized
     let mut map = GRID_CELLS.lock().unwrap_or_else(|e| e.into_inner());
     match rect {
         Some(rect) => {
-            map.insert(hwnd, GridCellMemory { rect, was_minimized: minimized });
+            map.insert(hwnd, GridCellMemory { rect, was_minimized: minimized, keep: KeepSlotState::default() });
         }
         None => {
             map.remove(&hwnd);
@@ -2125,6 +2227,8 @@ pub fn snap_restored_small_windows() {
         map.iter().map(|(h, m)| (*h, *m)).collect()
     };
     let _guard = GRID_PLACEMENT.lock().unwrap_or_else(|e| e.into_inner());
+    let keep_on = keep_in_slots_enabled();
+    let foreground = if keep_on { get_foreground_hwnd() as isize } else { 0 };
     for (raw, memory) in entries {
         let hwnd = raw as HWND;
         let (exists, minimized, maximized) = unsafe {
@@ -2134,9 +2238,28 @@ pub fn snap_restored_small_windows() {
                 IsZoomed(hwnd) != 0,
             )
         };
-        let at_cell = exists && !minimized && is_at_cell(get_window_position(hwnd), memory.rect);
+        let current = if exists && !minimized { get_window_position(hwnd) } else { None };
+        let at_cell = exists && !minimized && is_at_cell(current, memory.rect);
         let step = grid_cell_step(exists, minimized, maximized, memory.was_minimized, at_cell);
+        // "Manter nas vagas" (desligado por padrão): decide antes de tomar a
+        // trava do mapa — as leituras do Windows ficam fora dela.
+        let keep_view = (keep_on && exists).then(|| KeepSlotView {
+            minimized,
+            maximized: maximized || current.is_some_and(|r| window_is_fullscreen_like(hwnd, r)),
+            foreground: foreground == raw,
+            moving: !minimized && window_in_move_size(hwnd),
+            at_cell: rect_matches_cell(current, memory.rect),
+            came_back_from_minimized: memory.was_minimized && !minimized,
+            rect: current,
+        });
         let mut map = GRID_CELLS.lock().unwrap_or_else(|e| e.into_inner());
+        if let (Some(view), Some(m)) = (keep_view, map.get_mut(&raw)) {
+            if keep_slot_step(&mut m.keep, &view) == KeepSlotAction::PutBack && !is_window_hung(hwnd) {
+                // Assíncrono: uma janela que trava no meio não segura a trava
+                // da grade (a colocação do launch espera por ela — regra nº 1).
+                let _ = place_window_with(hwnd, memory.rect, grid_swp_flags(true) | windows_sys::Win32::UI::WindowsAndMessaging::SWP_ASYNCWINDOWPOS);
+            }
+        }
         match step {
             GridCellStep::Forget => {
                 map.remove(&raw);
@@ -2173,6 +2296,8 @@ pub fn grid_borders_tick(settings: &SettingsStore) {
     if pending && !settings.get_bool("General", "GridBorderless") {
         release_borderless_windows();
     }
+    // A olhada de 250 ms não lê o INI: a chave chega por aqui, uma vez por segundo.
+    set_keep_in_slots(settings.get_bool("General", "GridKeepInSlots"));
 }
 
 /// O botão manual põe a i-ésima janela na célula i, dando a volta.
@@ -2214,6 +2339,9 @@ pub struct GridRequest {
     pub excluded_pids: std::collections::HashSet<u32>,
     /// Célula menor que o mínimo e sem moldura.
     pub style: GridWindowStyle,
+    /// Vaga fixa e "preencher" por conta (`grid_rules.rs`). Os PIDs de
+    /// "preencher" e "fora da grade" também estão em `excluded_pids`.
+    pub rules: GridAccountRules,
 }
 
 /// Põe a janela do PID na primeira célula livre da grade. A célula tem o
@@ -2236,6 +2364,20 @@ pub fn place_in_grid(
     if first_look {
         learn_size_semantics(size, current, client);
     }
+    // "Preencher": a janela cobre o monitor dela e não entra na grade.
+    if request.rules.fill.contains(&pid) {
+        let w = RobloxWin { hwnd: hwnd as isize, pid, x: current.0, y: current.1, w: current.2, h: current.3 };
+        return match apply_fill(&w, false, false) {
+            Some(rect) => WindowEnforcement::Placed(rect),
+            None => WindowEnforcement::Skipped,
+        };
+    }
+    // "Fora da grade": a grade não mexe nela (o launch já não pede a grade
+    // para essa conta; isto é a segunda trava).
+    if request.excluded_pids.contains(&pid) {
+        return WindowEnforcement::Skipped;
+    }
+    let fixed_slot = request.rules.fixed_slots.get(&pid).copied();
     // A grade só é chamada para clientes que o app abriu. A moldura sai antes
     // de medir: sem ela a janela inteira é área útil.
     let small = request.style.small_cells();
@@ -2284,11 +2426,11 @@ pub fn place_in_grid(
     // 03/12/2026): o ramo que põe a janela na célula calculada.
     {
         if request.style.auto_fit {
-            let monitors = selected_monitors(&list_monitors(), &request.monitor_indices);
+            let monitors = selected_monitors(&grid_monitor_list(request.style.cover_taskbar), &request.monitor_indices);
             let rect = |w: &RobloxWin| (w.x, w.y, w.w, w.h);
             let occupants: Vec<(i32, i32, i32, i32)> = occupant_wins.iter().map(rect).collect();
             let blockers = visible_blockers(&blocker_wins.iter().map(rect).collect::<Vec<_>>(), gap.frame);
-            if let Some(best) = best_fit_cell(&monitors, gap, occupants.len() + 1, &blockers) {
+            if let Some(best) = auto_fit_cell(&monitors, gap, occupants.len() + 1, &blockers, request.style.keep_landscape) {
                 // Uma janela a mais muda o melhor tamanho: rearruma todas nele.
                 // Com o tamanho igual, a nova só pega a primeira célula livre e
                 // ninguém se mexe.
@@ -2298,6 +2440,7 @@ pub fn place_in_grid(
                         request.gap,
                         size,
                         &request.excluded_pids,
+                        &request.rules,
                         request.style,
                         false,
                         false,
@@ -2308,7 +2451,7 @@ pub fn place_in_grid(
                     };
                 }
                 let slots = layout_slots(&monitors, best, gap, &blockers);
-                let target = match pick_grid_slot(&slots, best, &occupants, &blockers) {
+                let target = match slot_for_new_window(&slots, best, &occupants, &blockers, fixed_slot) {
                     Some(i) => rect_in_cell((slots[i].x, slots[i].y, best.0, best.1), gap.frame, own),
                     None => (current.0, current.1, best.0, best.1),
                 };
@@ -2328,7 +2471,7 @@ pub fn place_in_grid(
     };
     let (cell_w, cell_h) =
         grid_cell_size(requested, accepted_size(hwnd, current, requested, small), small);
-    let monitors = selected_monitors(&list_monitors(), &request.monitor_indices);
+    let monitors = selected_monitors(&grid_monitor_list(request.style.cover_taskbar), &request.monitor_indices);
     let rect = |w: &RobloxWin| (w.x, w.y, w.w, w.h);
     let occupants: Vec<(i32, i32, i32, i32)> = occupant_wins.iter().map(rect).collect();
     let blockers = visible_blockers(&blocker_wins.iter().map(rect).collect::<Vec<_>>(), gap.frame);
@@ -2343,6 +2486,7 @@ pub fn place_in_grid(
             request.gap,
             size,
             &request.excluded_pids,
+            &request.rules,
             request.style,
             false,
             false,
@@ -2352,7 +2496,7 @@ pub fn place_in_grid(
             None => WindowEnforcement::Skipped,
         };
     }
-    let target = match pick_grid_slot(&slots, (cell_w, cell_h), &occupants, &blockers) {
+    let target = match slot_for_new_window(&slots, (cell_w, cell_h), &occupants, &blockers, fixed_slot) {
         Some(i) => rect_in_cell((slots[i].x, slots[i].y, cell_w, cell_h), gap.frame, own),
         None => (current.0, current.1, cell_w, cell_h),
     };
@@ -2405,16 +2549,25 @@ fn accepted_size(
 /// (1-based indices; empty = all). `size`: the global window size (in the
 /// `StartScreenSize` sense) when it is on; without it the cell is the most
 /// common window size. Windows of `excluded_pids` (accounts with their own
-/// window size) are left alone. Returns (arranged, total_windows).
+/// window size, outside the grid or filling their monitor) are left alone,
+/// except the `rules.fill` ones, which fill their monitor. `rules.fixed_slots`
+/// go to their slot first. Before arranging, the windows' places are kept for
+/// `undo_last_arrange`. Returns (arranged, total_windows).
 pub fn arrange_roblox_grid(
     monitor_indices: &[usize],
     gap: i32,
     size: Option<(u32, u32)>,
     excluded_pids: &std::collections::HashSet<u32>,
+    rules: &GridAccountRules,
     style: GridWindowStyle,
 ) -> Result<(usize, usize), String> {
     let _guard = GRID_PLACEMENT.lock().unwrap_or_else(|e| e.into_inner());
-    arrange_roblox_grid_locked(monitor_indices, gap, size, excluded_pids, style, true, false)
+    let before = snapshot_before_arrange(excluded_pids, rules);
+    let result = arrange_roblox_grid_locked(monitor_indices, gap, size, excluded_pids, rules, style, true, false);
+    if result.is_ok() {
+        store_arrange_undo(before);
+    }
+    result
 }
 
 /// `arrange_roblox_grid` do botão **Arrange in grid**: além de arrumar, traz
@@ -2424,20 +2577,28 @@ pub fn arrange_roblox_grid_in_front(
     gap: i32,
     size: Option<(u32, u32)>,
     excluded_pids: &std::collections::HashSet<u32>,
+    rules: &GridAccountRules,
     style: GridWindowStyle,
 ) -> Result<(usize, usize), String> {
     let _guard = GRID_PLACEMENT.lock().unwrap_or_else(|e| e.into_inner());
-    arrange_roblox_grid_locked(monitor_indices, gap, size, excluded_pids, style, true, true)
+    let before = snapshot_before_arrange(excluded_pids, rules);
+    let result = arrange_roblox_grid_locked(monitor_indices, gap, size, excluded_pids, rules, style, true, true);
+    if result.is_ok() {
+        store_arrange_undo(before);
+    }
+    result
 }
 
 /// `arrange_roblox_grid` com a trava da grade já tomada (a colocação do launch
 /// chama isto quando a grade lota). `bring_to_front` só no botão: a grade do
 /// launch nunca mexe na ordem das janelas.
+#[allow(clippy::too_many_arguments)]
 fn arrange_roblox_grid_locked(
     monitor_indices: &[usize],
     gap: i32,
     size: Option<(u32, u32)>,
     excluded_pids: &std::collections::HashSet<u32>,
+    rules: &GridAccountRules,
     style: GridWindowStyle,
     restore_minimized: bool,
     bring_to_front: bool,
@@ -2468,11 +2629,36 @@ fn arrange_roblox_grid_locked(
             .into_iter()
             .partition(|w| excluded_pids.contains(&w.pid));
     let mut small = style.small_cells();
-    let blockers: Vec<(i32, i32, i32, i32)> = excluded.iter().map(|w| (w.x, w.y, w.w, w.h)).collect();
+    let monitors_all = grid_monitor_list(style.cover_taskbar);
+    // "Preencher" (grid_rules.rs): cada uma cobre o monitor dela antes de a
+    // grade contar as células; depois, conta como janela de fora.
+    let mut fill_on: Vec<usize> = Vec::new();
+    let excluded: Vec<RobloxWin> = excluded
+        .into_iter()
+        .map(|w| {
+            if !rules.fill.contains(&w.pid) {
+                return w;
+            }
+            let was_minimized = minimized_hwnds.contains(&w.hwnd);
+            match apply_fill(&w, was_minimized, restore_minimized) {
+                Some((x, y, width, height)) => {
+                    if let Some(i) = fill_monitor((x, y, width, height), &monitors_all) {
+                        fill_on.push(monitors_all[i].index);
+                    }
+                    RobloxWin { x, y, w: width, h: height, ..w }
+                }
+                None => w,
+            }
+        })
+        .collect();
     if wins.is_empty() {
+        // Só janelas que preenchem: elas já foram postas.
+        let filled = excluded.iter().filter(|w| rules.fill.contains(&w.pid)).count();
+        if filled > 0 {
+            return Ok((filled, filled));
+        }
         return Err("Nenhuma janela de Roblox aberta foi encontrada.".to_string());
     }
-    let monitors_all = list_monitors();
     if monitors_all.is_empty() {
         return Err("Nenhum monitor foi detectado.".to_string());
     }
@@ -2480,6 +2666,13 @@ fn arrange_roblox_grid_locked(
     if monitors.is_empty() {
         return Err("Selecione ao menos um monitor válido.".to_string());
     }
+    let selected_indices: Vec<usize> = monitors.iter().map(|m| m.index).collect();
+    let fill_blocks = fill_windows_block_the_grid(&selected_indices, &fill_on);
+    let blockers: Vec<(i32, i32, i32, i32)> = excluded
+        .iter()
+        .filter(|w| fill_blocks || !rules.fill.contains(&w.pid))
+        .map(|w| (w.x, w.y, w.w, w.h))
+        .collect();
     // Medir e testar o tamanho só numa janela visível: numa minimizada o
     // retângulo vivo não diz nada.
     // E de preferência numa com moldura normal: em tela cheia (sem borda),
@@ -2499,7 +2692,7 @@ fn arrange_roblox_grid_locked(
     let blockers = visible_blockers(&blockers, gap.frame);
     // "Melhor tamanho": a célula sai da conta, não do tamanho configurado.
     let auto_cell = if style.auto_fit {
-        best_fit_cell(&monitors, gap, wins.len(), &blockers)
+        auto_fit_cell(&monitors, gap, wins.len(), &blockers, style.keep_landscape)
     } else {
         None
     };
@@ -2552,8 +2745,11 @@ fn arrange_roblox_grid_locked(
     }
     let mut arranged = 0;
     let mut raised: Vec<isize> = Vec::new();
+    // Vaga fixa primeiro; o resto na ordem de leitura (`assign_grid_slots`).
+    let fixed: Vec<Option<usize>> = wins.iter().map(|w| rules.fixed_slots.get(&w.pid).copied()).collect();
+    let assignment = assign_grid_slots(&fixed, slots.len());
     for (i, w) in wins.iter().enumerate() {
-        let cell = slots[manual_slot(i, slots.len())];
+        let cell = slots[assignment[i]];
         let hwnd = w.hwnd as HWND;
         if minimized_hwnds.contains(&w.hwnd) && restore_minimized {
             // O botão traz a minimizada de volta, já na célula (pedido do dono,
@@ -3185,9 +3381,176 @@ mod win_grid_auto_fit_tests {
 
     #[test]
     fn auto_fit_implies_cells_smaller_than_the_roblox_minimum() {
-        let style = GridWindowStyle { allow_small: false, borderless: false, auto_fit: true, align: GridAlign::Start };
+        let style = GridWindowStyle { allow_small: false, borderless: false, auto_fit: true, align: GridAlign::Start, cover_taskbar: false, keep_landscape: false };
         assert!(style.small_cells());
         assert!(!GridWindowStyle::default().small_cells());
+    }
+}
+
+#[cfg(test)]
+mod win_grid_fill_tests {
+    use super::*;
+
+    // Item 7 da referência (dono, 06/12/2026): o "melhor tamanho" enche a área
+    // inteira por padrão — sem margem embaixo, respeitando a barra de tarefas
+    // (`General.GridCoverTaskbar`). "Manter deitadas" (`GridKeepLandscape`) é a
+    // regra de antes.
+
+    fn monitor(index: usize, x: i32, y: i32, width: i32, height: i32) -> MonitorInfoDto {
+        MonitorInfoDto { index, display: Some(index as u32), x, y, width, height, primary: index == 1 }
+    }
+
+    /// As células que a grade usaria (`layout_slots`, a mesma do botão e do
+    /// launch) com a célula do melhor tamanho, como retângulos `(x, y, r, b)`.
+    fn placed(m: &[MonitorInfoDto], gap: i32, count: usize, blockers: &[(i32, i32, i32, i32)]) -> Vec<(i32, i32, i32, i32)> {
+        let cell = auto_fit_cell(m, gap, count, blockers, false).expect("fits");
+        let slots = layout_slots(m, cell, gap, blockers);
+        assert!(slots.len() >= count, "{count} windows need {count} cells, got {}", slots.len());
+        slots.iter().take(count).map(|s| (s.x, s.y, s.x + cell.0, s.y + cell.1)).collect()
+    }
+
+    /// A união das células cobre a área de ponta a ponta (± `slack` px do
+    /// arredondamento da divisão inteira) e nada sai dela.
+    fn assert_fills(cells: &[(i32, i32, i32, i32)], area: (i32, i32, i32, i32), slack: i32, what: &str) {
+        let (ax, ay, aw, ah) = area;
+        let left = cells.iter().map(|c| c.0).min().unwrap();
+        let top = cells.iter().map(|c| c.1).min().unwrap();
+        let right = cells.iter().map(|c| c.2).max().unwrap();
+        let bottom = cells.iter().map(|c| c.3).max().unwrap();
+        assert_eq!((left, top), (ax, ay), "{what}: the grid must start at the corner of the area");
+        assert!(right <= ax + aw && right >= ax + aw - slack, "{what}: right edge {right}, area ends at {}", ax + aw);
+        assert!(bottom <= ay + ah && bottom >= ay + ah - slack, "{what}: bottom edge {bottom}, area ends at {}", ay + ah);
+    }
+
+    #[test]
+    fn six_accounts_fill_edge_to_edge() {
+        let m = [monitor(1, 0, 0, 1920, 1040)];
+        let cells = placed(&m, 0, 6, &[]);
+        // 3 colunas × 2 linhas de 640×520.
+        assert_eq!(auto_fit_cell(&m, 0, 6, &[], false), Some((640, 520)));
+        assert_eq!(cells[0], (0, 0, 640, 520));
+        assert_eq!(cells[5], (1280, 520, 1920, 1040));
+        let big = [monitor(1, 0, 0, 2560, 1392)];
+        assert_eq!(auto_fit_cell(&big, 0, 6, &[], false), Some((853, 696)));
+        assert_fills(&placed(&big, 0, 6, &[]), (0, 0, 2560, 1392), 3, "2560x1392");
+    }
+
+    #[test]
+    fn fill_covers_the_work_area_for_n_windows() {
+        let m = [monitor(1, 0, 0, 1920, 1040)];
+        for n in 1..=12usize {
+            let cells = placed(&m, 0, n, &[]);
+            let cols = cells.iter().map(|c| c.0).collect::<std::collections::BTreeSet<_>>().len() as i32;
+            let rows = cells.iter().map(|c| c.1).collect::<std::collections::BTreeSet<_>>().len() as i32;
+            assert_fills(&cells, (0, 0, 1920, 1040), cols.max(rows), &format!("{n} windows"));
+        }
+    }
+
+    #[test]
+    fn cover_taskbar_fills_the_full_monitor() {
+        // Monitor 1920×1080 com a barra de 40 px embaixo.
+        let rect = |l, t, r, b| RECT { left: l, top: t, right: r, bottom: b };
+        let raw = vec![(rect(0, 0, 1920, 1040), rect(0, 0, 1920, 1080), true, Some(1))];
+        let full = grid_monitors_from_rects(raw.clone(), true);
+        let work = grid_monitors_from_rects(raw, false);
+        assert_eq!(placed(&full, 0, 6, &[]).iter().map(|c| c.3).max(), Some(1080));
+        assert_eq!(placed(&work, 0, 6, &[]).iter().map(|c| c.3).max(), Some(1040));
+    }
+
+    #[test]
+    fn fill_covers_a_work_area_with_left_taskbar() {
+        let m = [monitor(1, 48, 0, 1872, 1080)];
+        let cells = placed(&m, 0, 6, &[]);
+        assert_eq!(cells[0].0, 48);
+        assert_eq!(cells.iter().map(|c| c.2).max(), Some(1920));
+        assert_fills(&cells, (48, 0, 1872, 1080), 3, "left taskbar");
+    }
+
+    #[test]
+    fn fill_covers_a_work_area_with_top_taskbar() {
+        let m = [monitor(1, 0, 40, 1920, 1040)];
+        let cells = placed(&m, 0, 6, &[]);
+        assert_eq!(cells[0].1, 40);
+        assert_fills(&cells, (0, 40, 1920, 1040), 3, "top taskbar");
+    }
+
+    #[test]
+    fn fill_covers_a_scaled_work_area() {
+        // 125% (área em pixels lógicos de 1920×1080) e 150% (2560×1440 físico).
+        for area in [(0, 0, 1536, 816), (0, 0, 2560, 1392)] {
+            let m = [monitor(1, area.0, area.1, area.2, area.3)];
+            assert_fills(&placed(&m, 0, 6, &[]), area, 3, &format!("{area:?}"));
+        }
+    }
+
+    #[test]
+    fn fill_handles_a_monitor_at_negative_x() {
+        let m = [monitor(1, -1920, 0, 1920, 1040)];
+        let cells = placed(&m, 0, 6, &[]);
+        assert!(cells.iter().all(|c| c.0 >= -1920 && c.2 <= 0), "a window left the monitor: {cells:?}");
+        assert_fills(&cells, (-1920, 0, 1920, 1040), 3, "negative x");
+    }
+
+    #[test]
+    fn two_monitors_still_split_windows_across_both() {
+        let m = [monitor(1, 0, 0, 1920, 1040), monitor(2, 1920, 0, 1920, 1040)];
+        let cells = placed(&m, 0, 6, &[]);
+        let on_first: Vec<_> = cells.iter().copied().filter(|c| c.2 <= 1920).collect();
+        let on_second: Vec<_> = cells.iter().copied().filter(|c| c.0 >= 1920).collect();
+        assert_eq!(on_first.len() + on_second.len(), 6, "a window straddles the monitors: {cells:?}");
+        assert!(!on_first.is_empty() && !on_second.is_empty(), "both monitors take windows: {cells:?}");
+        // O primeiro monitor enche de ponta a ponta; o segundo leva o resto,
+        // nas mesmas células, sem sair dele.
+        assert_fills(&on_first, (0, 0, 1920, 1040), 3, "first");
+        assert!(on_second.iter().all(|c| c.2 <= 3840 && c.3 <= 1040), "second: {on_second:?}");
+    }
+
+    #[test]
+    fn a_blocker_is_still_left_room() {
+        let m = [monitor(1, 0, 0, 1920, 1080)];
+        // A principal com tamanho próprio na metade esquerda.
+        let blockers = [(0, 0, 960, 1080)];
+        let cells = placed(&m, 0, 2, &blockers);
+        for c in &cells {
+            assert!(c.0 >= 960, "a cell went under the main window: {c:?}");
+            assert!(c.2 <= 1920 && c.3 <= 1080, "a cell left the monitor: {c:?}");
+        }
+    }
+
+    #[test]
+    fn a_gap_and_a_frame_still_work() {
+        let m = [monitor(1, 0, 0, 1920, 1040)];
+        let gap = GridGap { gap: 10, frame: FrameMargins { left: 7, top: 0, right: 7, bottom: 7 }, align: GridAlign::Start };
+        let cell = auto_fit_cell(&m, gap, 6, &[], false).expect("fits");
+        // Parte visível: (1920 - 4*10)/3 × (1040 - 3*10)/2.
+        assert_eq!((cell.0 - 14, cell.1 - 7), (626, 505));
+        assert_eq!(free_grid_slots(&m, cell, gap, &[]).len(), 6);
+    }
+
+    #[test]
+    fn keep_landscape_keeps_todays_cells() {
+        let m = [monitor(1, 0, 0, 2560, 1400), monitor(2, 2560, 0, 1920, 1040)];
+        for count in [2usize, 3, 5, 7, 9, 12, 16] {
+            assert_eq!(auto_fit_cell(&m, 20, count, &[], true), best_fit_cell(&m, 20, count, &[]), "{count}");
+        }
+        // E a regra de antes deixa margem embaixo com 6 contas; a nova, não.
+        let one = [monitor(1, 0, 0, 1920, 1040)];
+        let (w, h) = auto_fit_cell(&one, 0, 6, &[], true).expect("fits");
+        assert!(w as f64 / h as f64 >= 4.0 / 3.0 - 0.01, "landscape: {w}x{h}");
+        assert!(h * 2 < 1040, "the old rule leaves a margin: {w}x{h}");
+    }
+
+    #[test]
+    fn keep_landscape_defaults_to_off_when_missing() {
+        assert!(!GridWindowStyle::default().keep_landscape);
+    }
+
+    #[test]
+    fn nothing_to_arrange_or_no_room_gives_none() {
+        let m = [monitor(1, 0, 0, 1920, 1080)];
+        assert_eq!(best_fill_cell(&m, 10, 0, &[]), None);
+        assert_eq!(best_fill_cell(&[], 10, 3, &[]), None);
+        assert_eq!(best_fill_cell(&[monitor(1, 0, 0, 800, 600)], 10, 40, &[]), None);
     }
 }
 
@@ -3551,7 +3914,9 @@ mod win_grid_style_tests {
                 allow_small: false,
                 borderless: false,
                 auto_fit: false,
-                align: GridAlign::Start
+                align: GridAlign::Start,
+                cover_taskbar: false,
+                keep_landscape: false,
             }
         );
     }
@@ -4280,6 +4645,7 @@ $w = New-Object FakeRobloxWindow
             gap,
             None,
             &std::collections::HashSet::new(),
+            &GridAccountRules::default(),
             GridWindowStyle::default(),
         );
         std::thread::sleep(Duration::from_secs(10));
@@ -4299,6 +4665,7 @@ $w = New-Object FakeRobloxWindow
             gap,
             None,
             &std::collections::HashSet::new(),
+            &GridAccountRules::default(),
             GridWindowStyle::default(),
         );
         std::thread::sleep(Duration::from_millis(600));
@@ -4338,6 +4705,7 @@ $w = New-Object FakeRobloxWindow
                     gap,
                     None,
                     &std::collections::HashSet::new(),
+                    &GridAccountRules::default(),
                     GridWindowStyle::default(),
                     false,
                     false,
@@ -4385,6 +4753,7 @@ $w = New-Object FakeRobloxWindow
             8,
             Some((400, 300)),
             &std::collections::HashSet::new(),
+            &GridAccountRules::default(),
             style,
             true,
             false,
@@ -4411,6 +4780,7 @@ $w = New-Object FakeRobloxWindow
             0,
             None,
             &std::collections::HashSet::new(),
+            &GridAccountRules::default(),
             GridWindowStyle::default(),
         );
         std::thread::sleep(Duration::from_millis(600));
@@ -4437,6 +4807,31 @@ $w = New-Object FakeRobloxWindow
         assert!(neighbours >= 2, "the windows were not side by side: {rects:?}");
         assert!(overlapping_pairs().is_empty(), "windows on top of one another");
         assert_eq!(windows_outside(monitor), 0, "a window left the monitor");
+    }
+
+    // O motor de miniaturas é grátis desde 06/12/2026 (preview da Sessão).
+    #[test]
+    #[ignore]
+    fn real_grid_scenario_live_keeps_a_window_minimized_later_rendering() {
+        // Relato do Discord (30/10/2026): conta minimizada com a Live aberta
+        // congelava. Minimizar depois de a Live montar a grade também tem que
+        // voltar (invisível), inclusive minimizar de novo a mesma janela.
+        let clients = spawn_fake_clients(1);
+        let uid = clients.user_ids[0];
+        let hwnd = find_main_window(clients.children[0].id()).expect("window");
+        let iconic = || unsafe { IsIconic(hwnd) } != 0;
+        for round in 0..2 {
+            unsafe { ShowWindow(hwnd, SW_MINIMIZE) };
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(iconic(), "round {round}: not minimized");
+            assert!(thumbs_keep_rendering(ThumbOwner::Live, uid, hwnd as isize), "round {round}");
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(!iconic(), "round {round}: still minimized, the Live would freeze");
+        }
+        // A Live fecha: volta a minimizar, e a transparência sai.
+        thumbs_release_hidden(ThumbOwner::Live);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(iconic());
     }
 
     /// Pedido do dono (26/10/2026): com as janelas minimizadas, o botão
@@ -4466,6 +4861,7 @@ $w = New-Object FakeRobloxWindow
             gap,
             None,
             &std::collections::HashSet::new(),
+            &GridAccountRules::default(),
             GridWindowStyle::default(),
         );
         std::thread::sleep(Duration::from_millis(600));
@@ -4494,11 +4890,11 @@ $w = New-Object FakeRobloxWindow
         let monitors = selected_monitors(&list_monitors(), &[monitor]);
         for count in [3usize, 7] {
             let clients = spawn_fake_clients(count);
-            let result = arrange_roblox_grid(&[monitor], gap, None, &std::collections::HashSet::new(), style);
+            let result = arrange_roblox_grid(&[monitor], gap, None, &std::collections::HashSet::new(), &GridAccountRules::default(), style);
             std::thread::sleep(Duration::from_millis(500));
             // A célula conta a borda invisível da moldura (GridGap).
             let framed = GridGap { gap, align: GridAlign::Start, frame: invisible_frame(find_main_window(clients.children[0].id()).expect("window")).unwrap_or_default() };
-            let best = best_fit_cell(&monitors, framed, count, &[]).expect("fits");
+            let best = auto_fit_cell(&monitors, framed, count, &[], style.keep_landscape).expect("fits");
             let sizes: Vec<(i32, i32)> = list_roblox_windows().iter().map(|w| (w.w, w.h)).collect();
             eprintln!("best size, {count} windows -> {result:?}, cell {best:?}, sizes {sizes:?}");
             assert!(sizes.iter().all(|&s| s == best), "{count}: not every window got the best cell");
@@ -4514,6 +4910,7 @@ $w = New-Object FakeRobloxWindow
             gap,
             excluded_pids: std::collections::HashSet::new(),
             style,
+            rules: GridAccountRules::default(),
         };
         for child in &clients.children {
             let hwnd = find_main_window(child.id()).expect("window");
@@ -4522,7 +4919,7 @@ $w = New-Object FakeRobloxWindow
         }
         std::thread::sleep(Duration::from_millis(500));
         let framed = GridGap { gap, align: GridAlign::Start, frame: invisible_frame(find_main_window(clients.children[0].id()).expect("window")).unwrap_or_default() };
-        let best = best_fit_cell(&monitors, framed, 5, &[]).expect("fits");
+        let best = auto_fit_cell(&monitors, framed, 5, &[], style.keep_landscape).expect("fits");
         let sizes: Vec<(i32, i32)> = list_roblox_windows().iter().map(|w| (w.w, w.h)).collect();
         eprintln!("best size, 5 windows one by one -> cell {best:?}, sizes {sizes:?}");
         assert!(sizes.iter().all(|&s| s == best), "one by one: not every window got the best cell");
@@ -4599,6 +4996,7 @@ $w = New-Object FakeRobloxWindow
             gap,
             excluded_pids: std::collections::HashSet::new(),
             style: GridWindowStyle::default(),
+            rules: GridAccountRules::default(),
         };
         let arrange = || {
             arrange_roblox_grid(
@@ -4606,6 +5004,7 @@ $w = New-Object FakeRobloxWindow
                 gap,
                 None,
                 &std::collections::HashSet::new(),
+                &GridAccountRules::default(),
                 GridWindowStyle::default(),
             )
         };
@@ -4813,6 +5212,7 @@ $w = New-Object FakeRobloxWindow
             gap,
             excluded_pids: std::collections::HashSet::new(),
             style: GridWindowStyle::default(),
+            rules: GridAccountRules::default(),
         };
         // Uma por vez, como no launch: cada janela nova vai para a grade.
         for child in &clients.children {

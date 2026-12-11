@@ -59,11 +59,12 @@ describe("feature flags", () => {
     expect(flags.ENABLE_WEBSERVER).toBe(true);
   });
 
-  it("keeps the sidebar Help button hidden unless the build turns it on", async () => {
+  // Religado em 05/12/2026 (onda 8 do lote RAM+): o Help abre o FAQ local.
+  it("shows the sidebar Help (FAQ) button unless the build turns it off", async () => {
     let flags = await loadFlags({ VITE_ENABLE_HELP_BUTTON: undefined });
-    expect(flags.ENABLE_HELP_BUTTON).toBe(false);
-    flags = await loadFlags({ VITE_ENABLE_HELP_BUTTON: "true" });
     expect(flags.ENABLE_HELP_BUTTON).toBe(true);
+    flags = await loadFlags({ VITE_ENABLE_HELP_BUTTON: "false" });
+    expect(flags.ENABLE_HELP_BUTTON).toBe(false);
   });
 
   it("reads the two flags independently", async () => {

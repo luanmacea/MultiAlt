@@ -173,6 +173,12 @@ export function GeneratorDialog({
   // Off by default; a session started elsewhere (a script) still shows here so it can be stopped.
   const paidAvailable = ENABLE_ACCOUNT_GENERATOR || (running && Boolean(status?.provider));
 
+  // O selo do cabeçalho também acompanha a criação de contas no navegador
+  // (o painel avisa): com só o BloxGen, ele dizia IDLE com a contagem da
+  // próxima conta na tela (print 99, 07/12/2026).
+  const [signupActive, setSignupActive] = useState(false);
+  const badgeRunning = running || signupActive;
+
   const [tab, setTab] = useState<GeneratorDialogTab>(initialTab);
   useEffect(() => {
     if (open) setTab(initialTab);
@@ -233,7 +239,7 @@ export function GeneratorDialog({
             {!paidAvailable && <ProBadge feature="account_creator" />}
           </h2>
           <div className="flex items-center gap-2">
-            {running ? (
+            {badgeRunning ? (
               <span className="animate-pulse rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-bold tracking-wider text-emerald-400">
                 {t("RUNNING")}
               </span>
@@ -283,7 +289,7 @@ export function GeneratorDialog({
               <ProviderPanel status={status} running={running} recent={recent} onClearRecent={() => setRecent([])} />
             </div>
           )}
-          {shownTab === "signup" && <SignupArea onOpenLoginSettings={openLoginSettings} />}
+          {shownTab === "signup" && <SignupArea onOpenLoginSettings={openLoginSettings} onRunningChange={setSignupActive} />}
         </div>
       </div>
     </div>
@@ -291,7 +297,13 @@ export function GeneratorDialog({
 }
 
 /** The free tab: the PRO panel, or in the free build a locked button. */
-function SignupArea({ onOpenLoginSettings }: { onOpenLoginSettings: () => void }) {
+function SignupArea({
+  onOpenLoginSettings,
+  onRunningChange,
+}: {
+  onOpenLoginSettings: () => void;
+  onRunningChange: (running: boolean) => void;
+}) {
   const t = useText();
   if (!SignupPanel) {
     return (
@@ -305,7 +317,7 @@ function SignupArea({ onOpenLoginSettings }: { onOpenLoginSettings: () => void }
   }
   return (
     <Suspense fallback={null}>
-      <SignupPanel onOpenLoginSettings={onOpenLoginSettings} />
+      <SignupPanel onOpenLoginSettings={onOpenLoginSettings} onRunningChange={onRunningChange} />
     </Suspense>
   );
 }

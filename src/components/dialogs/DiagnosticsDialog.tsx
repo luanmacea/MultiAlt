@@ -166,6 +166,7 @@ export function DiagnosticsDialog({ open, onClose, kind = "launch" }: Diagnostic
                     <Icon size={15} strokeWidth={1.9} className={`mt-0.5 shrink-0 ${className}`} aria-hidden="true" />
                     <span className="min-w-0">
                       <span className="block text-[13px] text-[var(--panel-fg)]">{text.title}</span>
+                      {text.paths && <span className="block mt-0.5 text-[12px] theme-muted">{text.paths}</span>}
                       {text.detail && <span className="block mt-0.5 text-[12px] theme-muted">{text.detail}</span>}
                     </span>
                   </li>

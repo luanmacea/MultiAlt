@@ -2,11 +2,15 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, ChevronDown } from "lucide-react";
 import { useTr } from "../../i18n/text.ts";
 import { useEscapeStack } from "../../hooks/useEscapeStack";
+import { revealItem, useFitToViewport } from "./fitToViewport";
 
 /**
  * Lista de escolha do app: um botão com cara de campo e, ao abrir, uma lista de
  * botões logo abaixo, dentro da mesma raiz (sem portal). As opções são botões
  * de propósito — as telas escolhem por `getByRole("button", { name })`.
+ *
+ * A lista cabe na janela (`useFitToViewport`): abre para cima quando embaixo
+ * não há espaço e rola por dentro; a opção atual já aparece ao abrir.
  */
 interface Choice {
   value: string;
@@ -29,13 +33,22 @@ interface SelectProps {
   className?: string;
   disabled?: boolean;
   ariaLabel?: string;
+  /** `data-testid` do botão que abre a lista. */
+  testId?: string;
 }
 
-export function Select({ value, options, onChange, className = "", disabled = false, ariaLabel }: SelectProps) {
+export function Select({ value, options, onChange, className = "", disabled = false, ariaLabel, testId }: SelectProps) {
   const t = useTr();
   const rootRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const [isOpen, setIsOpen] = useState(false);
   const listVisible = isOpen && !disabled;
+
+  useFitToViewport(listRef, listVisible, () => ({ anchor: buttonRef.current, placement: "below", offset: 6 }), [options.length]);
+  useEffect(() => {
+    if (listVisible) revealItem(listRef.current?.querySelector('[aria-current="true"]'));
+  }, [listVisible]);
 
   // Só a lista aberta disputa o Escape; fechada, ele segue para quem está atrás.
   useEscapeStack(listVisible, () => setIsOpen(false));
@@ -64,10 +77,12 @@ export function Select({ value, options, onChange, className = "", disabled = fa
   return (
     <div ref={rootRef} className={`relative ${className}`.trim()}>
       <button
+        ref={buttonRef}
         type="button"
         className="ui-field ui-field-sm flex w-full items-center justify-between gap-2 text-start"
         aria-label={ariaLabel ? t(ariaLabel) : undefined}
         aria-expanded={listVisible}
+        data-testid={testId}
         disabled={disabled}
         onClick={() => {
           if (!disabled) setIsOpen((open) => !open);
@@ -81,7 +96,7 @@ export function Select({ value, options, onChange, className = "", disabled = fa
         />
       </button>
       {listVisible && (
-        <div className="ui-popover absolute start-0 top-full z-50 mt-1.5 w-max min-w-full max-h-72 overflow-y-auto p-1 animate-scale-in">
+        <div ref={listRef} className="ui-popover absolute start-0 top-full z-50 mt-1.5 w-max min-w-full max-h-72 overflow-y-auto p-1 animate-scale-in">
           {options.map((choice) => {
             const selected = choice.value === value;
             return (

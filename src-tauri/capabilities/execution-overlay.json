@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "execution-overlay",
+  "description": "The run overlay (PRO): a click-through panel on the account window with the steps of the recording or Python script running now (docs/features/overlay.md)",
+  "windows": ["execution-overlay"],
+  "permissions": ["core:default"]
+}

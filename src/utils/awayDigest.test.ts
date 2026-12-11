@@ -157,6 +157,9 @@ describe("awayEventText", () => {
     expect(text({ kind: "afkSendFailed", userId: 1, atMs: 0, code: "noWindow", error: "x" }).text).toBe(
       "AFK send failed: no Roblox window open"
     );
+    expect(text({ kind: "afkSendFailed", userId: 1, atMs: 0, code: "pointCovered", error: "x" }).text).toBe(
+      "AFK send failed: another window covers the click point"
+    );
     expect(text({ kind: "afkSendFailed", userId: 1, atMs: 0, code: "weird", error: "boom" }).text).toBe(
       "AFK send failed: boom"
     );

@@ -359,7 +359,6 @@ fn camel_name(value: impl serde::Serialize) -> Option<String> {
 /// Cada desfecho da reconexão vira uma linha `reconnect`, com a tentativa, o
 /// motivo de parar e o último erro (Report a problem, 15/11/2026). `facts`
 /// diz o que o livro da reconexão sabia da conta. Puro.
-#[cfg(test)]
 fn reconnect_history_events(
     notices: &[ReconnectNotice],
     facts: &HashMap<i64, ReconnectFacts>,
@@ -410,11 +409,33 @@ fn append_reconnect_lines(app: &tauri::AppHandle, events: &[HistoryEvent], now_m
     }
 }
 
+/// Chamado pela reconexão a cada aviso: grava o desfecho no histórico (as
+/// duas builds: a reconexão é grátis desde 05/12/2026).
+pub(crate) fn record_reconnect_history(
+    app: &tauri::AppHandle,
+    notices: &[ReconnectNotice],
+    facts: &HashMap<i64, ReconnectFacts>,
+) {
+    let now = chrono::Utc::now().timestamp_millis();
+    append_reconnect_lines(app, &reconnect_history_events(notices, facts, now), now);
+}
+
 /// As quedas que a reconexão não tentou, com o porquê (as duas builds).
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub(crate) fn record_not_attempted_history(app: &tauri::AppHandle, skipped: &[(i64, NotAttempted)]) {
     let now = chrono::Utc::now().timestamp_millis();
     append_reconnect_lines(app, &not_attempted_history_events(skipped, now), now);
+}
+
+/// A pessoa clicou em Stop: a reconexão parou de propósito.
+pub(crate) fn record_reconnect_stopped_by_user(app: &tauri::AppHandle, user_id: i64, facts: ReconnectFacts) {
+    let now = chrono::Utc::now().timestamp_millis();
+    let mut event = HistoryEvent::new(now, user_id, HistoryEventKind::Reconnect);
+    event.outcome = Some("stopped".to_string());
+    event.stop_reason = Some("userStopped".to_string());
+    event.attempts = facts.attempts;
+    event.error = facts.error;
+    append_reconnect_lines(app, &[event], now);
 }
 
 /// Build grátis: o relatório de quedas é PRO e a conta dele (`drop_report`)

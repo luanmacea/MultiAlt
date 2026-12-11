@@ -16,6 +16,7 @@ import {
   THEME_PRESETS,
   applyThemeCssVariables,
   normalizeTheme,
+  phoneThemeColors,
 } from "./theme";
 
 function cssVar(name: string) {
@@ -397,5 +398,22 @@ describe("applyThemeCssVariables", () => {
     applyThemeCssVariables(theme());
     expect(applyThemeFontLoadingMock).toHaveBeenCalledTimes(1);
     expect(applyThemeFontLoadingMock).toHaveBeenCalledWith(DEFAULT_FONT_SANS, DEFAULT_FONT_MONO);
+  });
+});
+
+describe("phoneThemeColors", () => {
+  it("every preset gives the phone plain #rrggbb colors (anything else is ignored on both sides)", () => {
+    for (const { id: name, theme } of THEME_PRESETS) {
+      const colors = phoneThemeColors(theme);
+      expect(Object.keys(colors).sort(), name).toEqual(["accent", "appBg", "bad", "brand", "card", "muted", "ok", "raised", "text", "warn", "well"]);
+      for (const [key, value] of Object.entries(colors)) expect(value, `${name}.${key}`).toMatch(/^#[0-9a-f]{6}$/);
+    }
+  });
+
+  it("follows the theme's own background, text and accent", () => {
+    const colors = phoneThemeColors({ ...DEFAULT_THEME, forms_background: "#123456", forms_foreground: "#ABCDEF", accent_color: "#ff0000" } as ThemeData);
+    expect(colors.appBg).toBe("#123456");
+    expect(colors.text).toBe("#abcdef");
+    expect(colors.accent).toBe("#ff0000");
   });
 });

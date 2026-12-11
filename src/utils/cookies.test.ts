@@ -142,3 +142,25 @@ describe("importLines", () => {
     expect(isImportCommentLine("alt:pass#word")).toBe(false);
   });
 });
+
+// Achado 4.7 do repasse dos concorrentes (05/12/2026): cookie colado com uma
+// quebra de linha no meio (texto quebrado pelo editor, `\r\n` do Windows)
+// saía com o `\r\n` dentro, e o Roblox recusava o cookie sem dizer por quê.
+describe("parseImportLine — a cookie broken across lines", () => {
+  it("joins a cookie split by a Windows line break", () => {
+    expect(parseImportLine(`${COOKIE.slice(0, -4)}\r\n${COOKIE.slice(-4)}`).cookie).toBe(COOKIE);
+  });
+
+  it("joins a cookie split by a bare line break and keeps the credentials in front", () => {
+    expect(parseImportLine(`alt:pw:${COOKIE.slice(0, -5)}\n  ${COOKIE.slice(-5)}\r\n`)).toEqual({
+      kind: "cookie",
+      username: "alt",
+      password: "pw",
+      cookie: COOKIE,
+    });
+  });
+
+  it("drops a trailing carriage return", () => {
+    expect(parseImportLine(`${COOKIE}\r`).cookie).toBe(COOKIE);
+  });
+});

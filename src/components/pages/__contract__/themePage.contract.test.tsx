@@ -7,6 +7,14 @@ vi.mock("../../../store", async () => (await import("../../../test-utils/renderW
 vi.mock("@tauri-apps/api/core", async () => (await import("../../../test-utils/tauriMocks")).tauriCoreMock());
 vi.mock("../../../hooks/usePrompt", async () => (await import("../../../test-utils/promptMocks")).promptModuleMock());
 
+// Os dois editores PRO (gradiente e imagem) vêm de imports preguiçosos independentes.
+// A imagem demora de propósito: com a máquina cheia ela já chegou depois do gradiente
+// e o teste de ordem lia a lista cedo demais (falha de 09/12/2026).
+vi.mock("../../../pro/background/BackgroundThemeSection", async (importOriginal) => {
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  return await importOriginal();
+});
+
 import { ThemePage } from "../ThemePage";
 import { setStore } from "../../../test-utils/renderWithStore";
 import { invokeMock, resetTauriMocks, setInvokeHandler } from "../../../test-utils/tauriMocks";
@@ -89,8 +97,10 @@ describe("Theme page — layout", () => {
 
   it("shows the sections in order: presets, accent, gradient, the six categories, and the preview", async () => {
     renderPage();
-    // The gradient section (PRO editor or the locked row) may arrive a tick later.
+    // The gradient and image sections (PRO editors or the locked rows) are lazy and
+    // independent: wait for both, or the list is read before the slower one lands.
     await screen.findByRole("heading", { level: 2, name: "Background gradient" });
+    await screen.findByRole("heading", { level: 2, name: "Background image" });
     const headings = screen
       .getAllByRole("heading", { level: 2 })
       .map((h) => h.textContent)
@@ -99,6 +109,8 @@ describe("Theme page — layout", () => {
       "Presets",
       "Accent",
       "Background gradient",
+      "Background image",
+      "Animations and effects",
       "Accounts",
       "Buttons",
       "Forms",

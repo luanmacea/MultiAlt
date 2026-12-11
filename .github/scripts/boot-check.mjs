@@ -17,7 +17,9 @@
 // 5. fecha só o processo que abriu (com os filhos dele) e apaga a pasta temporária.
 //
 // Sem dependências: Node 22 (fetch e WebSocket nativos).
-import { spawn, spawnSync } from "node:child_process";
+import { assertIsolatedDataDir, assertNotGameMode } from "./data-dir-guard.mjs";
+import { spawnMinimized } from "./spawn-minimized.mjs";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -51,7 +53,7 @@ export function parseArgs(argv) {
 /** Ambiente do exe: pasta de dados isolada e porta de depuração do WebView2. */
 export function bootEnv(base, { dataDir, port }) {
   const env = { ...base };
-  env.RAM_DATA_DIR = dataDir;
+  env.RAM_DATA_DIR = assertIsolatedDataDir(dataDir, base);
   env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = `--remote-debugging-port=${port}`;
   return env;
 }
@@ -201,7 +203,10 @@ function printDiagnostics(pid, port) {
 }
 
 export function spawnApp({ exe, port, dataDir }) {
-  return spawn(exe, [], { env: bootEnv(process.env, { dataDir, port }), stdio: "ignore", windowsHide: true });
+  assertNotGameMode();
+  // Sempre minimizado e sem foco (regra do dono, 10/12/2026): spawn-minimized.mjs cai para o spawn de antes fora do
+  // Windows ou se o CreateProcess falhar.
+  return spawnMinimized(exe, { env: bootEnv(process.env, { dataDir, port }), stdio: "ignore", windowsHide: true });
 }
 
 /** `start` troca quem é aberto (os testes locais usam um navegador sem janela no lugar do app). */

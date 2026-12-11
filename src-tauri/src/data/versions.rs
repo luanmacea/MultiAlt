@@ -119,7 +119,7 @@ impl VersionEntry {
 }
 
 /// O número da versão ("0.748.0.7481526") que a instalação grava: o que a tela
-/// mandou (o Browse sabe pelo weao.xyz) e, sem ele, o que a entrada já tinha
+/// mandou (o Browse sabe pela lista de versões) e, sem ele, o que a entrada já tinha
 /// (reinstalar pelo hash não apaga o número). Linha antiga sem número segue
 /// valendo: a tela mostra o hash curto.
 pub fn display_version_for_install(given: Option<&str>, previous: Option<&VersionEntry>) -> Option<String> {

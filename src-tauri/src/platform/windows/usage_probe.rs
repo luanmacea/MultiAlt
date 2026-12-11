@@ -92,3 +92,14 @@ pub fn system_cpu_times() -> Option<(u64, u64)> {
         Some((idle, busy))
     }
 }
+
+/// Threads lógicas do PC inteiro, somando todos os grupos de processadores
+/// (`GetActiveProcessorCount(ALL_PROCESSOR_GROUPS)`). Diferente de
+/// `available_parallelism`, não encolhe quando o MultiAlt está preso a alguns
+/// núcleos (afinidade): o CPU % do Gerenciador de Tarefas é do PC inteiro.
+/// `None` quando o Windows responde 0. Só leitura.
+pub fn logical_processor_count() -> Option<u32> {
+    use windows_sys::Win32::System::Threading::{GetActiveProcessorCount, ALL_PROCESSOR_GROUPS};
+    let count = unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) };
+    (count > 0).then_some(count)
+}

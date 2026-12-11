@@ -13,6 +13,8 @@ vi.mock("../../pro/edition", () => ({ IS_PRO_BUILD: false }));
 vi.mock("../../pro/upgradeDialogState", () => ({ openUpgradeDialog: vi.fn() }));
 
 import { OptimizationTab as OptTab } from "./OptimizationTab";
+import { StartupTab } from "./StartupTab";
+import { PerformanceTab } from "./PerformanceTab";
 import { openUpgradeDialog } from "../../pro/upgradeDialogState";
 import { useSettings } from "../../hooks/useSettings";
 import { setStore } from "../../test-utils/renderWithStore";
@@ -21,14 +23,14 @@ import type { PlatformCapabilities } from "../../types";
 
 let stored: Record<string, Record<string, string>> = {};
 
-function Harness() {
+function Harness({ startup = false }: { startup?: boolean }) {
   const s = useSettings();
   useEffect(() => {
     void s.load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   if (!s.loaded) return <div>Loading settings...</div>;
-  return <OptTab s={s} />;
+  return startup ? <StartupTab s={s} /> : <><OptTab s={s} /><PerformanceTab s={s} /></>;
 }
 
 beforeEach(() => {
@@ -47,9 +49,9 @@ beforeEach(() => {
     },
     Optimization: { FollowFocus: "true", MuteBackgroundClients: "true", MemoryLimit: "2048" },
   };
-  // Com `live-audio` no binário a opção de mudo aparece (travada) na grátis.
+  // A build grátis real não tem `live-audio` (só o PRO): o mudo continua aparecendo, travado.
   setStore({
-    platformCapabilities: { os: "windows", supportsLiveAudio: true, supportsMemoryTrim: true } as PlatformCapabilities,
+    platformCapabilities: { os: "windows", supportsLiveAudio: false, supportsMemoryTrim: true } as PlatformCapabilities,
   });
   setInvokeHandler((cmd) => (cmd === "get_all_settings" ? stored : undefined));
 });
@@ -83,8 +85,9 @@ describe("Settings › Optimization in the free build", () => {
   });
 
   // Grátis desde 28/11/2026 (pedido do dono): liga e grava, sem selo PRO.
+  // Mora em Settings › Startup › Shutdown desde 06/12/2026.
   it("restoring the Roblox settings is free: the switch works and saves", async () => {
-    render(<Harness />);
+    render(<Harness startup />);
     await screen.findByText("Restore Roblox settings when no game is open");
     const toggle = screen.getByRole("switch", { name: /Restore Roblox settings when no game is open/ });
     expect(toggle).not.toHaveAttribute("aria-disabled", "true");
@@ -99,8 +102,6 @@ describe("Settings › Optimization in the free build", () => {
     const expected: Array<[string, string]> = [
       ["pro-locked-setting-free-background-memory", "background_windows"],
       ["pro-locked-setting-mute-background", "background_windows"],
-      ["pro-locked-setting-memory-limit", "memory_limit"],
-      ["pro-locked-setting-close-over-limit", "memory_limit"],
     ];
     for (const [testId, feature] of expected) {
       const row = await screen.findByTestId(testId);
@@ -115,8 +116,29 @@ describe("Settings › Optimization in the free build", () => {
     }
     expect(screen.queryByTestId("pro-locked-setting-restore_roblox_settings")).not.toBeInTheDocument();
     // Nenhuma opção PRO é gravada (o que estava gravado fica como está).
-    for (const key of ["FollowFocus", "MuteBackgroundClients", "MemoryLimit"]) {
+    for (const key of ["FollowFocus", "MuteBackgroundClients"]) {
       expect(invokeMock).not.toHaveBeenCalledWith("update_setting", expect.objectContaining({ key }));
     }
+  });
+
+  // Grátis desde 05/12/2026 (foi PRO de 13/11 a 05/12): o teto de memória e o
+  // "fechar quem passa do teto" funcionam e gravam, sem selo.
+  it("the memory limit is free: the field and the close option work and save", async () => {
+    render(<Harness />);
+    const field = await screen.findByLabelText("Memory limit per client");
+    expect(screen.queryByTestId("pro-locked-setting-memory-limit")).toBeNull();
+    expect(screen.queryByTestId("pro-locked-setting-close-over-limit")).toBeNull();
+    await userEvent.clear(field);
+    await userEvent.type(field, "1500");
+    await userEvent.tab();
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("update_setting", expect.objectContaining({ section: "Optimization", key: "MemoryLimit" }))
+    );
+    const close = screen.getByRole("switch", { name: /Close a client that stays over its limit/ });
+    expect(close).not.toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(close);
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("update_setting", { section: "Optimization", key: "CloseOverMemoryLimit", value: "true" })
+    );
   });
 });

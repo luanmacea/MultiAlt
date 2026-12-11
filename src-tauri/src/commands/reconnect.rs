@@ -20,19 +20,13 @@
 //   (`ClientTroubleWatch`), só nos clientes do app.
 // - As reconexões em andamento ficam em `RAMReconnect.json`: reabrir o app (ou
 //   ele cair) continua de onde parou (ver "Reconexões pendentes em disco").
-// - **PRO** (`ProFeature::AutoReconnect`, regra do dono de 14/11/2026: foi
-//   criada depois do fork). Sem a licença valendo nenhuma conta reconecta
-//   (`reconnect_enabled_now`), inclusive a do `AutoRelaunch` do Nexus — no
-//   projeto original ele era só um campo guardado. As escolhas gravadas ficam.
-// - **O laço que reconecta só existe na build PRO** (`#[cfg(feature = "pro")]`,
-//   auditoria de 19/11/2026, A-06): a passada, a tentativa (`run_reconnect_attempt`),
-//   o arquivo `RAMReconnect.json` e os comandos Stop / Try now de verdade. A
-//   build grátis leva uma passada própria, que só faz o que as duas builds
-//   fazem com uma queda — conta a recusa do Roblox para os lotes de launch
-//   esperarem (`roblox_refusal_wait_ms`) e grava no histórico por que a queda
-//   não foi reconectada (`notAttempted`) — e moldes dos dois comandos. A máquina
-//   de estados continua compilada nos testes das duas edições; no exe grátis
-//   ela não entra (canário: `scripts/pro-canary.ts`).
+// - **Grátis nas duas builds** desde 05/12/2026 (decisão do dono). Foi PRO de
+//   14/11 a 05/12/2026 (`ProFeature::AutoReconnect`), com o laço só na build
+//   PRO. Hoje a passada, a tentativa (`run_reconnect_attempt`), o arquivo
+//   `RAMReconnect.json` e os comandos Stop / Try now entram nas duas builds, e
+//   nenhum passo pede licença. As escolhas gravadas na época do PRO (o padrão
+//   `General.AutoReconnect`, o campo de cada conta, o `AutoRelaunch` do Nexus e
+//   as reconexões pendentes do `RAMReconnect.json`) valem como estão.
 //
 // A máquina de estados (`ReconnectBook`) é pura e testada abaixo; o laço do
 // Windows só junta as peças, a cada passada do monitor de quedas.
@@ -84,8 +78,18 @@ pub const RECONNECT_MEMORY_RETRY_MS: i64 = 10_000;
 /// Espera no máximo isto pela memória e abre mesmo assim: é só um respiro, e a
 /// regra é nunca deixar a conta de fora quando daria para jogar.
 pub const RECONNECT_MEMORY_WAIT_MAX_MS: i64 = 5 * 60_000;
+/// Memória só apertada (abaixo de 2 GB, não crítica): espera no máximo isto.
+/// O relato de 06/12/2026 mostrou a reconexão esperando os 5 min inteiros com
+/// ~2,1 GB livres e entrando bem depois; os 5 min ficam para a memória
+/// crítica (`MemoryPressure::Critical`, abaixo de 1 GB).
+pub const RECONNECT_MEMORY_WAIT_TIGHT_MAX_MS: i64 = 60_000;
 /// A fila de launch está ocupada (outro launch rodando): tenta de novo depois disto.
 pub const RECONNECT_BUSY_RETRY_MS: i64 = 5_000;
+/// Contas que esperavam a fila de launch saem dela uma por vez, com isto entre
+/// elas: quando a fila solta, pedir os tickets todos juntos é o que vira
+/// 429/captcha (relato de 05/12/2026). Também é o ritmo da conferência
+/// enquanto a fila segue ocupada (ela é local, sem rede).
+pub const RECONNECT_QUEUE_STAGGER_MS: i64 = 20_000;
 
 // O erro de uma tentativa, como vai para a tela (`error` da entrada). Em inglês
 // porque a tradução é do front (`reconnectErrorText` em
@@ -305,7 +309,7 @@ impl ClientTroubleWatch {
 // meio), e só depois de 3 min no jogo.
 
 /// De quanto em quanto tempo a presença é perguntada.
-#[allow(dead_code)]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub const PRESENCE_POLL_MS: i64 = 30_000;
 /// O cliente tem de estar no jogo (pelo log) há pelo menos isto.
 pub const PRESENCE_MIN_IN_GAME_MS: i64 = 180_000;
@@ -314,7 +318,7 @@ pub const PRESENCE_STRIKES: u32 = 3;
 /// Resposta mais velha que isto não é usada.
 pub const PRESENCE_ANSWER_MAX_AGE_MS: i64 = 60_000;
 /// `userPresenceType` de quem está num jogo.
-#[allow(dead_code)]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub const PRESENCE_IN_GAME: i32 = 2;
 
 /// O que o Roblox respondeu de uma conta, e quando.
@@ -352,7 +356,7 @@ pub struct PresenceWatch {
     clients: HashMap<i64, PresenceState>,
 }
 
-#[allow(dead_code)]
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 impl PresenceWatch {
     /// As contas a perguntar na próxima rodada.
     pub fn wanted(&self) -> Vec<i64> {
@@ -556,6 +560,10 @@ pub enum ReconnectStopReason {
     ClosedByUser,
     /// O Roblox baniu ou encerrou a conta.
     Banned,
+    /// O Roblox trava a conta até a pessoa confirmar que é humana (captcha).
+    /// O ticket responde o mesmo 403 do ban; não é ban, mas tentar de novo
+    /// sozinho só gera mais verificação. A pessoa pode tentar de novo à mão.
+    Locked,
     /// O Roblox invalidou a sessão: precisa entrar de novo na conta.
     SessionExpired,
     /// Nem o log nem o launch dizem para onde voltar.
@@ -728,6 +736,10 @@ enum ReconnectPhase {
     /// Windows quase sem memória: confere de novo em `at_ms`, sem gastar
     /// tentativa, até `RECONNECT_MEMORY_WAIT_MAX_MS`.
     WaitingForMemory { at_ms: i64 },
+    /// A fila de launch está com outro launch (um lote, um preset): confere de
+    /// novo em `at_ms`, sem gastar tentativa, e sai assim que ela soltar. Duas
+    /// sequências nunca rodam juntas (mutex do Multi Roblox, registro).
+    WaitingForLaunchQueue { at_ms: i64 },
     /// Tentativa em andamento (checagens + launch).
     Launching,
     /// Relançou: conferindo se fica no jogo por 2 min.
@@ -761,6 +773,10 @@ struct ReconnectEntry {
     error: Option<String>,
     /// Desde quando esta tentativa espera o Windows liberar memória.
     memory_wait_since_ms: Option<i64>,
+    /// O teto da espera de memória desta tentativa (1 min apertada, 5 min crítica).
+    memory_wait_cap_ms: i64,
+    /// Desde quando esta tentativa espera a fila de launch (o aviso sai uma vez).
+    queue_wait_since_ms: Option<i64>,
 }
 
 /// Uma queda que o monitor reportou, com o que o laço sabe da conta.
@@ -828,7 +844,8 @@ pub enum AttemptOutcome {
     /// Sem internet: espera ela voltar sem gastar tentativa.
     NoInternet,
     /// Windows quase sem memória: abrir agora derrubaria mais clientes.
-    LowMemory,
+    /// `critical`: abaixo de 1 GB (espera até 5 min; senão, até 1 min).
+    LowMemory { critical: bool },
     /// Outro launch está rodando: tenta logo depois.
     Busy,
     /// O cliente já voltou ao jogo sozinho (o Roblox reconectou).
@@ -844,7 +861,9 @@ pub enum AttemptOutcome {
 pub enum ReconnectNotice {
     Scheduled { user_id: i64, attempt: u32, in_ms: i64 },
     Offline { user_id: i64 },
-    LowMemory { user_id: i64 },
+    LowMemory { user_id: i64, critical: bool },
+    /// A fila de launch está com outro launch: a tentativa espera ela soltar.
+    WaitingForLaunchQueue { user_id: i64 },
     Relaunched { user_id: i64, attempt: u32 },
     Reconnected { user_id: i64 },
     BackByItself { user_id: i64 },
@@ -864,7 +883,8 @@ pub enum ReconnectNotice {
 #[serde(rename_all = "camelCase")]
 pub struct ReconnectEntryView {
     pub user_id: i64,
-    /// `waiting`, `waitingForInternet`, `waitingForMemory`, `launching`, `checking`, `stopped`.
+    /// `waiting`, `waitingForInternet`, `waitingForMemory`, `waitingForLaunchQueue`,
+    /// `launching`, `checking`, `stopped`.
     pub phase: &'static str,
     /// A tentativa (1, 2, ...): não há teto.
     pub attempt: u32,
@@ -879,7 +899,10 @@ pub struct ReconnectEntryView {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum NotAttempted {
-    /// Sem o PRO valendo (build grátis ou licença vencida): a reconexão é PRO.
+    /// Sem o PRO valendo (build grátis ou licença vencida), quando a reconexão
+    /// era PRO (até 05/12/2026). Não é mais produzido; fica para ler o
+    /// histórico gravado antes.
+    #[allow(dead_code)]
     NotPro,
     /// A opção está desligada para esta conta.
     Off,
@@ -910,6 +933,9 @@ pub struct ReconnectBook {
     refused_until_ms: i64,
     /// A lista de esperas da pessoa (`General.ReconnectDelays`); vazia = a padrão.
     delays_secs: Vec<i64>,
+    /// Nenhuma conta que espera a fila de launch sai antes disto (uma por vez,
+    /// `RECONNECT_QUEUE_STAGGER_MS`).
+    queue_turn_not_before_ms: i64,
 }
 
 impl ReconnectBook {
@@ -952,7 +978,7 @@ impl ReconnectBook {
     /// Por que esta queda nem entra na reconexão (`None`: entra, ou a conta
     /// já está sendo reconectada e a decisão é dessa reconexão). Chamado antes
     /// de `on_drop`, que muda o livro; segue a mesma ordem dele.
-    pub fn not_attempted(&self, input: &ReconnectDrop, pro_active: bool) -> Option<NotAttempted> {
+    pub fn not_attempted(&self, input: &ReconnectDrop) -> Option<NotAttempted> {
         if input.auto_rejoin {
             return Some(NotAttempted::AutoRejoin);
         }
@@ -967,7 +993,7 @@ impl ReconnectBook {
         if input.enabled {
             return None;
         }
-        Some(if pro_active { NotAttempted::Off } else { NotAttempted::NotPro })
+        Some(NotAttempted::Off)
     }
 
     /// `on_drop` com a decisão de não reconectar, quando é o caso.
@@ -975,9 +1001,8 @@ impl ReconnectBook {
         &mut self,
         input: ReconnectDrop,
         now_ms: i64,
-        pro_active: bool,
     ) -> (Option<ReconnectNotice>, Option<NotAttempted>) {
-        let skipped = self.not_attempted(&input, pro_active);
+        let skipped = self.not_attempted(&input);
         let notice = self.on_drop(input, now_ms);
         let skipped = if notice.is_some() { None } else { skipped };
         (notice, skipped)
@@ -1116,6 +1141,8 @@ impl ReconnectBook {
                 target: input.target,
                 error,
                 memory_wait_since_ms: None,
+                memory_wait_cap_ms: 0,
+                queue_wait_since_ms: None,
             },
         );
         let at_ms = Self::next_try_at(&self.delays_secs, 1, now_ms, input.pace, self.refusal_slot(user_id));
@@ -1192,6 +1219,7 @@ impl ReconnectBook {
         let mut actions = Vec::new();
         let mut notices = Vec::new();
         let mut remove = Vec::new();
+        let mut queue_turn_not_before = self.queue_turn_not_before_ms;
         let mut ids: Vec<i64> = self.entries.keys().copied().collect();
         ids.sort_unstable();
         for user_id in ids {
@@ -1215,11 +1243,15 @@ impl ReconnectBook {
             match entry.phase.clone() {
                 ReconnectPhase::Waiting { at_ms }
                 | ReconnectPhase::WaitingForInternet { at_ms }
-                | ReconnectPhase::WaitingForMemory { at_ms } => {
-                    // Esperando a internet ou a memória: também respeita o
+                | ReconnectPhase::WaitingForMemory { at_ms }
+                | ReconnectPhase::WaitingForLaunchQueue { at_ms } => {
+                    // Esperando a internet, a memória ou a fila: também respeita o
                     // esfriamento de uma recusa ("Tentar agora" põe em `Waiting`).
+                    // Quem espera a fila sai uma conta por vez.
+                    let from_queue = matches!(entry.phase, ReconnectPhase::WaitingForLaunchQueue { .. });
                     let at_ms = match entry.phase {
                         ReconnectPhase::Waiting { .. } => at_ms,
+                        ReconnectPhase::WaitingForLaunchQueue { .. } => at_ms.max(slot).max(queue_turn_not_before),
                         _ => at_ms.max(slot),
                     };
                     if obs.tracked_in_game {
@@ -1242,14 +1274,22 @@ impl ReconnectBook {
                     } else if now_ms >= at_ms {
                         match entry.target.clone() {
                             Some(target) => {
+                                if from_queue {
+                                    queue_turn_not_before = now_ms + RECONNECT_QUEUE_STAGGER_MS;
+                                }
                                 entry.phase = ReconnectPhase::Launching;
                                 actions.push(ReconnectAction::Attempt {
                                     user_id,
                                     attempt: entry.attempt,
                                     target,
-                                    check_memory: !entry
-                                        .memory_wait_since_ms
-                                        .is_some_and(|since| now_ms - since >= RECONNECT_MEMORY_WAIT_MAX_MS),
+                                    check_memory: !entry.memory_wait_since_ms.is_some_and(|since| {
+                                        let cap = if entry.memory_wait_cap_ms > 0 {
+                                            entry.memory_wait_cap_ms
+                                        } else {
+                                            RECONNECT_MEMORY_WAIT_MAX_MS
+                                        };
+                                        now_ms - since >= cap
+                                    }),
                                 });
                             }
                             None => {
@@ -1365,6 +1405,7 @@ impl ReconnectBook {
                 ReconnectPhase::Stopped(_) => {}
             }
         }
+        self.queue_turn_not_before_ms = queue_turn_not_before;
         for user_id in remove {
             self.forget(user_id);
         }
@@ -1386,6 +1427,9 @@ impl ReconnectBook {
         let refused = matches!(outcome, AttemptOutcome::Refused(_)).then(|| self.note_refusal(now_ms));
         let slot = self.refusal_slot(user_id);
         let entry = self.entries.get_mut(&user_id)?;
+        if outcome != AttemptOutcome::Busy {
+            entry.queue_wait_since_ms = None;
+        }
         match outcome {
             AttemptOutcome::Launched { pid } => {
                 entry.memory_wait_since_ms = None;
@@ -1406,19 +1450,33 @@ impl ReconnectBook {
                 };
                 Some(ReconnectNotice::Offline { user_id })
             }
-            AttemptOutcome::LowMemory => {
-                let first = entry.memory_wait_since_ms.is_none();
+            AttemptOutcome::LowMemory { critical } => {
+                let cap = if critical {
+                    RECONNECT_MEMORY_WAIT_MAX_MS
+                } else {
+                    RECONNECT_MEMORY_WAIT_TIGHT_MAX_MS
+                };
+                // Avisa ao começar e quando passa de apertada para crítica
+                // (o teto cresce); nunca diminui o teto no meio da espera.
+                let say = entry.memory_wait_since_ms.is_none() || cap > entry.memory_wait_cap_ms;
                 entry.memory_wait_since_ms.get_or_insert(now_ms);
+                entry.memory_wait_cap_ms = entry.memory_wait_cap_ms.max(cap);
                 entry.phase = ReconnectPhase::WaitingForMemory {
                     at_ms: now_ms + RECONNECT_MEMORY_RETRY_MS,
                 };
-                first.then_some(ReconnectNotice::LowMemory { user_id })
+                say.then_some(ReconnectNotice::LowMemory { user_id, critical })
             }
+            // Antes isto voltava a `Waiting` em silêncio: com um lote de 24
+            // contas segurando a fila, a reconexão ficou ~15 min em "attempt 1
+            // in 10 s" sem mais nada (relato de 05/12/2026). Agora a espera tem
+            // nome na tela e uma linha no Console.
             AttemptOutcome::Busy => {
-                entry.phase = ReconnectPhase::Waiting {
+                let first = entry.queue_wait_since_ms.is_none();
+                entry.queue_wait_since_ms.get_or_insert(now_ms);
+                entry.phase = ReconnectPhase::WaitingForLaunchQueue {
                     at_ms: now_ms + RECONNECT_BUSY_RETRY_MS,
                 };
-                None
+                first.then_some(ReconnectNotice::WaitingForLaunchQueue { user_id })
             }
             AttemptOutcome::AlreadyInGame => {
                 self.forget(user_id);
@@ -1456,6 +1514,7 @@ impl ReconnectBook {
             ReconnectPhase::Waiting { .. }
                 | ReconnectPhase::WaitingForInternet { .. }
                 | ReconnectPhase::WaitingForMemory { .. }
+                | ReconnectPhase::WaitingForLaunchQueue { .. }
         ) {
             self.forget(user_id);
             return Some(ReconnectNotice::BackByItself { user_id });
@@ -1502,7 +1561,11 @@ impl ReconnectBook {
                 entry.phase = ReconnectPhase::Waiting { at_ms: now_ms };
                 true
             }
-            ReconnectPhase::Launching | ReconnectPhase::Checking { .. } => false,
+            // Outro launch está rodando: duas sequências não rodam juntas. A
+            // tentativa sai sozinha assim que a fila soltar.
+            ReconnectPhase::WaitingForLaunchQueue { .. } | ReconnectPhase::Launching | ReconnectPhase::Checking { .. } => {
+                false
+            }
         }
     }
 
@@ -1522,7 +1585,8 @@ impl ReconnectBook {
                 let next_attempt_at_ms = match e.phase {
                     ReconnectPhase::Waiting { at_ms }
                     | ReconnectPhase::WaitingForInternet { at_ms }
-                    | ReconnectPhase::WaitingForMemory { at_ms } => Some(at_ms),
+                    | ReconnectPhase::WaitingForMemory { at_ms }
+                    | ReconnectPhase::WaitingForLaunchQueue { at_ms } => Some(at_ms),
                     _ => None,
                 };
                 Some(SavedReconnect {
@@ -1569,6 +1633,8 @@ impl ReconnectBook {
                     target: Some(s.target.clone()),
                     error: s.error.clone(),
                     memory_wait_since_ms: None,
+                    memory_wait_cap_ms: 0,
+                    queue_wait_since_ms: None,
                 },
             );
             restored.push(s.user_id);
@@ -1585,6 +1651,7 @@ impl ReconnectBook {
                     ReconnectPhase::Waiting { at_ms } => ("waiting", Some(*at_ms), None),
                     ReconnectPhase::WaitingForInternet { at_ms } => ("waitingForInternet", Some(*at_ms), None),
                     ReconnectPhase::WaitingForMemory { at_ms } => ("waitingForMemory", Some(*at_ms), None),
+                    ReconnectPhase::WaitingForLaunchQueue { at_ms } => ("waitingForLaunchQueue", Some(*at_ms), None),
                     ReconnectPhase::Launching => ("launching", None, None),
                     ReconnectPhase::Checking { .. } => ("checking", None, None),
                     ReconnectPhase::Stopped(reason) => ("stopped", None, Some(*reason)),
@@ -1639,28 +1706,102 @@ pub fn reconnect_enabled(account_field: Option<&str>, global_default: bool, nexu
     own || nexus_auto_relaunch
 }
 
-/// Build grátis: nenhuma conta reconecta, com a opção gravada como estiver.
-pub fn reconnect_enabled_now(_account_field: Option<&str>, _global_default: bool, _nexus_auto_relaunch: bool) -> bool {
-    false
+/// `reconnect_enabled` de agora. Até 05/12/2026 pedia o PRO valendo; hoje vale
+/// a escolha gravada, nas duas builds e sem licença.
+pub fn reconnect_enabled_now(account_field: Option<&str>, global_default: bool, nexus_auto_relaunch: bool) -> bool {
+    reconnect_enabled(account_field, global_default, nexus_auto_relaunch)
 }
 
-/// Build grátis: por que a queda não é reconectada. A mesma resposta, na
-/// mesma ordem, que `ReconnectBook::not_attempted` dá para uma conta com a
-/// opção desligada e sem licença (`the_free_reason_matches_the_books_answer`):
-/// o Auto Rejoin cuida da conta, o cliente é de fora do app, ou a reconexão é PRO.
-pub fn not_attempted_without_pro(auto_rejoin: bool, adopted: bool) -> NotAttempted {
-    if auto_rejoin {
-        NotAttempted::AutoRejoin
-    } else if adopted {
-        NotAttempted::OutsideApp
-    } else {
-        NotAttempted::NotPro
+/// Linha do Console (traduzível, como as do monitor de quedas).
+fn reconnect_console_line(notice: &ReconnectNotice) -> (&'static str, LogMsg) {
+    match notice {
+        ReconnectNotice::Scheduled { attempt, in_ms, .. } if *in_ms < 120_000 => (
+            "info",
+            log_msg!(
+                "Automatic reconnection: attempt {{attempt}} in {{seconds}} s",
+                attempt = *attempt,
+                seconds = in_ms / 1_000
+            ),
+        ),
+        ReconnectNotice::Scheduled { attempt, in_ms, .. } => (
+            "info",
+            log_msg!(
+                "Automatic reconnection: attempt {{attempt}} in {{minutes}} min",
+                attempt = *attempt,
+                minutes = (in_ms + 59_999) / 60_000
+            ),
+        ),
+        ReconnectNotice::Refused { wait_ms, .. } => (
+            "warn",
+            log_msg!(
+                "Roblox refused a join: reconnections wait {{minutes}} min before trying again",
+                minutes = (wait_ms + 59_999) / 60_000
+            ),
+        ),
+
+        ReconnectNotice::Offline { .. } => (
+            "warn",
+            log_msg!("No internet: the reconnection waits for it to come back"),
+        ),
+        ReconnectNotice::LowMemory { critical: true, .. } => (
+            "warn",
+            log_msg!("Windows is almost out of memory: the reconnection waits up to 5 minutes for some to free up"),
+        ),
+        ReconnectNotice::LowMemory { critical: false, .. } => (
+            "warn",
+            log_msg!("Windows is low on memory: the reconnection waits up to 1 minute for some to free up"),
+        ),
+        ReconnectNotice::WaitingForLaunchQueue { .. } => (
+            "info",
+            log_msg!("Another launch is using the launch queue: the reconnection starts as soon as it finishes"),
+        ),
+        ReconnectNotice::Relaunched { attempt, .. } => (
+            "info",
+            log_msg!(
+                "Reconnecting (attempt {{attempt}}): checking that it stays in the game",
+                attempt = *attempt
+            ),
+        ),
+        ReconnectNotice::Reconnected { .. } => ("success", log_msg!("Reconnected: it stayed in the game")),
+        ReconnectNotice::BackByItself { .. } => (
+            "info",
+            log_msg!("Back in the game on its own: reconnection not needed"),
+        ),
+        ReconnectNotice::GaveUp { attempts, .. } => (
+            "error",
+            log_msg!("Reconnection gave up after {{attempts}} attempts", attempts = *attempts),
+        ),
+        ReconnectNotice::Stopped { reason, .. } => (
+            "warn",
+            match reason {
+                ReconnectStopReason::JoinedElsewhere => {
+                    log_msg!("No reconnection: the account joined somewhere else")
+                }
+                ReconnectStopReason::ClosedByUser => log_msg!("No reconnection: the client was closed"),
+                ReconnectStopReason::Banned => log_msg!("No reconnection: the account is banned"),
+                ReconnectStopReason::Locked => {
+                    log_msg!("No reconnection: Roblox wants you to confirm you're human on this account")
+                }
+                ReconnectStopReason::SessionExpired => {
+                    log_msg!("No reconnection: the session expired, sign in to the account again")
+                }
+                ReconnectStopReason::NoDestination => {
+                    log_msg!("No reconnection: it is not known where to go back to")
+                }
+                ReconnectStopReason::OpenedOutsideApp => {
+                    log_msg!("No reconnection: the account is open outside the app")
+                }
+                ReconnectStopReason::NoAccess => {
+                    log_msg!("No reconnection: Roblox won't let this account back in")
+                }
+            },
+        ),
+        ReconnectNotice::Cancelled { .. } => ("info", log_msg!("Reconnection cancelled")),
     }
 }
 
 /// Por que a tentativa entra pelo jogo e não pelo servidor (uma linha por
 /// tentativa em que isso vale).
-#[cfg(test)]
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn rejoin_by_game_line(reason: RejoinByGame) -> LogMsg {
     match reason {
@@ -1673,6 +1814,22 @@ fn rejoin_by_game_line(reason: RejoinByGame) -> LogMsg {
         RejoinByGame::ServerRefused => log_msg!(
             "The last attempt did not get into that server (it may have been refused), so this one rejoins the game instead"
         ),
+    }
+}
+
+fn reconnect_notice_user(notice: &ReconnectNotice) -> i64 {
+    match notice {
+        ReconnectNotice::Scheduled { user_id, .. }
+        | ReconnectNotice::Offline { user_id }
+        | ReconnectNotice::LowMemory { user_id, .. }
+        | ReconnectNotice::WaitingForLaunchQueue { user_id }
+        | ReconnectNotice::Relaunched { user_id, .. }
+        | ReconnectNotice::Reconnected { user_id }
+        | ReconnectNotice::BackByItself { user_id }
+        | ReconnectNotice::GaveUp { user_id, .. }
+        | ReconnectNotice::Refused { user_id, .. }
+        | ReconnectNotice::Stopped { user_id, .. }
+        | ReconnectNotice::Cancelled { user_id } => *user_id,
     }
 }
 
@@ -1693,9 +1850,57 @@ fn launched_target_of(user_id: i64) -> Option<LaunchedTarget> {
 
 /// Há internet até o Roblox? Qualquer resposta HTTP conta (até um 404): só
 /// erro de rede é "sem internet".
-#[cfg(test)]
+/// Tetos da sonda de internet (o gêmeo da reserva de TLS usa os mesmos).
+const PROBE_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+const PROBE_TOTAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
 async fn reachable_at(client: &reqwest::Client, url: &str) -> bool {
-    client.head(url).send().await.is_ok()
+    api::http_client::send_with_twin(client.head(url), || {
+        api::http_client::shared_twin_with(PROBE_CONNECT_TIMEOUT, PROBE_TOTAL_TIMEOUT)
+    })
+    .await
+    .is_ok()
+}
+
+/// "Sem internet" só quando **todas** as sondas falharam e nenhum cliente do
+/// app está jogando. Antes era uma sonda só, de 8 s: com 18 clientes abertos e
+/// o PC sem memória ela estourou o tempo e a reconexão ficou esperando a
+/// internet voltar com todo mundo jogando (relato de 05/12/2026). Sem sonda
+/// nenhuma (não deu nem para montar o cliente HTTP), nunca segura.
+pub(crate) fn internet_seems_up(probes: &[bool], clients_in_game: usize) -> bool {
+    probes.is_empty() || probes.iter().any(|ok| *ok) || clients_in_game > 0
+}
+
+/// Clientes do app que o log diz estarem num jogo agora (e respondendo).
+fn clients_in_game_now() -> usize {
+    CLIENT_HEALTH_VIEWS
+        .lock()
+        .map(|views| {
+            views
+                .values()
+                .filter(|v| v.in_game && !v.not_responding && !v.exited)
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+/// Há internet até o Roblox? Duas sondas em paralelo (dois hosts) com prazo
+/// folgado; se as duas falharem, mais uma depois de um respiro. Veredito em
+/// `internet_seems_up`.
+async fn roblox_reachable() -> bool {
+    let Ok(client) = api::http_client::builder_with(PROBE_CONNECT_TIMEOUT, PROBE_TOTAL_TIMEOUT)
+    .build() else {
+        return true;
+    };
+    let www = format!("{}/", api::endpoints::host("www"));
+    let apis = format!("{}/", api::endpoints::host("apis"));
+    let (a, b) = tokio::join!(reachable_at(&client, &www), reachable_at(&client, &apis));
+    let mut probes = vec![a, b];
+    if !internet_seems_up(&probes, 0) {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        probes.push(reachable_at(&client, &www).await);
+    }
+    internet_seems_up(&probes, clients_in_game_now())
 }
 
 static RECONNECT_BOOK: std::sync::LazyLock<std::sync::Mutex<ReconnectBook>> =
@@ -1705,6 +1910,15 @@ fn with_reconnect_book<R>(f: impl FnOnce(&mut ReconnectBook) -> R) -> R {
     let mut book = lock_or_recover(&RECONNECT_BOOK);
     f(&mut book)
 }
+
+/// Alguma reconexão em andamento (keep_awake.rs).
+pub(crate) fn reconnect_is_active() -> bool {
+    with_reconnect_book(|book| book.is_active())
+}
+
+/// Último retrato enviado à tela (para só emitir quando muda).
+static RECONNECT_LAST_VIEWS: std::sync::LazyLock<std::sync::Mutex<Vec<ReconnectEntryView>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(Vec::new()));
 
 // ── Reconexões pendentes em disco (14/11/2026) ───────────────────────────────
 //
@@ -1790,11 +2004,135 @@ pub fn clients_to_reclaim(saved: &SavedReconnects, tracked: &[(i64, u32, bool)])
         .collect()
 }
 
-/// Já pode retomar? Depois da espera e só com o PRO valendo (sem ele o arquivo
-/// fica como está, para quando o PRO voltar).
-#[cfg(test)]
-fn resume_ready(first_tick_ms: i64, now_ms: i64, pro_active: bool) -> bool {
-    pro_active && now_ms - first_tick_ms >= RECONNECT_RESUME_DELAY_MS
+#[derive(Debug, Default)]
+struct ReconnectPersistence {
+    /// A primeira passada depois de abrir o app.
+    first_tick_ms: Option<i64>,
+    /// O arquivo já foi lido: daí em diante cada mudança é gravada.
+    restored: bool,
+    /// O que foi gravado por último (só grava quando muda).
+    last_written: Option<String>,
+}
+
+static RECONNECT_PERSISTENCE: std::sync::LazyLock<std::sync::Mutex<ReconnectPersistence>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(ReconnectPersistence::default()));
+
+fn reconnect_state_path() -> std::path::PathBuf {
+    data::settings::get_runtime_data_dir().join(RECONNECT_STATE_FILE_NAME)
+}
+
+/// Já pode retomar? Depois da espera.
+fn resume_ready(first_tick_ms: i64, now_ms: i64) -> bool {
+    now_ms - first_tick_ms >= RECONNECT_RESUME_DELAY_MS
+}
+
+/// Grava as reconexões em andamento, se mudaram (só depois de ter lido o arquivo).
+fn persist_reconnects() {
+    let mut state = lock_or_recover(&RECONNECT_PERSISTENCE);
+    if !state.restored {
+        return;
+    }
+    let entries = with_reconnect_book(|book| book.saved_entries());
+    let key = serde_json::to_string(&entries).unwrap_or_default();
+    if state.last_written.as_deref() == Some(key.as_str()) {
+        return;
+    }
+    let saved = SavedReconnects {
+        version: RECONNECT_STATE_VERSION,
+        saved_at_ms: chrono::Utc::now().timestamp_millis(),
+        entries,
+    };
+    if write_saved_reconnects(&reconnect_state_path(), &saved).is_ok() {
+        state.last_written = Some(key);
+    }
+}
+
+/// Uma vez, logo depois de abrir o app: devolve à reconexão as contas que
+/// estavam reconectando quando ele fechou.
+#[cfg(target_os = "windows")]
+fn resume_saved_reconnects(app: &tauri::AppHandle, now_ms: i64) {
+    let restored = {
+        let mut state = lock_or_recover(&RECONNECT_PERSISTENCE);
+        if state.restored {
+            return;
+        }
+        let first = *state.first_tick_ms.get_or_insert(now_ms);
+        if !resume_ready(first, now_ms) {
+            return;
+        }
+        state.restored = true;
+        let Some(saved) = read_saved_reconnects(&reconnect_state_path()) else {
+            return;
+        };
+        let tracker = platform::windows::tracker();
+        let tracked: Vec<(i64, u32, bool)> = tracker.get_all().iter().map(|p| (p.user_id, p.pid, p.adopted)).collect();
+        for (user_id, pid) in clients_to_reclaim(&saved, &tracked) {
+            if let Some(process) = tracker.get_all().into_iter().find(|p| p.user_id == user_id && p.pid == pid) {
+                tracker.track_with_version(user_id, pid, process.browser_tracker_id, process.version_id);
+            }
+        }
+        with_reconnect_book(|book| book.restore(&saved, now_ms))
+    };
+    for user_id in &restored {
+        emit_launch_log(
+            app,
+            *user_id,
+            "info",
+            "reconnect",
+            "MultiAlt was reopened: the automatic reconnection picks up where it was",
+        );
+    }
+    publish_reconnect(app, &[]);
+}
+
+fn publish_reconnect(app: &tauri::AppHandle, notices: &[ReconnectNotice]) {
+    // Aviso no Discord: reconectou / desistiu (desligado por padrão; só fila).
+    webhook_after_reconnect(app, notices);
+    // Relatório de quedas do histórico: como cada reconexão terminou, com a
+    // tentativa e o último erro (Report a problem).
+    let facts: HashMap<i64, ReconnectFacts> = with_reconnect_book(|book| {
+        notices
+            .iter()
+            .map(reconnect_notice_user)
+            .map(|user_id| (user_id, book.take_facts(user_id)))
+            .collect()
+    });
+    record_reconnect_history(app, notices, &facts);
+    for notice in notices {
+        // A conta relançada toca a gravação dela quando ficar o tempo
+        // configurado no jogo (commands/recordings.rs).
+        if let ReconnectNotice::Relaunched { user_id, .. } = notice {
+            arm_recording_after_reconnect(*user_id, chrono::Utc::now().timestamp_millis());
+        }
+        let (level, line) = reconnect_console_line(notice);
+        emit_launch_log(app, reconnect_notice_user(notice), level, "reconnect", line);
+    }
+    let views = with_reconnect_book(|book| book.views());
+    let changed = match RECONNECT_LAST_VIEWS.lock() {
+        Ok(mut last) => {
+            let changed = *last != views;
+            if changed {
+                *last = views.clone();
+            }
+            changed
+        }
+        Err(_) => true,
+    };
+    let reconnected: Vec<i64> = notices
+        .iter()
+        .filter_map(|n| match n {
+            ReconnectNotice::Reconnected { user_id } => Some(*user_id),
+            _ => None,
+        })
+        .collect();
+    if changed || !reconnected.is_empty() {
+        let _ = app.emit(
+            "auto-reconnect",
+            serde_json::json!({ "entries": views, "reconnected": reconnected }),
+        );
+    }
+    // A reabertura do app continua de onde parou.
+    persist_reconnects();
 }
 
 #[tauri::command]
@@ -1802,19 +2140,28 @@ fn get_auto_reconnect_status() -> serde_json::Value {
     serde_json::json!({ "entries": with_reconnect_book(|book| book.views()) })
 }
 
-/// Build grátis: não há reconexão para parar (nenhuma conta entra no livro).
-/// O comando continua registrado e responde o que a tela já recebia: `false`.
+/// "Parar": a conta sai da reconexão; nenhum cliente é fechado.
 #[tauri::command]
-fn stop_auto_reconnect(user_id: i64) -> bool {
-    let _ = user_id;
-    false
+fn stop_auto_reconnect(app: tauri::AppHandle, user_id: i64) -> bool {
+    let stopped = with_reconnect_book(|book| book.stop(user_id));
+    if stopped {
+        emit_launch_log(&app, user_id, "info", "reconnect", "Reconnection stopped by the user");
+        let facts = with_reconnect_book(|book| book.take_facts(user_id));
+        record_reconnect_stopped_by_user(&app, user_id, facts);
+        publish_reconnect(&app, &[]);
+    }
+    stopped
 }
 
-/// Build grátis: não há reconexão para adiantar. Ver `stop_auto_reconnect`.
+/// "Tentar agora" / "Tentar de novo": a próxima passada (até 2 s) tenta.
 #[tauri::command]
-fn retry_auto_reconnect(user_id: i64) -> bool {
-    let _ = user_id;
-    false
+fn retry_auto_reconnect(app: tauri::AppHandle, user_id: i64) -> bool {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let ok = with_reconnect_book(|book| book.try_now(user_id, now_ms));
+    if ok {
+        publish_reconnect(&app, &[]);
+    }
+    ok
 }
 
 /// A conta é gerenciada pelo Auto Rejoin agora?
@@ -1823,65 +2170,288 @@ fn managed_by_auto_rejoin(status: &BottingStatusPayload, user_id: i64) -> bool {
     status.active && status.user_ids.contains(&user_id)
 }
 
-/// Build grátis: sem reconexão, ela nunca segura o PC acordado.
+/// O que decide a opção de cada conta, lido uma vez por passada.
 #[cfg(target_os = "windows")]
-pub(crate) fn reconnect_is_guarding() -> bool {
-    false
+struct ReconnectSettings {
+    global_default: bool,
+    /// `General.ReconnectSameServer`: volta ao mesmo servidor (padrão) ou ao jogo.
+    same_server: bool,
+    /// `General.ReconnectDelays`: a lista de esperas da pessoa (vazia = a padrão).
+    delays_secs: Vec<i64>,
+    /// `General.ReconnectPresenceCheck`: a presença do Roblox como rede de segurança.
+    presence_check: bool,
+    /// `AutoReconnect` de cada conta, quando a conta tem o campo.
+    fields: HashMap<i64, String>,
+    usernames: HashMap<i64, String>,
+    nexus_auto_relaunch: HashSet<String>,
 }
 
-/// Build grátis: a passada **sem reconexão**. A reconexão automática é PRO e o
-/// laço dela (acima) não vem nesta build; aqui fica só o que as duas builds
-/// fazem com uma queda, igual ao que a passada inteira fazia sem licença:
-/// - o vigia de problemas continua olhando, e a entrada que o Roblox recusou
-///   (403/429, fila cheia) conta para os lotes de launch esfriarem
-///   (`roblox_refusal_wait_ms`, ideia 59);
-/// - cada queda ganha a linha `notAttempted` no histórico, com o porquê
-///   (Report a problem).
-///
-/// Nenhuma conta entra no livro, nada é relançado, nenhum cliente é fechado e o
-/// `RAMReconnect.json` que a PRO gravou não é lido nem regravado.
+#[cfg(target_os = "windows")]
+impl ReconnectSettings {
+    fn load(app: &tauri::AppHandle) -> Self {
+        let global_default = app.state::<SettingsStore>().get_bool("General", "AutoReconnect");
+        // Só o texto "false" desliga: chave ausente ou ilegível fica no padrão.
+        let same_server = app
+            .state::<SettingsStore>()
+            .get("General", "ReconnectSameServer")
+            .ok()
+            .flatten()
+            .map_or(true, |v| v != "false");
+        let delays_secs = app
+            .state::<SettingsStore>()
+            .get("General", "ReconnectDelays")
+            .ok()
+            .flatten()
+            .map(|v| parse_reconnect_delays(&v))
+            .unwrap_or_default();
+        // Só o texto "false" desliga.
+        let presence_check = app
+            .state::<SettingsStore>()
+            .get("General", "ReconnectPresenceCheck")
+            .ok()
+            .flatten()
+            .map_or(true, |v| v != "false");
+        let accounts = app.state::<AccountStore>().get_all().unwrap_or_default();
+        // Com os padrões do grupo da conta por baixo (group_defaults.rs).
+        let group_defaults = data::accounts::GroupDefaults::load(&app.state::<SettingsStore>());
+        let mut fields = HashMap::new();
+        let mut usernames = HashMap::new();
+        for account in accounts {
+            if let Some(value) = group_defaults.resolve(&account).get("AutoReconnect") {
+                fields.insert(account.user_id, value.clone());
+            }
+            usernames.insert(account.user_id, account.username.to_ascii_lowercase());
+        }
+        Self {
+            global_default,
+            same_server,
+            delays_secs,
+            presence_check,
+            fields,
+            usernames,
+            nexus_auto_relaunch: nexus_auto_relaunch_usernames(),
+        }
+    }
+
+    fn enabled(&self, user_id: i64) -> bool {
+        let nexus = self
+            .usernames
+            .get(&user_id)
+            .is_some_and(|name| self.nexus_auto_relaunch.contains(name));
+        reconnect_enabled_now(self.fields.get(&user_id).map(String::as_str), self.global_default, nexus)
+    }
+
+    /// Alguma conta com a opção ligada tem um cliente do app aberto: a
+    /// reconexão está de guarda (para manter o PC acordado).
+    fn guarding(&self, tracked: &[platform::windows::TrackedProcess]) -> bool {
+        tracked.iter().any(|p| !p.adopted && self.enabled(p.user_id))
+    }
+}
+
+/// Contas com `AutoRelaunch` ligado no Nexus (nome em minúsculas).
+#[cfg(all(target_os = "windows", feature = "nexus"))]
+fn nexus_auto_relaunch_usernames() -> HashSet<String> {
+    nexus::websocket::nexus()
+        .get_accounts()
+        .into_iter()
+        .filter(|a| a.auto_relaunch)
+        .map(|a| a.username.to_ascii_lowercase())
+        .collect()
+}
+
+#[cfg(all(target_os = "windows", not(feature = "nexus")))]
+fn nexus_auto_relaunch_usernames() -> HashSet<String> {
+    HashSet::new()
+}
+
+/// A reconexão está de guarda ou em andamento? (keep_awake.rs)
+#[cfg(target_os = "windows")]
+static RECONNECT_GUARDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_os = "windows")]
+pub(crate) fn reconnect_is_guarding() -> bool {
+    RECONNECT_GUARDING.load(std::sync::atomic::Ordering::Relaxed) || reconnect_is_active()
+}
+
+/// Uma passada da reconexão, logo depois da do monitor de quedas: as quedas e
+/// as voltas que ele avisou, e a conferência de cada conta.
 #[cfg(target_os = "windows")]
 pub(crate) fn reconnect_after_health_tick(app: &tauri::AppHandle, notices: &[HealthNotice]) {
+    // Antes das saídas cedo abaixo: a gravação espera a conta ficar no jogo
+    // mesmo depois de a reconexão já ter dado a conta por reconectada.
     recording_after_join_tick(app);
     let now_ms = chrono::Utc::now().timestamp_millis();
+    // Antes de ler o tracker: retomar pode devolver ao app o cliente que caiu.
+    resume_saved_reconnects(app, now_ms);
     let tracked = platform::windows::tracker().get_all();
+
     let views: HashMap<i64, ClientHealthView> = CLIENT_HEALTH_VIEWS
         .lock()
         .map(|v| v.clone())
         .unwrap_or_default();
-    for (_, _, trouble) in watch_client_troubles(&tracked, &views, now_ms) {
-        if trouble_is_a_refusal(trouble, now_ms) {
-            with_reconnect_book(|book| book.note_refusal(now_ms));
-        }
-    }
-    let dropped: Vec<(i64, bool)> = notices
-        .iter()
-        .filter_map(|notice| match notice {
-            HealthNotice::Dropped { user_id, adopted, .. } => Some((*user_id, *adopted)),
-            _ => None,
-        })
-        .collect();
-    if dropped.is_empty() {
+    // O que o monitor não chama de queda, mas deixa a conta fora do jogo.
+    let troubles = watch_client_troubles(&tracked, &views, now_ms);
+    let has_work = with_reconnect_book(|book| !book.entries.is_empty())
+        || notices.iter().any(|n| matches!(n, HealthNotice::Dropped { .. }))
+        || !troubles.is_empty();
+    let any_ours = tracked.iter().any(|p| !p.adopted);
+    if !has_work && !any_ours {
+        RECONNECT_GUARDING.store(false, std::sync::atomic::Ordering::Relaxed);
         return;
     }
+    let settings = ReconnectSettings::load(app);
+    RECONNECT_GUARDING.store(settings.guarding(&tracked), std::sync::atomic::Ordering::Relaxed);
+    // O que o log não contar, a presença do Roblox conta (a queda sai na
+    // próxima passada do monitor, pelo caminho de sempre).
+    watch_presence(app, &tracked, &views, &settings, now_ms);
+    if !has_work {
+        return;
+    }
+    with_reconnect_book(|book| book.set_delays(settings.delays_secs.clone()));
     let botting = current_botting_status();
-    let not_attempted: Vec<(i64, NotAttempted)> = dropped
-        .into_iter()
-        .map(|(user_id, adopted)| {
-            (user_id, not_attempted_without_pro(managed_by_auto_rejoin(&botting, user_id), adopted))
-        })
-        .collect();
-    record_not_attempted_history(app, &not_attempted);
-}
+    let join_signals = client_join_signals();
+    let mut out = Vec::new();
+    // Quedas que nem entram na reconexão, e por quê (Report a problem).
+    let mut not_attempted: Vec<(i64, NotAttempted)> = Vec::new();
 
-/// O problema é uma recusa do Roblox (a entrada falhou com 403/429 ou fila
-/// cheia)? É a única coisa que a passada da build grátis tira de um problema.
-/// Uma recusa nunca vem com motivo final (`final_stop_of`), então é a mesma
-/// conta que `ReconnectBook::on_drop` faz antes de esfriar
-/// (`a_refused_join_is_the_only_trouble_that_cools_launches_down`).
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-fn trouble_is_a_refusal(trouble: ClientTrouble, now_ms: i64) -> bool {
-    trouble_drop(trouble, now_ms).1 == AttemptPace::Refused
+    for (user_id, pid, trouble) in troubles {
+        let view = views.get(&user_id).filter(|v| v.pid == pid);
+        let (drop, pace, error, line) = trouble_drop(trouble, now_ms);
+        let target = reconnect_target(
+            launched_target_of(user_id).as_ref(),
+            view.and_then(|v| v.destination.as_ref()),
+            drop.kind,
+            settings.same_server,
+        )
+        // Sem um jogo para onde voltar não há o que retomar (cliente aberto na home).
+        .filter(|t| t.place_id > 0);
+        let Some(target) = target else {
+            // A recusa conta mesmo sem reconexão: as outras esfriam (ideia 59).
+            if pace == AttemptPace::Refused {
+                with_reconnect_book(|book| book.note_refusal(now_ms));
+            }
+            continue;
+        };
+        let input = ReconnectDrop {
+            user_id,
+            pid: Some(pid),
+            adopted: false,
+            drop,
+            enabled: settings.enabled(user_id),
+            auto_rejoin: managed_by_auto_rejoin(&botting, user_id),
+            target: Some(target),
+            pace,
+            error: Some(error.to_string()),
+            // Entrada que falhou e quebrou carregando: nunca entrou. O travado
+            // é `crashed` (já não conta como aberto).
+            never_joined: trouble != ClientTrouble::Hung,
+        };
+        let (notice, _) = with_reconnect_book(|book| book.on_drop_decided(input, now_ms));
+        if let Some(n) = notice {
+            emit_launch_log(app, user_id, "warn", "reconnect", line);
+            out.push(n);
+        }
+    }
+
+
+    for notice in notices {
+        match notice {
+            HealthNotice::Dropped {
+                user_id,
+                drop,
+                adopted,
+            } => {
+                let view = views.get(user_id);
+                let target = reconnect_target(
+                    launched_target_of(*user_id).as_ref(),
+                    view.and_then(|v| v.destination.as_ref()),
+                    drop.kind,
+                    settings.same_server,
+                );
+                let input = ReconnectDrop {
+                    user_id: *user_id,
+                    pid: view.map(|v| v.pid),
+                    adopted: *adopted,
+                    drop: drop.clone(),
+                    enabled: settings.enabled(*user_id),
+                    auto_rejoin: managed_by_auto_rejoin(&botting, *user_id),
+                    target,
+                    pace: AttemptPace::Normal,
+                    error: None,
+                    // Sem o sinal do log, vale "nunca entrou": na dúvida, a
+                    // reconexão segue (a pessoa tem o botão Parar).
+                    never_joined: !join_signals
+                        .get(user_id)
+                        .filter(|s| view.is_some_and(|v| v.pid == s.pid))
+                        .is_some_and(|s| s.joined),
+                };
+                let (notice, skipped) = with_reconnect_book(|book| book.on_drop_decided(input, now_ms));
+                if let Some(n) = notice {
+                    out.push(n);
+                }
+                if let Some(why) = skipped {
+                    not_attempted.push((*user_id, why));
+                }
+            }
+            HealthNotice::Recovered { user_id } => {
+                if let Some(n) = with_reconnect_book(|book| book.on_recovered(*user_id)) {
+                    out.push(n);
+                }
+            }
+            HealthNotice::NotResponding { .. }
+            | HealthNotice::WrongAccount { .. }
+            | HealthNotice::ForeignLog { .. }
+            | HealthNotice::Challenge { .. } => {}
+        }
+    }
+
+    let (actions, tick_notices) = with_reconnect_book(|book| {
+        book.tick(now_ms, |user_id, watched| {
+            let tracked_now = tracked.iter().find(|p| p.user_id == user_id);
+            let view = views.get(&user_id);
+            let tracked_view = tracked_now.and_then(|p| view.filter(|v| v.pid == p.pid));
+            let watched_view = watched.and_then(|pid| view.filter(|v| v.pid == pid));
+            let watched_exited = match (watched, watched_view) {
+                (None, _) => false,
+                (Some(_), Some(v)) => v.exited,
+                // Sem retrato: só ainda não visto se for o cliente que o
+                // tracker tem agora (acabou de abrir); senão ele já se foi.
+                (Some(pid), None) => tracked_now.map(|p| p.pid) != Some(pid),
+            };
+            ReconnectObservation {
+                enabled: settings.enabled(user_id),
+                auto_rejoin: managed_by_auto_rejoin(&botting, user_id),
+                tracked_pid: tracked_now.map(|p| p.pid),
+                tracked_adopted: tracked_now.is_some_and(|p| p.adopted),
+                // Janela travada não está jogando, mesmo com o log dizendo que entrou.
+                tracked_in_game: tracked_view.is_some_and(|v| v.in_game && !v.not_responding),
+                watched_exited,
+                watched_closed_by_app: watched.is_some_and(platform::windows::was_terminated_by_app),
+                watched_in_game: watched_view.is_some_and(|v| v.in_game && !v.not_responding),
+                watched_log_found: watched_view.is_some_and(|v| v.log_found),
+                watched_drop: watched_view.and_then(|v| v.drop.clone()),
+            }
+        })
+    });
+    out.extend(tick_notices);
+    record_not_attempted_history(app, &not_attempted);
+    publish_reconnect(app, &out);
+
+    for action in actions {
+        let ReconnectAction::Attempt {
+            user_id,
+            attempt,
+            target,
+            check_memory,
+        } = action;
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let outcome = run_reconnect_attempt(&app, user_id, attempt, &target, check_memory).await;
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            let notice = with_reconnect_book(|book| book.attempt_finished(user_id, outcome, now_ms));
+            publish_reconnect(&app, &notice.into_iter().collect::<Vec<_>>());
+        });
+    }
 }
 
 /// O vigia de problemas dos clientes (`ClientTroubleWatch`), entre uma passada e outra.
@@ -1923,8 +2493,345 @@ fn watch_client_troubles(
     watch.observe(&clients, now_ms)
 }
 
+/// Contas por pedido de presença.
+#[cfg(target_os = "windows")]
+const PRESENCE_BATCH: usize = 50;
+/// Confirmações "pela própria conta" por rodada (uma chamada cada).
+#[cfg(target_os = "windows")]
+const PRESENCE_OWN_CHECKS_MAX: usize = 8;
+
+#[cfg(target_os = "windows")]
+#[derive(Default)]
+struct PresencePoll {
+    watch: PresenceWatch,
+    answers: HashMap<i64, PresenceAnswer>,
+    last_poll_ms: i64,
+    in_flight: bool,
+    round: usize,
+}
+
+#[cfg(target_os = "windows")]
+static PRESENCE_POLL: std::sync::LazyLock<std::sync::Mutex<PresencePoll>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(PresencePoll::default()));
+
+/// A passada da presença: quem vigiar, quem caiu, e a próxima pergunta.
+#[cfg(target_os = "windows")]
+fn watch_presence(
+    app: &tauri::AppHandle,
+    tracked: &[platform::windows::TrackedProcess],
+    views: &HashMap<i64, ClientHealthView>,
+    settings: &ReconnectSettings,
+    now_ms: i64,
+) {
+    let on = settings.presence_check;
+    let botting = current_botting_status();
+    let clients: Vec<PresenceClient> = tracked
+        .iter()
+        .map(|p| {
+            let view = views.get(&p.user_id).filter(|v| v.pid == p.pid);
+            PresenceClient {
+                user_id: p.user_id,
+                pid: p.pid,
+                watched: on
+                    && !p.adopted
+                    && settings.enabled(p.user_id)
+                    && !managed_by_auto_rejoin(&botting, p.user_id)
+                    && view.is_some_and(|v| {
+                        v.in_game && !v.not_responding && !v.exited && !v.challenge && v.drop.is_none()
+                    }),
+            }
+        })
+        .collect();
+    let (gone, wanted, round) = {
+        let mut poll = lock_or_recover(&PRESENCE_POLL);
+        let answers = std::mem::take(&mut poll.answers);
+        let gone = poll.watch.observe(&clients, &answers, now_ms);
+        poll.answers = answers;
+        let wanted = poll.watch.wanted();
+        let due = !wanted.is_empty() && !poll.in_flight && now_ms - poll.last_poll_ms >= PRESENCE_POLL_MS;
+        if due {
+            poll.in_flight = true;
+            poll.last_poll_ms = now_ms;
+            poll.round = poll.round.wrapping_add(1);
+        }
+        (gone, due.then_some(wanted), poll.round)
+    };
+    for (user_id, pid) in gone {
+        report_out_of_game(user_id, pid);
+        let line = log_msg!("Roblox says the account is not in a game and the log shows no drop: treating it as a drop");
+        emit_launch_log(app, user_id, "warn", "reconnect", line);
+    }
+    let Some(wanted) = wanted else {
+        return;
+    };
+    // Os cookies saem antes das chamadas (só leitura, sem renovar sessão).
+    let cookies: HashMap<i64, String> = wanted
+        .iter()
+        .filter_map(|uid| get_cookie(app.state::<AccountStore>().inner(), *uid).ok().map(|c| (*uid, c)))
+        .collect();
+    tauri::async_runtime::spawn(async move {
+        let found = fetch_presence_answers(&wanted, &cookies, round).await;
+        let at_ms = chrono::Utc::now().timestamp_millis();
+        let mut poll = lock_or_recover(&PRESENCE_POLL);
+        poll.in_flight = false;
+        poll.answers.retain(|uid, _| wanted.contains(uid));
+        for (user_id, in_game) in found {
+            poll.answers.insert(user_id, PresenceAnswer { in_game, at_ms });
+        }
+    });
+}
+
+/// Uma rodada: um pedido por lote com a primeira conta do lote e, para quem
+/// veio "fora de jogo", a confirmação pela própria conta. Falha é "não sei"
+/// (a conta fica sem resposta nesta rodada). Nunca renova sessão.
+#[cfg(target_os = "windows")]
+async fn fetch_presence_answers(wanted: &[i64], cookies: &HashMap<i64, String>, round: usize) -> Vec<(i64, bool)> {
+    let mut out = Vec::new();
+    let mut doubtful = Vec::new();
+    for chunk in wanted.chunks(PRESENCE_BATCH) {
+        let Some((viewer, cookie)) = chunk.iter().find_map(|uid| cookies.get(uid).map(|c| (*uid, c))) else {
+            continue;
+        };
+        let Ok(list) = api::roblox::get_presence_as(Some(cookie), chunk).await else {
+            continue;
+        };
+        for presence in list.iter().filter(|p| chunk.contains(&p.user_id)) {
+            if presence.user_presence_type == PRESENCE_IN_GAME {
+                out.push((presence.user_id, true));
+            } else if presence.user_id == viewer {
+                // Respondido pela própria conta.
+                out.push((presence.user_id, false));
+            } else {
+                doubtful.push(presence.user_id);
+            }
+        }
+    }
+    if !doubtful.is_empty() {
+        // Rodízio: com mais dúvidas que o teto, cada rodada confere outras.
+        let start = round.wrapping_mul(PRESENCE_OWN_CHECKS_MAX) % doubtful.len();
+        doubtful.rotate_left(start);
+    }
+    for user_id in doubtful.into_iter().take(PRESENCE_OWN_CHECKS_MAX) {
+        let Some(cookie) = cookies.get(&user_id) else {
+            continue;
+        };
+        if let Ok(list) = api::roblox::get_presence_as(Some(cookie), &[user_id]).await {
+            if let Some(presence) = list.iter().find(|p| p.user_id == user_id) {
+                out.push((user_id, presence.user_presence_type == PRESENCE_IN_GAME));
+            }
+        }
+    }
+    out
+}
 
 /// Uma tentativa: internet, ban, o cliente velho da própria conta e o launch
+
+/// normal (pela fila, sem renovar a sessão).
+#[cfg(target_os = "windows")]
+async fn run_reconnect_attempt(
+    app: &tauri::AppHandle,
+    user_id: i64,
+    attempt: u32,
+    target: &ReconnectTarget,
+    check_memory: bool,
+) -> AttemptOutcome {
+    // A fila primeiro, só olhando (local, sem rede): com um lote rodando, a
+    // tentativa espera ele acabar sem bater no Roblox. Antes a sonda de internet
+    // e a leitura de moderação rodavam a cada 5 s durante o lote inteiro.
+    if launch_sequence_reserved() {
+        return AttemptOutcome::Busy;
+    }
+
+    if !roblox_reachable().await {
+        return AttemptOutcome::NoInternet;
+    }
+
+    // Com o Windows sem memória, abrir mais um derruba os outros. Se o cliente
+    // velho da conta ainda está aberto (caixa de erro, travado), fechar ele já
+    // devolve memória: não espera.
+    let old_client_open = platform::windows::tracker()
+        .get_all()
+        .iter()
+        .any(|p| p.user_id == user_id && client_still_open(client_health_of(p.user_id, p.pid).as_ref()));
+    if !old_client_open {
+        let tight = windows_memory_tight_now();
+        if let Some((free_mb, total_mb)) = tight {
+            if check_memory {
+                return AttemptOutcome::LowMemory {
+                    critical: memory_pressure_of(tight) == MemoryPressure::Critical,
+                };
+            }
+            // Esperou o máximo (ou a pessoa pediu "Try now"): abre, e diz por quê.
+            emit_launch_log(
+                app,
+                user_id,
+                "warn",
+                "memory",
+                log_msg!(
+                    "Windows is still low on memory after waiting ({{free}} MB free of {{total}} MB): reconnecting anyway",
+                    free = free_mb,
+                    total = total_mb
+                ),
+            );
+        }
+    }
+
+    // Ban novo costuma vir logo depois de um kick: a 1ª tentativa pergunta de
+    // novo ao Roblox (leitura, sem refresh). Falha da consulta não bloqueia.
+    if attempt == 1 {
+        forget_moderation(user_id);
+    }
+    let status = match cached_moderation(user_id, std::time::Instant::now()) {
+        Some(status) => Some(status),
+        None => fetch_moderation(
+            app.state::<AccountStore>().inner(),
+            Some(app),
+            user_id,
+            api::http_client::client(),
+        )
+        .await
+        .ok(),
+    };
+    if let Some(message) = status.and_then(|s| moderation_block_message(&s, chrono::Utc::now())) {
+        return AttemptOutcome::Stop(ReconnectStopReason::Banned, Some(message));
+    }
+
+    let tracker = platform::windows::tracker();
+    if let Some(current) = tracker.get_all().into_iter().find(|p| p.user_id == user_id) {
+        // Cliente do site nunca é fechado; o que voltou ao jogo sozinho fica.
+        if current.adopted {
+            return AttemptOutcome::Stop(ReconnectStopReason::OpenedOutsideApp, None);
+        }
+        // Travado ("Não respondendo") não voltou: é ele que a tentativa fecha.
+        if client_health_of(user_id, current.pid).is_some_and(|v| v.in_game && !v.not_responding) {
+            return AttemptOutcome::AlreadyInGame;
+        }
+    }
+
+    // A fila primeiro: com outro launch rodando, nada é fechado e a tentativa
+    // volta logo depois, sem gastar a vez.
+    let sequence = match launch_queue_start(app, &[user_id], target.place_id, &target.job_id) {
+        Ok(sequence) => sequence,
+        Err(_) => return AttemptOutcome::Busy,
+    };
+    emit_launch_log(
+        app,
+        user_id,
+        "info",
+        "reconnect",
+        log_msg!("Automatic reconnection: attempt {{attempt}}", attempt = attempt),
+
+    );
+    // Entra pelo jogo e não pelo servidor: a pessoa vê por quê.
+    if let Some(reason) = target.by_game {
+        emit_launch_log(app, user_id, "info", "reconnect", rejoin_by_game_line(reason));
+    }
+
+    // O cliente velho é da própria conta e do app (conferido acima): fecha só
+    // ele, para o novo não brigar com a sessão caída.
+    if let Some(current) = tracker.get_all().into_iter().find(|p| p.user_id == user_id) {
+        if current.adopted {
+            sequence.finish();
+            return AttemptOutcome::Stop(ReconnectStopReason::OpenedOutsideApp, None);
+        }
+        if !tracker.kill_for_user_graceful_async(user_id, 4500).await {
+            let error = RECONNECT_ERROR_OLD_CLIENT_OPEN.to_string();
+            sequence.mark(user_id, LaunchQueueState::Failed, Some(error.clone()));
+            sequence.finish();
+            return AttemptOutcome::Failed(error);
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+
+    let result = launch_roblox_windows(
+        app.clone(),
+        &sequence,
+        app.state::<AccountStore>(),
+        app.state::<SettingsStore>(),
+        app.state::<data::versions::VersionsCatalogStore>(),
+        user_id,
+        target.place_id,
+        target.job_id.clone(),
+        target.launch_data.clone(),
+        false,
+        target.join_vip,
+        target.link_code.clone(),
+        None,
+        // Versão velha: a última resposta da pessoa; a velha só nas primeiras tentativas desta queda.
+        OutdatedPrompt::Unattended { can_ask: true, attempt },
+        // Item 17: a reconexão nunca pergunta e segue o fluxo de hoje.
+        LaunchBuildChoice::default(),
+        false,
+    )
+    .await;
+    if let Err(error) = &result {
+        sequence.mark(user_id, LaunchQueueState::Failed, Some(error.clone()));
+    }
+    sequence.finish();
+    drop(sequence);
+    match result {
+        Ok(()) => match tracker.get_all().into_iter().find(|p| p.user_id == user_id) {
+            Some(p) if !p.adopted => AttemptOutcome::Launched { pid: p.pid },
+            _ => AttemptOutcome::Failed(RECONNECT_ERROR_DID_NOT_START.to_string()),
+        },
+        Err(error) => locked_or_banned(
+            attempt_outcome_for_launch_error(&error),
+            &error,
+            cached_moderation(user_id, std::time::Instant::now()).as_ref(),
+        ),
+    }
+}
+
+/// O 403 "User is moderated" do ticket vem do ban e da trava de captcha. Com o
+/// estado lido do Roblox dizendo `Locked`, a parada da reconexão diz "trava",
+/// não "banida".
+// A reconexão automática só existe na PRO; os testes rodam nas duas edições.
+fn locked_or_banned(outcome: AttemptOutcome, error: &str, known: Option<&ModerationStatus>) -> AttemptOutcome {
+    match outcome {
+        AttemptOutcome::Stop(ReconnectStopReason::Banned, message)
+            if api::auth::is_account_moderated_error(error)
+                && known.is_some_and(|status| status.state == ModerationState::Locked) =>
+        {
+            AttemptOutcome::Stop(ReconnectStopReason::Locked, message)
+        }
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod reconnect_locked_stop_tests {
+    use super::*;
+
+    fn status(state: ModerationState) -> ModerationStatus {
+        ModerationStatus { state, until: None, note: None, punishment: None }
+    }
+
+    fn moderated() -> String {
+        api::auth::account_moderated_error(
+            r#"Failed to get authentication ticket (status 403): {"errors":[{"code":0,"message":"User is moderated"}]}"#,
+        )
+    }
+
+    #[test]
+    fn a_captcha_lock_stops_as_locked_not_banned() {
+        let error = moderated();
+        let outcome = locked_or_banned(attempt_outcome_for_launch_error(&error), &error, Some(&status(ModerationState::Locked)));
+        assert!(matches!(outcome, AttemptOutcome::Stop(ReconnectStopReason::Locked, _)));
+    }
+
+    #[test]
+    fn a_real_ban_or_an_unknown_state_still_stops_as_banned() {
+        let error = moderated();
+        for known in [Some(status(ModerationState::Banned)), None] {
+            let outcome = locked_or_banned(attempt_outcome_for_launch_error(&error), &error, known.as_ref());
+            assert!(matches!(outcome, AttemptOutcome::Stop(ReconnectStopReason::Banned, _)));
+        }
+        // The pre-launch skip ("Skipped: ...") is a ban, whatever the cache says.
+        let skipped = "Skipped: this account is banned.";
+        let outcome = locked_or_banned(attempt_outcome_for_launch_error(skipped), skipped, Some(&status(ModerationState::Locked)));
+        assert!(matches!(outcome, AttemptOutcome::Stop(ReconnectStopReason::Banned, _)));
+    }
+}
 
 #[cfg(test)]
 mod auto_reconnect_tests {
@@ -1963,7 +2870,7 @@ mod auto_reconnect_tests {
 
         let windowing = include_str!("../platform/windows/windowing.rs");
         let place = function_body(windowing, "pub fn place_in_grid(");
-        assert!(place.contains("selected_monitors(&list_monitors(), &request.monitor_indices)"));
+        assert!(place.contains("selected_monitors(&grid_monitor_list(request.style.cover_taskbar), &request.monitor_indices)"));
     }
 
     fn drop_of(kind: DropKind, reason: Option<DropReason>) -> ClientDrop {
@@ -2110,19 +3017,17 @@ mod auto_reconnect_tests {
     fn each_drop_says_why_reconnect_did_not_start_and_the_end_keeps_the_attempts() {
         let mut book = ReconnectBook::new();
         let off = ReconnectDrop { enabled: false, ..dropped(1, 100, lost()) };
-        assert_eq!(book.on_drop_decided(off, T0, true), (None, Some(NotAttempted::Off)));
-        let free = ReconnectDrop { enabled: false, ..dropped(1, 101, lost()) };
-        assert_eq!(book.on_drop_decided(free, T0, false), (None, Some(NotAttempted::NotPro)));
+        assert_eq!(book.on_drop_decided(off, T0), (None, Some(NotAttempted::Off)));
         let site = ReconnectDrop { adopted: true, ..dropped(2, 200, lost()) };
-        assert_eq!(book.on_drop_decided(site, T0, true).1, Some(NotAttempted::OutsideApp));
+        assert_eq!(book.on_drop_decided(site, T0).1, Some(NotAttempted::OutsideApp));
         let rejoin = ReconnectDrop { auto_rejoin: true, ..dropped(3, 300, lost()) };
-        assert_eq!(book.on_drop_decided(rejoin, T0, true).1, Some(NotAttempted::AutoRejoin));
+        assert_eq!(book.on_drop_decided(rejoin, T0).1, Some(NotAttempted::AutoRejoin));
 
         // Entra na reconexão: nada de "não tentou", nem numa segunda linha da mesma queda.
-        let (notice, skipped) = book.on_drop_decided(dropped(4, 400, lost()), T0, true);
+        let (notice, skipped) = book.on_drop_decided(dropped(4, 400, lost()), T0);
         assert!(notice.is_some());
         assert_eq!(skipped, None);
-        assert_eq!(book.on_drop_decided(dropped(4, 400, lost()), T0 + 1, true), (None, None));
+        assert_eq!(book.on_drop_decided(dropped(4, 400, lost()), T0 + 1), (None, None));
 
         // 1ª tentativa falha, a 2ª fica no jogo.
         book.tick(T0 + 10_000, |_, _| open(400));
@@ -2528,7 +3433,11 @@ mod auto_reconnect_tests {
         let mut book = ReconnectBook::new();
         book.on_drop(dropped(1, 100, lost()), T0);
         run_to_attempt(&mut book, T0 + 10_000, 100);
-        assert_eq!(book.attempt_finished(1, AttemptOutcome::Busy, T0 + 10_000), None);
+        // Desde 05/12/2026 a espera pela fila tem nome e uma linha (`reconnect_queue_wait_tests`).
+        assert_eq!(
+            book.attempt_finished(1, AttemptOutcome::Busy, T0 + 10_000),
+            Some(ReconnectNotice::WaitingForLaunchQueue { user_id: 1 })
+        );
         let actions = run_to_attempt(&mut book, T0 + 15_000, 100);
         assert!(matches!(actions[..], [ReconnectAction::Attempt { attempt: 1, .. }]));
     }
@@ -2615,14 +3524,14 @@ mod auto_reconnect_tests {
         let actions = run_to_attempt(&mut book, T0 + 10_000, 100);
         assert!(matches!(actions[..], [ReconnectAction::Attempt { check_memory: true, .. }]));
         assert_eq!(
-            book.attempt_finished(1, AttemptOutcome::LowMemory, T0 + 10_500),
-            Some(ReconnectNotice::LowMemory { user_id: 1 })
+            book.attempt_finished(1, AttemptOutcome::LowMemory { critical: true }, T0 + 10_500),
+            Some(ReconnectNotice::LowMemory { user_id: 1, critical: true })
         );
         assert_eq!(phase(&book, 1), Some("waitingForMemory"));
 
         run_to_attempt(&mut book, T0 + 20_500, 100);
         // Avisa uma vez só, e a tentativa continua a mesma.
-        assert_eq!(book.attempt_finished(1, AttemptOutcome::LowMemory, T0 + 21_000), None);
+        assert_eq!(book.attempt_finished(1, AttemptOutcome::LowMemory { critical: true }, T0 + 21_000), None);
         assert_eq!(book.views()[0].attempt, 1);
 
         let later = T0 + 10_500 + RECONNECT_MEMORY_WAIT_MAX_MS;
@@ -2635,7 +3544,7 @@ mod auto_reconnect_tests {
         let mut book = ReconnectBook::new();
         book.on_drop(dropped(1, 100, lost()), T0);
         run_to_attempt(&mut book, T0 + 10_000, 100);
-        book.attempt_finished(1, AttemptOutcome::LowMemory, T0 + 10_500);
+        book.attempt_finished(1, AttemptOutcome::LowMemory { critical: true }, T0 + 10_500);
         assert!(book.try_now(1, T0 + 11_000));
         let actions = run_to_attempt(&mut book, T0 + 11_000, 100);
         assert!(matches!(actions[..], [ReconnectAction::Attempt { check_memory: false, .. }]));
@@ -2901,17 +3810,19 @@ mod auto_reconnect_tests {
         assert!(reconnect_enabled(Some("false"), false, true), "Nexus AutoRelaunch");
     }
 
-    /// PRO (14/11/2026): sem a licença valendo nenhuma conta reconecta, nem a
-    /// que tem a opção ligada nem a do AutoRelaunch do Nexus.
+    /// Grátis desde 05/12/2026: com ou sem licença (nas duas builds), vale a
+    /// escolha gravada, inclusive a da época do PRO e a do AutoRelaunch do Nexus.
     #[test]
-    fn without_pro_no_account_reconnects() {
-        crate::license::set_test_pro(Some(false));
-        for (field, default, nexus) in [(Some("true"), true, false), (None, true, false), (Some("false"), false, true)] {
-            assert!(!reconnect_enabled_now(field, default, nexus));
+    fn without_a_license_the_saved_choice_decides() {
+        for forced in [Some(false), Some(true), None] {
+            crate::license::set_test_pro(forced);
+            assert!(reconnect_enabled_now(Some("true"), false, false));
+            assert!(reconnect_enabled_now(None, true, false), "the saved default");
+            assert!(!reconnect_enabled_now(Some("false"), true, false));
+            assert!(reconnect_enabled_now(Some("false"), false, true), "Nexus AutoRelaunch");
         }
         crate::license::set_test_pro(None);
     }
-
 }
 
 #[cfg(test)]
@@ -3806,153 +4717,26 @@ mod reconnect_resume_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Sem licença também (grátis desde 05/12/2026): o `RAMReconnect.json`
+    /// gravado na época do PRO é retomado depois da espera.
     #[test]
-    fn it_resumes_only_after_the_start_delay_and_only_with_pro() {
-        assert!(!resume_ready(T0, T0 + RECONNECT_RESUME_DELAY_MS - 1, true));
-        assert!(resume_ready(T0, T0 + RECONNECT_RESUME_DELAY_MS, true));
-        assert!(!resume_ready(T0, T0 + 10 * RECONNECT_RESUME_DELAY_MS, false));
+    fn it_resumes_only_after_the_start_delay() {
+        crate::license::set_test_pro(Some(false));
+        assert!(!resume_ready(T0, T0 + RECONNECT_RESUME_DELAY_MS - 1));
+        assert!(resume_ready(T0, T0 + RECONNECT_RESUME_DELAY_MS));
+        assert!(resume_ready(T0, T0 + 10 * RECONNECT_RESUME_DELAY_MS));
+        crate::license::set_test_pro(None);
     }
 
-    /// Build grátis: o arquivo do PRO nunca é lido nem regravado (dado salvo
-    /// não se perde ao trocar de edição).
-    #[test]
-    fn the_free_build_never_resumes_or_rewrites() {
-        assert!(!resume_ready(T0, i64::MAX / 2, crate::license::is_pro_active()));
-    }
 }
 
-/// A build grátis não leva o laço que reconecta (auditoria de 19/11/2026,
-/// A-06). O que ela faz com uma queda tem de ser igual ao que a passada inteira
-/// fazia sem licença: a recusa do Roblox esfria os lotes e a queda ganha o
-/// porquê no histórico.
+/// A reconexão é grátis nas duas builds desde 05/12/2026 (decisão do dono):
+/// o laço inteiro compila sem a feature `pro` e nenhum passo pede licença.
 #[cfg(test)]
-mod reconnect_free_build_tests {
+mod reconnect_free_unlock_tests {
     use super::*;
 
     const T0: i64 = 1_791_000_000_000;
-
-    fn target() -> ReconnectTarget {
-        ReconnectTarget {
-            place_id: 920_587_237,
-            job_id: "8b1f7c0e-3a52-4d0b-9f6e-1c2d3e4f5a6b".into(),
-            launch_data: String::new(),
-            join_vip: false,
-            link_code: String::new(),
-            private: false,
-            by_game: None,
-        }
-    }
-
-    fn every_trouble() -> Vec<ClientTrouble> {
-        let mut all = vec![ClientTrouble::Hung, ClientTrouble::ClosedWhileLoading, ClientTrouble::JoinFailed { code: None }];
-        for code in [JOIN_REFUSED_CODE, 429, 525, 517, 524, 529, 277, 273, 267, 268, 772, 773, 1] {
-            all.push(ClientTrouble::JoinFailed { code: Some(code) });
-        }
-        all
-    }
-
-    /// O que a passada da PRO faz com um problema de uma conta que não
-    /// reconecta (opção desligada, sem licença): a referência.
-    fn the_full_loop_without_a_license(book: &mut ReconnectBook, trouble: ClientTrouble, to: Option<ReconnectTarget>, auto_rejoin: bool) {
-        let (drop, pace, error, _line) = trouble_drop(trouble, T0);
-        let Some(to) = to else {
-            if pace == AttemptPace::Refused {
-                book.note_refusal(T0);
-            }
-            return;
-        };
-        let input = ReconnectDrop {
-            user_id: 7,
-            pid: Some(4242),
-            adopted: false,
-            drop,
-            enabled: false,
-            auto_rejoin,
-            target: Some(to),
-            pace,
-            error: Some(error.to_string()),
-            never_joined: trouble != ClientTrouble::Hung,
-        };
-        let (notice, _) = book.on_drop_decided(input, T0, false);
-        assert_eq!(notice, None, "{trouble:?}: without a license nothing is scheduled");
-    }
-
-    #[test]
-    fn a_refused_join_is_the_only_trouble_that_cools_launches_down() {
-        let mut refusals = 0;
-        for trouble in every_trouble() {
-            for to in [None, Some(target())] {
-                for auto_rejoin in [false, true] {
-                    let mut full = ReconnectBook::new();
-                    the_full_loop_without_a_license(&mut full, trouble, to.clone(), auto_rejoin);
-                    let mut free = ReconnectBook::new();
-                    if trouble_is_a_refusal(trouble, T0) {
-                        free.note_refusal(T0);
-                    }
-                    assert_eq!(free.refused_until_ms(), full.refused_until_ms(), "{trouble:?} {to:?} {auto_rejoin}");
-                    assert!(full.views().is_empty() && free.views().is_empty(), "{trouble:?}: nobody enters the book");
-                    assert!(!full.is_active() && !free.is_active());
-                }
-            }
-            if trouble_is_a_refusal(trouble, T0) {
-                refusals += 1;
-                // É isto que deixa a grátis não olhar o destino: a recusa nunca
-                // vem com um motivo de parar de vez.
-                assert_eq!(final_stop_of(&trouble_drop(trouble, T0).0), None, "{trouble:?}");
-            }
-        }
-        assert_eq!(refusals, 3, "403, 429 and 525");
-        let mut book = ReconnectBook::new();
-        book.note_refusal(T0);
-        assert_eq!(batch_refusal_wait_ms(book.refused_until_ms(), T0), RECONNECT_REFUSAL_COOLDOWN_SECS[0] * 1_000);
-    }
-
-    #[test]
-    fn the_free_reason_matches_the_books_answer() {
-        let dropped = |auto_rejoin: bool, adopted: bool| ReconnectDrop {
-            user_id: 7,
-            pid: Some(4242),
-            adopted,
-            drop: ClientDrop {
-                kind: DropKind::Disconnected,
-                reason: Some(DropReason::Other),
-                code: Some(277),
-                message: None,
-                since_ms: T0,
-            },
-            enabled: false,
-            auto_rejoin,
-            target: Some(target()),
-            pace: AttemptPace::Normal,
-            error: None,
-            never_joined: false,
-        };
-        for auto_rejoin in [false, true] {
-            for adopted in [false, true] {
-                let mut book = ReconnectBook::new();
-                let (notice, why) = book.on_drop_decided(dropped(auto_rejoin, adopted), T0, false);
-                assert_eq!(notice, None);
-                assert_eq!(why, Some(not_attempted_without_pro(auto_rejoin, adopted)), "{auto_rejoin} {adopted}");
-                assert_eq!(book.refused_until_ms(), 0, "a plain drop cools nothing down");
-            }
-        }
-        assert_eq!(not_attempted_without_pro(false, false), NotAttempted::NotPro);
-        assert_eq!(not_attempted_without_pro(true, true), NotAttempted::AutoRejoin);
-        assert_eq!(not_attempted_without_pro(false, true), NotAttempted::OutsideApp);
-    }
-
-    /// Build grátis: a opção gravada nunca liga a reconexão e os dois botões
-    /// são moldes (não recebem o `AppHandle` nem mexem no livro).
-    #[test]
-    fn the_free_build_never_reconnects_whatever_is_saved() {
-        for forced in [Some(true), Some(false), None] {
-            crate::license::set_test_pro(forced);
-            assert!(!reconnect_enabled_now(Some("true"), true, true));
-            assert!(!stop_auto_reconnect(7));
-            assert!(!retry_auto_reconnect(7));
-        }
-        crate::license::set_test_pro(None);
-    }
 
     fn production() -> String {
         // CRLF: a CI (runner Windows) faz checkout assim.
@@ -3960,13 +4744,65 @@ mod reconnect_free_build_tests {
         source.split("\n#[cfg(test)]\nmod auto_reconnect_tests {").next().unwrap().to_string()
     }
 
-    /// O item que começa em `start`, até o `}` de coluna zero.
-    fn item<'a>(source: &'a str, start: &str) -> &'a str {
-        let from = source.find(start).unwrap_or_else(|| panic!("{start} is gone"));
-        let body = &source[from..];
-        &body[..body.find("\n}\n").expect("end of the item")]
+    /// Sem licença, uma queda de conta com a opção ligada entra na reconexão
+    /// (agenda a tentativa), e a desligada diz "desligada", não "sem PRO".
+    #[test]
+    fn a_drop_is_scheduled_without_a_license() {
+        crate::license::set_test_pro(Some(false));
+        let drop = |user_id: i64, enabled: bool| ReconnectDrop {
+            user_id,
+            pid: Some(4242),
+            adopted: false,
+            drop: ClientDrop {
+                kind: DropKind::Disconnected,
+                reason: Some(DropReason::Other),
+                code: Some(277),
+                message: None,
+                since_ms: T0,
+            },
+            enabled,
+            auto_rejoin: false,
+            target: Some(ReconnectTarget {
+                place_id: 920_587_237,
+                job_id: "8b1f7c0e-3a52-4d0b-9f6e-1c2d3e4f5a6b".into(),
+                launch_data: String::new(),
+                join_vip: false,
+                link_code: String::new(),
+                private: false,
+                by_game: None,
+            }),
+            pace: AttemptPace::Normal,
+            error: None,
+            never_joined: false,
+        };
+        let mut book = ReconnectBook::new();
+        let enabled = reconnect_enabled_now(Some("true"), false, false);
+        let (notice, skipped) = book.on_drop_decided(drop(7, enabled), T0);
+        assert!(notice.is_some(), "an enabled drop is scheduled without a license");
+        assert_eq!(skipped, None);
+        let (notice, skipped) = book.on_drop_decided(drop(8, false), T0);
+        assert_eq!((notice, skipped), (None, Some(NotAttempted::Off)));
+        crate::license::set_test_pro(None);
     }
 
+    /// Pelo fonte: nada do laço depende da feature `pro` nem da licença.
+    #[test]
+    fn the_reconnect_loop_compiles_into_both_builds() {
+        let production = production();
+        assert!(!production.contains("feature = \"pro\""));
+        assert!(!production.contains(concat!("is_pro", "_active")));
+        assert!(!production.contains(concat!("require", "_pro")));
+        for item in [
+            "pub(crate) fn reconnect_after_health_tick(",
+            "async fn run_reconnect_attempt(",
+            "fn resume_saved_reconnects(",
+            "fn persist_reconnects(",
+            "fn stop_auto_reconnect(app: tauri::AppHandle, user_id: i64)",
+            "fn retry_auto_reconnect(app: tauri::AppHandle, user_id: i64)",
+        ] {
+            assert_eq!(production.matches(item).count(), 1, "{item}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -4113,5 +4949,325 @@ mod reconnect_presence_tests {
         // Conta que sumiu do tracker é esquecida.
         watch.observe(&[], &HashMap::new(), t + 20 * POLL);
         assert!(watch.wanted().is_empty());
+    }
+}
+
+/// Relato de 05/12/2026 (24 contas em 3 VIPs): a fila de presets segurou a
+/// fila de launch por ~45 min e cada conta que caiu ficou em "attempt 1 in
+/// 10 s" sem mais nada no Console, com a tela dizendo "Reconnecting". A
+/// tentativa voltava `Busy` a cada 5 s em silêncio, e cada volta ainda batia
+/// no Roblox (internet + moderação): uma dessas sondas estourou o tempo com o
+/// PC carregado e virou "No internet" com 18 clientes jogando.
+#[cfg(test)]
+mod reconnect_queue_wait_tests {
+    use super::*;
+
+    const T0: i64 = 1_791_000_000_000;
+
+    fn lost() -> ClientDrop {
+        ClientDrop {
+            kind: DropKind::Disconnected,
+            reason: Some(DropReason::ConnectionLost),
+            code: Some(256),
+            message: None,
+            since_ms: T0,
+        }
+    }
+
+    fn dropped(user_id: i64, pid: u32) -> ReconnectDrop {
+        ReconnectDrop {
+            user_id,
+            pid: Some(pid),
+            adopted: false,
+            drop: lost(),
+            enabled: true,
+            auto_rejoin: false,
+            target: Some(ReconnectTarget {
+                place_id: 1,
+                job_id: "vip:abc".into(),
+                launch_data: String::new(),
+                join_vip: true,
+                link_code: String::new(),
+                private: true,
+                by_game: None,
+            }),
+            pace: AttemptPace::Normal,
+            error: None,
+            never_joined: false,
+        }
+    }
+
+    fn open(_: i64, pid: Option<u32>) -> ReconnectObservation {
+        ReconnectObservation {
+            enabled: true,
+            tracked_pid: pid,
+            watched_log_found: true,
+            ..Default::default()
+        }
+    }
+
+    fn phase(book: &ReconnectBook, user_id: i64) -> Option<&'static str> {
+        book.views().into_iter().find(|v| v.user_id == user_id).map(|v| v.phase)
+    }
+
+    fn attempted(actions: &[ReconnectAction]) -> Vec<i64> {
+        actions
+            .iter()
+            .map(|a| match a {
+                ReconnectAction::Attempt { user_id, .. } => *user_id,
+            })
+            .collect()
+    }
+
+    /// O trecho de `source` que começa em `start` e vai até o fim da função.
+    fn function_body<'a>(source: &'a str, start: &str) -> &'a str {
+        let from = source.find(start).unwrap_or_else(|| panic!("{start} sumiu"));
+        let body = &source[from..];
+        &body[..body.find("\n}\n").expect("fim da função")]
+    }
+
+    #[test]
+    fn a_busy_launch_queue_is_a_waiting_reason_said_once_on_screen_and_in_the_console() {
+        let mut book = ReconnectBook::new();
+        book.on_drop(dropped(1, 100), T0);
+        book.tick(T0 + 10_000, open);
+        assert_eq!(
+            book.attempt_finished(1, AttemptOutcome::Busy, T0 + 10_000),
+            Some(ReconnectNotice::WaitingForLaunchQueue { user_id: 1 })
+        );
+        assert_eq!(phase(&book, 1), Some("waitingForLaunchQueue"));
+        // A linha do Console (nas duas builds desde 05/12/2026).
+        {
+            let (level, line) = reconnect_console_line(&ReconnectNotice::WaitingForLaunchQueue { user_id: 1 });
+            assert_eq!(level, "info");
+            assert!(line.render().contains("launch queue"), "{}", line.render());
+        }
+
+        // Continua conferindo, sem repetir a linha e sem gastar tentativa.
+        let mut now = T0 + 10_000;
+        for step in 1..=20 {
+            now += RECONNECT_QUEUE_STAGGER_MS;
+            let actions = book.tick(now, open).0;
+            assert_eq!(attempted(&actions), vec![1], "poll {step}");
+            assert_eq!(book.attempt_finished(1, AttemptOutcome::Busy, now), None, "poll {step}");
+        }
+        assert_eq!(book.views()[0].attempt, 1);
+
+        // A fila soltou: a tentativa sai e a espera acaba.
+        now += RECONNECT_QUEUE_STAGGER_MS;
+        book.tick(now, open);
+        assert!(matches!(
+            book.attempt_finished(1, AttemptOutcome::Launched { pid: 300 }, now + 5_000),
+            Some(ReconnectNotice::Relaunched { attempt: 1, .. })
+        ));
+        assert_eq!(phase(&book, 1), Some("checking"));
+
+        // Uma nova espera pela fila, depois de uma tentativa que falhou, avisa de novo.
+        let mut again = ReconnectBook::new();
+        again.on_drop(dropped(1, 100), T0);
+        again.tick(T0 + 10_000, open);
+        again.attempt_finished(1, AttemptOutcome::Busy, T0 + 10_000);
+        let due = again.views()[0].next_attempt_at_ms.unwrap();
+        again.tick(due, open);
+        again.attempt_finished(1, AttemptOutcome::Failed("x".into()), due);
+        let due = again.views()[0].next_attempt_at_ms.unwrap();
+        assert_eq!(attempted(&again.tick(due, open).0), vec![1]);
+        assert_eq!(
+            again.attempt_finished(1, AttemptOutcome::Busy, due),
+            Some(ReconnectNotice::WaitingForLaunchQueue { user_id: 1 })
+        );
+    }
+
+    /// O relatório do usuário (Report a problem de 05/12/2026), quedas #2-#9:
+    /// oito contas caem entre 17:40:15 e 17:53:43 com um lote de presets
+    /// segurando a fila até ~17:56, e todas terminaram "Stopped by the person
+    /// after 1 attempt" (ele desistiu de esperar). Replay com os horários do
+    /// relatório: cada uma diz na hora que espera a fila, nenhuma gasta
+    /// tentativa, e quando a fila solta todas reabrem, uma por vez.
+    #[test]
+    fn the_reported_evening_replays_waiting_with_a_reason_then_all_reconnect() {
+        let at = |h: i64, m: i64, sec: i64| T0 + ((h * 60 + m) * 60 + sec) * 1_000;
+        let drops = [
+            (9, at(17, 40, 15)),
+            (8, at(17, 41, 18)),
+            (7, at(17, 45, 36)),
+            (6, at(17, 45, 42)),
+            (5, at(17, 47, 20)),
+            (4, at(17, 50, 10)),
+            (3, at(17, 50, 15)),
+            (2, at(17, 53, 43)),
+        ];
+        let queue_free_at = at(17, 56, 5);
+        let mut book = ReconnectBook::new();
+        let mut waiting_said: Vec<i64> = Vec::new();
+        let mut relaunched: Vec<(i64, i64)> = Vec::new();
+        let mut now = drops[0].1;
+        while now < queue_free_at + 15 * 60_000 && relaunched.len() < drops.len() {
+            for (id, when) in drops {
+                if when == now {
+                    book.on_drop(dropped(id, 100 + id as u32), now);
+                }
+            }
+            for id in attempted(&book.tick(now, open).0) {
+                let outcome = if now < queue_free_at {
+                    AttemptOutcome::Busy
+                } else {
+                    AttemptOutcome::Launched { pid: 900 + id as u32 }
+                };
+                match book.attempt_finished(id, outcome, now) {
+                    Some(ReconnectNotice::WaitingForLaunchQueue { user_id }) => waiting_said.push(user_id),
+                    Some(ReconnectNotice::Relaunched { user_id, attempt }) => {
+                        assert_eq!(attempt, 1, "no attempt spent while the queue was busy");
+                        relaunched.push((user_id, now));
+                    }
+                    Some(other) => panic!("unexpected {other:?}"),
+                    None => {}
+                }
+            }
+            if now < queue_free_at {
+                for (id, when) in drops {
+                    if when + 10_000 < now {
+                        assert_eq!(phase(&book, id), Some("waitingForLaunchQueue"), "account {id} says why it waits");
+                    }
+                }
+            }
+            now += 1_000;
+        }
+        waiting_said.sort_unstable();
+        assert_eq!(waiting_said, vec![2, 3, 4, 5, 6, 7, 8, 9], "one line each, said once");
+        assert_eq!(relaunched.len(), 8, "{relaunched:?}");
+        for pair in relaunched.windows(2) {
+            assert!(pair[1].1 - pair[0].1 >= RECONNECT_QUEUE_STAGGER_MS);
+        }
+        assert!(relaunched.last().unwrap().1 - queue_free_at <= 8 * RECONNECT_QUEUE_STAGGER_MS);
+    }
+
+    /// Quando a fila solta, as contas que esperavam não pedem o ticket todas
+    /// juntas (é o que vira 429/captcha): uma por vez, com intervalo.
+    #[test]
+    fn accounts_waiting_for_the_queue_leave_it_one_at_a_time() {
+        let mut book = ReconnectBook::new();
+        for id in 1..=3 {
+            book.on_drop(dropped(id, 100 + id as u32), T0);
+        }
+        let first = book.tick(T0 + 10_000, open).0;
+        assert_eq!(attempted(&first), vec![1, 2, 3], "the first try is not held back");
+        for id in 1..=3 {
+            book.attempt_finished(id, AttemptOutcome::Busy, T0 + 10_000);
+        }
+        let mut now = T0 + 10_000;
+        let mut launched = Vec::new();
+        while launched.len() < 3 && now < T0 + 600_000 {
+            now += 1_000;
+            for id in attempted(&book.tick(now, open).0) {
+                launched.push((id, now));
+                // A fila está livre agora: cada tentativa abre.
+                book.attempt_finished(id, AttemptOutcome::Launched { pid: 900 + id as u32 }, now);
+            }
+        }
+        assert_eq!(launched.len(), 3, "{launched:?}");
+        for pair in launched.windows(2) {
+            assert!(pair[1].1 - pair[0].1 >= RECONNECT_QUEUE_STAGGER_MS, "spaced out: {launched:?}");
+        }
+    }
+
+    #[test]
+    fn while_waiting_for_the_queue_the_account_is_still_watched() {
+        // Voltou sozinha ao jogo.
+        let mut book = ReconnectBook::new();
+        book.on_drop(dropped(1, 100), T0);
+        book.tick(T0 + 10_000, open);
+        book.attempt_finished(1, AttemptOutcome::Busy, T0 + 10_000);
+        assert_eq!(book.on_recovered(1), Some(ReconnectNotice::BackByItself { user_id: 1 }));
+
+        // A pessoa fechou o cliente que caiu.
+        let mut book = ReconnectBook::new();
+        book.on_drop(dropped(1, 100), T0);
+        book.tick(T0 + 10_000, open);
+        book.attempt_finished(1, AttemptOutcome::Busy, T0 + 10_000);
+        let (_, notices) = book.tick(T0 + 12_000, |_, _| ReconnectObservation {
+            watched_exited: true,
+            ..open(1, Some(100))
+        });
+        assert_eq!(
+            notices,
+            vec![ReconnectNotice::Stopped { user_id: 1, reason: ReconnectStopReason::ClosedByUser }]
+        );
+
+        // Vai para o disco, e "Try now" não fura a fila (outra sequência não roda junto).
+        let mut book = ReconnectBook::new();
+        book.on_drop(dropped(1, 100), T0);
+        book.tick(T0 + 10_000, open);
+        book.attempt_finished(1, AttemptOutcome::Busy, T0 + 10_000);
+        assert_eq!(book.saved_entries().len(), 1);
+        assert!(!book.try_now(1, T0 + 11_000));
+        assert!(book.is_active());
+    }
+
+    /// A tentativa olha a fila (local, sem rede) antes de qualquer pedido ao
+    /// Roblox: com a fila ocupada, nada de sonda de internet nem moderação.
+    #[test]
+    fn the_attempt_checks_the_launch_queue_before_any_request_to_roblox() {
+        let attempt = function_body(include_str!("reconnect.rs"), "async fn run_reconnect_attempt(");
+        let peek = attempt.find("launch_sequence_reserved()").expect("peek at the queue");
+        let probe = attempt.find("roblox_reachable(").expect("internet probe");
+        let moderation = attempt.find("fetch_moderation(").expect("moderation read");
+        assert!(peek < probe && peek < moderation);
+    }
+
+    /// Uma sonda que estourou o tempo não é "sem internet": só quando todas
+    /// falham e nenhum cliente do app está jogando.
+    #[test]
+    fn no_internet_needs_every_probe_to_fail_and_no_client_playing() {
+        assert!(internet_seems_up(&[true], 0));
+        assert!(internet_seems_up(&[false, true], 0), "one timeout among answers");
+        assert!(internet_seems_up(&[false, false, false], 18), "clients are playing");
+        assert!(!internet_seems_up(&[false, false, false], 0));
+        assert!(internet_seems_up(&[], 0), "nothing probed: never park");
+    }
+
+    /// Relato de 06/12/2026: com ~2,1 GB livres (apertada, não crítica) a
+    /// reconexão esperou os 5 min inteiros e entrou bem depois. Apertada
+    /// espera até 1 min; crítica (abaixo de 1 GB) até 5 min.
+    #[test]
+    fn tight_memory_waits_a_minute_and_critical_memory_waits_five() {
+        let mut book = ReconnectBook::new();
+        book.on_drop(dropped(1, 100), T0);
+        book.tick(T0 + 10_000, open);
+        assert_eq!(
+            book.attempt_finished(1, AttemptOutcome::LowMemory { critical: false }, T0 + 10_000),
+            Some(ReconnectNotice::LowMemory { user_id: 1, critical: false })
+        );
+        let check = |actions: Vec<ReconnectAction>| match actions.as_slice() {
+            [ReconnectAction::Attempt { check_memory, .. }] => *check_memory,
+            other => panic!("{other:?}"),
+        };
+        let due = T0 + 10_000 + RECONNECT_MEMORY_RETRY_MS;
+        assert!(check(book.tick(due, open).0), "still waiting");
+        // Passa a crítica: avisa de novo e o teto vai a 5 min.
+        assert_eq!(
+            book.attempt_finished(1, AttemptOutcome::LowMemory { critical: true }, due),
+            Some(ReconnectNotice::LowMemory { user_id: 1, critical: true })
+        );
+        let after_a_minute = T0 + 10_000 + RECONNECT_MEMORY_WAIT_TIGHT_MAX_MS + RECONNECT_MEMORY_RETRY_MS;
+        assert!(check(book.tick(after_a_minute, open).0), "critical keeps waiting past a minute");
+        book.attempt_finished(1, AttemptOutcome::LowMemory { critical: false }, after_a_minute);
+        let cap = T0 + 10_000 + RECONNECT_MEMORY_WAIT_MAX_MS;
+        assert!(!check(book.tick(cap, open).0), "never more than 5 minutes");
+
+        // Só apertada: abre depois de 1 min.
+        let mut book = ReconnectBook::new();
+        book.on_drop(dropped(1, 100), T0);
+        book.tick(T0 + 10_000, open);
+        book.attempt_finished(1, AttemptOutcome::LowMemory { critical: false }, T0 + 10_000);
+        let minute = T0 + 10_000 + RECONNECT_MEMORY_WAIT_TIGHT_MAX_MS;
+        assert!(!check(book.tick(minute, open).0));
+    }
+
+    /// Esperou o máximo pela memória e abre mesmo assim: a pessoa vê por quê.
+    #[test]
+    fn opening_after_the_memory_wait_cap_says_so() {
+        let attempt = function_body(include_str!("reconnect.rs"), "async fn run_reconnect_attempt(");
+        assert!(attempt.contains("still low on memory after"));
     }
 }

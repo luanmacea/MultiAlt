@@ -6,8 +6,11 @@ import {
   Download,
   Eye,
   Gauge,
+  House,
+  Keyboard,
   Lock,
   Package,
+  Power,
   Repeat,
   Rocket,
   Server,
@@ -15,6 +18,7 @@ import {
   Sparkles,
   Stethoscope,
   Users,
+  Zap,
 } from "lucide-react";
 import { ENABLE_ACCOUNT_GENERATOR } from "../../featureFlags";
 
@@ -26,6 +30,12 @@ import { ENABLE_ACCOUNT_GENERATOR } from "../../featureFlags";
  * do INI é a mesma (ver docs/features/settings.md).
  */
 export type TabId =
+  // Itens 4, 5, 15 e 18 do lote de referência (06/12/2026): a página
+  // abre na Home, e Startup, Performance e Shortcuts juntam o que estava espalhado.
+  | "home"
+  | "startup"
+  | "performance"
+  | "shortcuts"
   | "launch"
   | "keep-in-game"
   | "accounts"
@@ -39,12 +49,16 @@ export type TabId =
   | "isolation" | "versions" | "optimization";
 
 const ALL_TABS: TabId[] = [
+  "home",
+  "startup",
   "launch",
   "keep-in-game",
+  "performance",
   "accounts",
   "privacy",
-  "updates",
+  "shortcuts",
   "app",
+  "updates",
   "backups",
   "checks",
   "developer",
@@ -75,25 +89,45 @@ export interface TabDef {
    * separadas na barra — a lista tem 13 itens e sem grupo nada se destacava.
    */
   advanced?: boolean;
+  /**
+   * Grupo do dia a dia na barra (06/12/2026): Play (jogar), You (contas e
+   * privacidade) e App. A Home fica solta no topo; as técnicas em `advanced`.
+   */
+  group?: SettingsNavGroup;
 }
+
+export type SettingsNavGroup = "play" | "you" | "app";
+
+/** Título de cada grupo da barra (chave de tradução, inglês). */
+export const NAV_GROUP_LABEL: Record<SettingsNavGroup, string> = {
+  play: "Play",
+  you: "You",
+  app: "App",
+};
 
 const ICON = { size: 16, strokeWidth: 1.75 } as const;
 
 export const SETTINGS_TABS: TabDef[] = [
   // Nomes em sentence case, como no resto do app.
-  { id: "launch", label: "Launch", icon: <Rocket {...ICON} /> },
-  { id: "keep-in-game", label: "Keep in game", icon: <Repeat {...ICON} /> },
+  // A tela inicial: o essencial (configuração pronta, desempenho, compartilhar).
+  { id: "home", label: "Home", icon: <House {...ICON} /> },
+  { id: "startup", label: "Startup", icon: <Power {...ICON} />, group: "play" },
+  { id: "launch", label: "Launch", icon: <Rocket {...ICON} />, group: "play" },
+  { id: "keep-in-game", label: "Keep in game", icon: <Repeat {...ICON} />, group: "play" },
+  // Opções de desempenho fáceis de achar (item 4): antes só na última seção técnica.
+  { id: "performance", label: "Performance", icon: <Zap {...ICON} />, group: "play" },
   // Os avisos no Discord saíram daqui para a página Discord alerts (27/10/2026).
-  { id: "accounts", label: "Accounts", icon: <Users {...ICON} /> },
-  { id: "privacy", label: "Privacy & security", icon: <Lock {...ICON} /> },
-  { id: "updates", label: "Updates", icon: <Download {...ICON} /> },
-  { id: "app", label: "App", icon: <AppWindow {...ICON} /> },
-  // Fecha o grupo do dia a dia: backup é o que salva o usuário quando algo dá
-  // errado, e como diálogo aberto por "Manage" na antiga Misc ninguém o achava.
-  { id: "backups", label: "Backups", icon: <DatabaseBackup {...ICON} /> },
+  { id: "accounts", label: "Accounts", icon: <Users {...ICON} />, group: "you" },
+  { id: "privacy", label: "Privacy & security", icon: <Lock {...ICON} />, group: "you" },
+  { id: "shortcuts", label: "Shortcuts", icon: <Keyboard {...ICON} />, group: "you" },
+  { id: "app", label: "App", icon: <AppWindow {...ICON} />, group: "app" },
+  { id: "updates", label: "Updates", icon: <Download {...ICON} />, group: "app" },
+  // Backup é o que salva o usuário quando algo dá errado; como diálogo aberto
+  // por "Manage" na antiga Misc ninguém o achava.
+  { id: "backups", label: "Backups", icon: <DatabaseBackup {...ICON} />, group: "app" },
   // Os checklists do launch e do navegador de login juntos (26/10/2026): um
   // ficava em Launch e o outro em Accounts, e eram difíceis de achar.
-  { id: "checks", label: "Checks", icon: <Stethoscope {...ICON} /> },
+  { id: "checks", label: "Checks and cleanup", icon: <Stethoscope {...ICON} />, group: "app" },
   { id: "developer", label: "Developer", icon: <Code {...ICON} />, advanced: true },
   {
     id: "webserver",

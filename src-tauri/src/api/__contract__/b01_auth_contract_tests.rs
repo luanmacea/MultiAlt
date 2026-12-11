@@ -82,7 +82,7 @@ async fn the_csrf_token_comes_from_the_ticket_endpoint_header() {
 }
 
 #[tokio::test]
-async fn the_ticket_request_carries_csrf_negotiation_and_the_game_referer() {
+async fn the_ticket_request_carries_csrf_negotiation_and_the_site_referer() {
     let server = mock_server().await;
     mount_csrf("b01-ticket", "csrf-b01-ticket").await;
     Mock::given(method("POST"))
@@ -90,7 +90,8 @@ async fn the_ticket_request_carries_csrf_negotiation_and_the_game_referer() {
         .and(header("cookie", cookie_of("b01-ticket")))
         .and(header("x-csrf-token", "csrf-b01-ticket"))
         .and(header("RBXAuthenticationNegotiation", "1"))
-        .and(header("referer", format!("{}/games/2753915549/Blox-Fruits", crate::api::endpoints::host("www")).as_str()))
+        // 06/12/2026: o Referer é a página inicial do site, não mais o Blox Fruits fixo.
+        .and(header("referer", format!("{}/", crate::api::endpoints::host("www")).as_str()))
         .respond_with(ResponseTemplate::new(200).insert_header("rbx-authentication-ticket", "B01-TICKET"))
         .mount(server)
         .await;

@@ -6,9 +6,11 @@ import { getVersion } from "@tauri-apps/api/app";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { IS_PRO_BUILD } from "../../pro/edition";
 import { REPO_URL } from "../../repo";
-import { TEST_BUILD_LABEL, titleVersion } from "../../buildInfo";
+import { TEST_BUILD_LABEL, appTitle, titleVersion } from "../../buildInfo";
 import { Tooltip } from "../ui/Tooltip";
 import { AppMark } from "./AppMark";
+import { SessionStrip } from "./titlebar/SessionStrip";
+import { AppLinks } from "./titlebar/AppLinks";
 
 /** O logotipo é o ícone do app (o mesmo do exe); mora em AppMark.tsx e segue exportado daqui. */
 export { AppMark };
@@ -119,10 +121,23 @@ export function TitleBar({
   controlsHidden = false,
   readTraySetting = true,
   showRepoButton = true,
+  sessionStrip = false,
+  appLinks = false,
 }: {
   controlsHidden?: boolean;
   readTraySetting?: boolean;
   showRepoButton?: boolean;
+  /**
+   * Faixa com as contas em jogo, CPU/RAM do PC, Anti-AFK e Organizar janelas
+   * (06/12/2026). Só a barra da janela principal; some junto com os controles.
+   */
+  sessionStrip?: boolean;
+  /**
+   * Atalhos do app (PRO/Plans, What's new, Help, Discord, GitHub com a estrela),
+   * que saíram do rodapé da barra lateral (07/12/2026). Só a janela principal já
+   * aberta: tela de senha e carregamento ficam só com o GitHub.
+   */
+  appLinks?: boolean;
 }) {
   const t = useTr();
   const [version, setVersion] = useState<string | null>(null);
@@ -141,6 +156,15 @@ export function TitleBar({
   }, []);
 
   const shownVersion = titleVersion(version, TEST_BUILD_LABEL);
+  const name = appTitle(TEST_BUILD_LABEL);
+
+  // Só a build de teste muda o título do SO (a release segue com o do tauri.conf.json).
+  useEffect(() => {
+    if (name === "MultiAlt") return;
+    void getCurrentWindow()
+      .setTitle(IS_PRO_BUILD ? `${name} PRO` : name)
+      .catch(() => {});
+  }, [name]);
 
   const openRepository = () => {
     invoke("open_repo_url").catch(() => {
@@ -156,34 +180,60 @@ export function TitleBar({
     // `dir="ltr"` fixo: no árabe o resto da tela espelha, mas a barra de título
     // segue a do Windows (marca à esquerda; minimizar, maximizar e fechar à
     // direita, nessa ordem).
-    <header dir="ltr" className="theme-titlebar relative z-40 flex h-9 shrink-0 select-none items-stretch border-b">
-      <div data-window-drag="" onMouseDown={dragWindow} className="flex min-w-0 items-center gap-2 ps-3 pe-2">
+    // Coluna da marca com mínimo = o próprio conteúdo: o nome nunca quebra em
+    // duas linhas nem é empurrado pela faixa do meio (que encolhe e corta o
+    // texto). Estreita, somem primeiro o subtítulo (< 1400 px desde 07/12/2026, quando os atalhos do app vieram para a direita) e o rótulo de
+    // build de teste (< 1100 px; o nome já diz TESTE).
+    // A coluna dos botões também tem como mínimo o próprio conteúdo (07/12/2026, quando os atalhos do app vieram para
+    // cá): estreita, quem encolhe é a faixa do meio, nunca minimizar/maximizar/fechar.
+    <header dir="ltr" className="theme-titlebar relative z-40 grid h-9 shrink-0 select-none grid-cols-[minmax(min-content,1fr)_minmax(0,auto)_minmax(min-content,1fr)] items-stretch border-b">
+      <div data-window-drag="" onMouseDown={dragWindow} className="flex min-w-0 items-center gap-2 overflow-hidden ps-3 pe-2">
         <AppMark size={20} />
-        <span className="text-[15px] font-extrabold tracking-tight text-[color:var(--titlebar-ink)]">MultiAlt</span>
+        <span data-testid="titlebar-name" className="text-[15px] font-extrabold tracking-tight shrink-0 whitespace-nowrap text-[color:var(--titlebar-ink)]">{name}</span>
         {IS_PRO_BUILD ? (
           <span data-testid="titlebar-pro" className="ui-pro-mark">
             PRO
           </span>
         ) : null}
         {shownVersion ? (
-          <span data-testid="titlebar-version" className="text-[12px] tabular-nums opacity-80">
+          <span
+            data-testid="titlebar-version"
+            className={`shrink-0 whitespace-nowrap text-[12px] tabular-nums opacity-80 ${
+              TEST_BUILD_LABEL ? "max-[68.75rem]:hidden" : ""
+            }`}
+          >
             {shownVersion}
           </span>
         ) : null}
-        <span aria-hidden="true" data-testid="titlebar-sep" className="hidden text-[12px] opacity-50 sm:inline">
+        <span aria-hidden="true" data-testid="titlebar-sep" className="hidden shrink-0 text-[12px] opacity-50 min-[87.5rem]:inline">
           ·
         </span>
-        <span className="hidden truncate text-[12px] opacity-80 sm:inline">Roblox Account Manager</span>
+        <span data-testid="titlebar-subtitle" className="hidden min-w-0 truncate whitespace-nowrap text-[12px] opacity-80 min-[87.5rem]:inline">
+          Roblox Account Manager
+        </span>
       </div>
 
-      <div data-window-drag="" onMouseDown={dragWindow} className="min-w-0 flex-1" />
+      {/* O meio é da faixa (centralizada na janela); sem ela a coluna fica vazia. */}
+      {/* `overflow-hidden`: numa janela estreita a faixa é cortada, nunca passa por cima dos ícones da direita. O relatório
+          de uso é `position: fixed` e não é cortado. */}
+      <div className="flex min-w-0 items-stretch justify-center overflow-hidden">
+        {sessionStrip && !controlsHidden ? <SessionStrip /> : null}
+      </div>
+
+      <div className="flex min-w-0 items-stretch justify-end">
+      <div data-window-drag="" onMouseDown={dragWindow} className="min-w-[24px] flex-1" />
 
       <div
         className={`flex items-stretch overflow-hidden transition-[max-width,opacity] duration-200 ${
-          controlsHidden ? "pointer-events-none max-w-0 opacity-0" : "max-w-[240px] opacity-100"
+          controlsHidden ? "pointer-events-none max-w-0 opacity-0" : "max-w-[480px] opacity-100"
         }`}
       >
-        {showRepoButton ? (
+        {appLinks ? (
+          <>
+            <AppLinks version={version} unreachable={controlsHidden} />
+            <span aria-hidden="true" className="my-2.5 me-1 ms-0.5 w-px bg-[var(--hairline)]" />
+          </>
+        ) : showRepoButton ? (
           <ChromeButton label={repoLabel} onClick={openRepository} unreachable={controlsHidden}>
             <Github size={15} />
           </ChromeButton>
@@ -201,6 +251,7 @@ export function TitleBar({
         <ChromeButton label={closeLabel} onClick={actions.close} danger unreachable={controlsHidden}>
           <X size={16} />
         </ChromeButton>
+      </div>
       </div>
     </header>
   );

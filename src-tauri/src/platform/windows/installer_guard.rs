@@ -100,6 +100,78 @@ pub fn stop_installer(pid: u32) -> bool {
     still_installer && kill_process(pid).is_ok()
 }
 
+// ── Trava do instalador na pasta da versão escolhida (D1, auditoria 06/12) ──
+//
+// O "No" do "Update Roblox?" abre uma build já instalada em `Roblox\Versions`.
+// Uma pasta criada pelo instalador do próprio Roblox traz o
+// `RobloxPlayerInstaller.exe`; um cliente velho dali pode rodá-lo, e ele fecha
+// **todos** os clientes abertos. Antes de abrir essa build, o app abre cada
+// instalador da pasta sem compartilhamento: enquanto o arquivo estiver preso,
+// o Windows recusa executá-lo ou copiá-lo. Nada é apagado nem renomeado: a
+// trava some sozinha quando o app solta o arquivo (nenhum cliente aberto) ou
+// quando o app fecha.
+
+/// Instaladores do Roblox Player soltos na pasta `dir` (só o primeiro nível).
+pub fn installers_in_dir(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut found: Vec<std::path::PathBuf> = entries
+        .flatten()
+        .filter(|entry| entry.file_type().map(|t| t.is_file()).unwrap_or(false))
+        .filter(|entry| is_roblox_player_installer_name(&entry.file_name().to_string_lossy()))
+        .map(|entry| entry.path())
+        .collect();
+    found.sort();
+    found
+}
+
+/// Os instaladores que o app segura agora (arquivo aberto sem compartilhamento).
+static LOCKED_INSTALLERS: std::sync::Mutex<Vec<(std::path::PathBuf, std::fs::File)>> = std::sync::Mutex::new(Vec::new());
+
+fn open_without_sharing(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new().read(true).share_mode(0).open(path)
+}
+
+/// Prende cada instalador da pasta `dir`. `Ok(n)`: n instaladores presos
+/// (0 = a pasta não tem nenhum, nada a proteger). `Err`: algum não deu para
+/// prender (sem permissão, ou já rodando) — abrir essa build pode fechar os
+/// outros clientes.
+pub fn lock_installers_in_dir(dir: &std::path::Path) -> Result<usize, String> {
+    let installers = installers_in_dir(dir);
+    let mut locked = LOCKED_INSTALLERS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut failed = Vec::new();
+    for path in &installers {
+        if locked.iter().any(|(held, _)| held == path) {
+            continue;
+        }
+        match open_without_sharing(path) {
+            Ok(file) => locked.push((path.clone(), file)),
+            Err(error) => failed.push(format!("{}: {}", path.display(), error)),
+        }
+    }
+    if failed.is_empty() {
+        Ok(installers.len())
+    } else {
+        Err(failed.join("; "))
+    }
+}
+
+/// Solta todos os instaladores presos. Chamado quando não há mais cliente do
+/// Roblox aberto (o guarda do instalador).
+pub fn release_installer_locks() -> usize {
+    let mut locked = LOCKED_INSTALLERS.lock().unwrap_or_else(|e| e.into_inner());
+    let count = locked.len();
+    locked.clear();
+    count
+}
+
+/// Algum instalador preso agora?
+pub fn has_installer_locks() -> bool {
+    !LOCKED_INSTALLERS.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+}
+
 #[cfg(test)]
 mod win_installer_guard_tests {
     use super::*;
@@ -130,6 +202,56 @@ mod win_installer_guard_tests {
         ] {
             assert!(!is_roblox_player_installer_name(name), "{name}");
         }
+    }
+
+    /// Uma pasta como a que o instalador do Roblox cria em `Roblox\Versions`:
+    /// o cliente e o instalador lado a lado.
+    fn roblox_installer_made_folder(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("multialt-kept-build-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("RobloxPlayerBeta.exe"), b"client").unwrap();
+        std::fs::write(dir.join("RobloxPlayerInstaller.exe"), b"installer").unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_folder_made_by_the_roblox_installer_has_its_installer_locked_until_released() {
+        let dir = roblox_installer_made_folder("lock");
+        let installer = dir.join("RobloxPlayerInstaller.exe");
+        assert_eq!(installers_in_dir(&dir), vec![installer.clone()]);
+        assert_eq!(lock_installers_in_dir(&dir), Ok(1));
+        // Preso: nem abrir para ler (o que executar e copiar precisam) passa.
+        assert!(std::fs::File::open(&installer).is_err(), "the installer must not be readable while locked");
+        assert!(std::fs::copy(&installer, dir.join("copy.exe")).is_err(), "nor copied to Temp");
+        // O cliente da pasta continua livre.
+        assert!(std::fs::File::open(dir.join("RobloxPlayerBeta.exe")).is_ok());
+        // Prender de novo não duplica.
+        assert_eq!(lock_installers_in_dir(&dir), Ok(1));
+        assert!(release_installer_locks() >= 1);
+        assert!(std::fs::File::open(&installer).is_ok(), "released when no client is open");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_folder_without_the_installer_has_nothing_to_lock() {
+        let dir = std::env::temp_dir().join(format!("multialt-kept-build-app-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("RobloxPlayerBeta.exe"), b"client").unwrap();
+        assert_eq!(lock_installers_in_dir(&dir), Ok(0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_installer_that_cannot_be_locked_is_reported() {
+        let dir = roblox_installer_made_folder("busy");
+        let installer = dir.join("RobloxPlayerInstaller.exe");
+        // Outro processo já com o arquivo aberto sem compartilhar (como um instalador rodando).
+        let other = open_without_sharing(&installer).unwrap();
+        assert!(lock_installers_in_dir(&dir).is_err());
+        drop(other);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

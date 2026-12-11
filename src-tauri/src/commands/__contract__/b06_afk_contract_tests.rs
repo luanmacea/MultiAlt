@@ -31,7 +31,8 @@ fn b06_afk_base_keys_are_this_vocabulary_in_this_order() {
         ["Enter", "Tab", "Backspace", "Delete", "Insert", "Home", "End", "PageUp", "PageDown", "Up", "Down", "Left", "Right"]
             .map(String::from),
     );
-    expected.extend((1..=12).map(|n| format!("F{n}")));
+    // F13 joined on 06/12/2026 (reference item 12): a key no common keyboard has and the game ignores.
+    expected.extend((1..=13).map(|n| format!("F{n}")));
     expected.extend((0..=9).map(|n| format!("Numpad{n}")));
     expected.extend(["Ctrl", "Shift", "Alt"].map(String::from));
     assert_eq!(get_afk_keys().unwrap(), expected);
@@ -201,6 +202,7 @@ fn b06_afk_status_without_a_session() {
             "active",
             "clickX",
             "clickY",
+            "initialPressAt",
             "intervalMaxSeconds",
             "intervalSeconds",
             "key",

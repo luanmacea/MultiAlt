@@ -52,6 +52,8 @@ include!("windows/process.rs");
 include!("windows/launch.rs");
 // Avisos do launch (ideia 41): handler do protocolo e processo da bandeja.
 include!("windows/launch_warnings.rs");
+// Handler `roblox-player:`/`roblox:`: guarda antes de apagar build e reparo ao abrir.
+include!("windows/protocol_handler.rs");
 // Instalador do Roblox: achar, segurar, soltar (ideia 61).
 include!("windows/installer_guard.rs");
 // O "quem entrou por último" do Roblox no appStorage.json (ideia 63).
@@ -60,18 +62,28 @@ include!("windows/external_clients.rs");
 
 // ── Versões, client settings, isolamento ─────────────────────────────────────
 include!("windows/versions.rs");
+// A lista de terceiros de hashes de builds: só por clique (decisão de 09/12/2026).
+include!("windows/third_party_versions.rs");
 include!("windows/client_settings.rs");
 include!("windows/settings_restore.rs");
+// Configurações avançadas do Roblox (lista permitida; aplicar no launch é PRO).
+include!("windows/advanced_client_settings.rs");
 include!("windows/isolation.rs");
 
 // ── Janelas, foco, entrada e desempenho ─────────────────────────────────────
 include!("windows/windowing.rs");
+// Vaga fixa / fora da grade / preencher por conta e o "desfazer arrumação".
+include!("windows/grid_rules.rs");
 include!("windows/optimization.rs");
+// Controle de CPU por cliente: modo de eficiência e núcleos (commands/cpu_control.rs).
+include!("windows/cpu_policy.rs");
 include!("windows/focus_follow.rs");
 include!("windows/input.rs"); // SendInput do AFK: tecla e clique
 include!("windows/hidden_focus.rs");
 include!("windows/live_audio.rs");
 include!("windows/memory_trim.rs");
+// Miniaturas DWM (Live PRO e preview grátis da Sessão), com dono.
+include!("windows/dwm_thumbs.rs");
 
 // ── Leitura do sistema e avisos ──────────────────────────────────────────────
 // Medição de uso das janelas (commands/usage_report.rs): só lê.
@@ -83,9 +95,17 @@ include!("windows/notify.rs");
 // Checkup das janelas (página Window management): só lê.
 include!("windows/window_checkup.rs");
 include!("windows/clipboard.rs");
+// Caixa do Windows de salvar/abrir .txt (as notas).
+include!("windows/file_dialog.rs");
+// Mods: clientes do Roblox abertos de uma pasta de versão (só lê).
+include!("windows/folder_processes.rs");
 include!("windows/power.rs");
 // Easy setup: CPU e placa de vídeo pelo registro (commands/pc_specs.rs).
 include!("windows/pc_specs.rs");
+// Settings › Checks and cleanup: processos presos e tamanho da limpeza (só lê).
+include!("windows/cleanup_scan.rs");
+// Cartão "Roblox client": atualização disponível e baixar a build nova numa pasta nova.
+include!("windows/roblox_client_card.rs");
 // Captura de janela: a foto da pré-visualização (AFK e gravações) e a
 // automação Python (docs/features/python-automation.md).
 #[cfg(feature = "window-snapshot")]

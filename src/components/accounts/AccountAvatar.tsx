@@ -1,7 +1,8 @@
 import type { CSSProperties, ReactNode } from "react";
-import { User } from "lucide-react";
+import { Crown, User } from "lucide-react";
 import { useStore } from "../../store";
-import type { Account } from "../../types";
+import { isMainAccount, type Account } from "../../types";
+import { useTr } from "../../i18n/text";
 import { accountInitial, hideAccountAvatar } from "../../utils/accountName";
 import type { AccountStatusTone } from "../../utils/accountStatus";
 import { STATUS_COLORS, type StatusKind } from "./StatusBadge";
@@ -75,6 +76,7 @@ export function AccountAvatar({
   zoomOnHover?: boolean;
 }) {
   const store = useStore();
+  const t = useTr();
   const avatarUrl = store.avatarUrls?.get(account.UserID);
   const hidden = hideAccountAvatar(store);
 
@@ -129,6 +131,19 @@ export function AccountAvatar({
       <span className="acct-ph-face">{face}</span>
       {dot}
       {badges}
+      {/* Coroa da conta principal (`Fields.MainAccount`, no máximo uma). Na
+          pilha do grupo fechado não cabe. */}
+      {size !== "stack" && isMainAccount(account) ? (
+        <span
+          role="img"
+          aria-label={t("Main account")}
+          title={t("Main account")}
+          data-testid={`main-account-crown-${account.UserID}`}
+          className="absolute -top-1.5 -end-1 z-[2] grid place-items-center rounded-full bg-[var(--surface-raised)] p-[2px] text-amber-400 shadow-sm"
+        >
+          <Crown size={size === "row" ? 10 : 13} strokeWidth={2.4} aria-hidden="true" />
+        </span>
+      ) : null}
     </span>
   );
 }

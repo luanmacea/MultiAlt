@@ -113,7 +113,8 @@ async fn launch(ctx: &Ctx, account: &Account, request: LaunchRequest) -> Result<
     let dir = windows::client_dir(windows::client_source(use_old_join, false), "").await;
     let known_dir = (!dir.trim().is_empty()).then_some(dir.as_str());
     // Only the global "Normal" profile: per-account exceptions do not apply here.
-    let _ = crate::patch_client_settings_for_launch(settings, crate::LaunchClientProfile::Normal, None, known_dir);
+    let window = crate::patch_client_settings_for_launch(settings, crate::LaunchClientProfile::Normal, None, known_dir);
+    crate::report_web_launch_settings(user_id, &window);
 
     if settings.get_bool("General", "EnableMultiRbx") {
         windows::set_singleton_reservation_enabled(settings.get_bool("General", "ReserveSingletonEvent"));
@@ -178,7 +179,12 @@ async fn launch(ctx: &Ctx, account: &Account, request: LaunchRequest) -> Result<
             &link_code,
             is_teleport,
         );
-        windows::launch_url(&url).await
+        let fallbacks_before = windows::protocol_fallback_count();
+        let opened = windows::launch_url(&url).await;
+        if opened.is_ok() && windows::protocol_fallback_count() != fallbacks_before {
+            crate::record_client_settings_notes(Some(user_id), &[crate::ClientSettingsNote::RobloxPlayerFallback]);
+        }
+        opened
     };
     opened.map_err(|e| Answer::server_error(format!("Failed to launch: {e}")))?;
 

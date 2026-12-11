@@ -45,7 +45,9 @@ describe("Settings › Launch in the free build", () => {
     render(<Harness />);
     const ask = await screen.findByRole("switch", { name: "Ask to turn on Multi Roblox when opening several accounts" });
     expect(ask).toHaveAttribute("aria-checked", "true");
-    expect(screen.queryByTestId("pro-badge")).toBeNull();
+    // O único selo da aba é o da opção PRO travada (esperar o PC assentar).
+    const locked = screen.getByTestId("pro-locked-setting-launch-settle");
+    for (const badge of screen.queryAllByTestId("pro-badge")) expect(locked.contains(badge)).toBe(true);
     // Free neighbours stay.
     expect(screen.getByText("Multi Roblox")).toBeInTheDocument();
     expect(screen.getByText("Check Bans Before Launch")).toBeInTheDocument();
@@ -76,5 +78,21 @@ describe("Settings › Launch in the free build", () => {
       expect(invokeMock).toHaveBeenCalledWith("update_setting", { section: "General", key: "AskEnableMultiRbx", value: "false" })
     );
     expect(openUpgradeDialog).not.toHaveBeenCalled();
+  });
+});
+
+describe("Settings › Launch › Wait for the PC to settle (free build)", () => {
+  it("shows the option locked with the PRO badge, never hidden, and opens the upgrade", async () => {
+    render(<Harness />);
+    const locked = await screen.findByTestId("pro-locked-setting-launch-settle");
+    expect(locked).toHaveTextContent("Wait for the PC to settle before the next account");
+    expect(locked.querySelector('[data-testid="pro-badge"]')).not.toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Unlock with PRO" }));
+    expect(openUpgradeDialog).toHaveBeenCalledWith("launch_settle");
+  });
+
+  it("keeps the retry limit free", async () => {
+    render(<Harness />);
+    expect(await screen.findByLabelText("Automatic retries before giving up")).not.toBeDisabled();
   });
 });

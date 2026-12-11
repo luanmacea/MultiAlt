@@ -161,6 +161,19 @@ export function WindowGridSection() {
           label="Remove window borders in the grid"
           description="Grid windows lose their title bar and border so they sit edge to edge. Also applies to the Arrange in grid button; turning this off gives the borders back."
         />
+        {/* Lote RAM+, onda 2: as duas desligadas por padrão. */}
+        <Toggle
+          checked={general?.GridCoverTaskbar === "true"}
+          onChange={(v) => void store.updateSetting("General", "GridCoverTaskbar", String(v))}
+          label="Cover the taskbar"
+          description="The grid uses the whole screen, including the strip under the taskbar, so bigger cells fit. The taskbar stays on top of the windows."
+        />
+        <Toggle
+          checked={general?.GridKeepInSlots === "true"}
+          onChange={(v) => void store.updateSetting("General", "GridKeepInSlots", String(v))}
+          label="Keep windows in their cells"
+          description="A grid window that comes back to the front (restored, un-maximized or clicked) away from its cell goes back to its cell. A window you drag stays where you drop it until it comes back to the front."
+        />
         <div className="set-row">
           <div className="set-row-text">
             <label htmlFor={gapId} className="set-row-label">

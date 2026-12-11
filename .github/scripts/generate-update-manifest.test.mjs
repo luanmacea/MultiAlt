@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { cpSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pushManifests } from "./generate-update-manifest.mjs";
@@ -28,6 +28,31 @@ function withRemote(run) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
+/**
+ * Um remoto que já tem a 3.0.1 publicada, feito uma vez só: cada `pushManifests` são ~10 processos do git, e repetir a
+ * primeira publicação em cada teste fazia a pasta estourar os 15 s com a máquina cheia. Os testes que precisam do
+ * ponto de partida copiam a pasta em vez de publicar de novo.
+ */
+let seeded;
+beforeAll(() => {
+  seeded = mkdtempSync(path.join(tmpdir(), "multialt-seed-"));
+  const bare = path.join(seeded, "remote.git");
+  execFileSync("git", ["init", "--quiet", "--bare", "-b", "main", bare]);
+  pushManifests({ remote: bare, version: "3.0.1", entries: entries("3.0.1") });
+});
+afterAll(() => rmSync(seeded, { recursive: true, force: true }));
+
+/** Como `withRemote`, mas o remoto já começa com a 3.0.1. */
+function withSeededRemote(run) {
+  const dir = mkdtempSync(path.join(tmpdir(), "multialt-remote-"));
+  try {
+    const bare = path.join(dir, "remote.git");
+    cpSync(path.join(seeded, "remote.git"), bare, { recursive: true });
+    return run(bare, dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 const git = (bare, ...args) => execFileSync("git", ["--git-dir", bare, ...args], { encoding: "utf8" });
 
 describe("pushManifests", () => {
@@ -46,15 +71,13 @@ describe("pushManifests", () => {
     }));
 
   it("is idempotent: the same manifests again make no commit", () =>
-    withRemote((bare) => {
-      pushManifests({ remote: bare, version: "3.0.1", entries: entries("3.0.1") });
+    withSeededRemote((bare) => {
       pushManifests({ remote: bare, version: "3.0.1", entries: entries("3.0.1") });
       expect(git(bare, "rev-list", "--count", "update-manifests").trim()).toBe("1");
     }));
 
   it("a new version adds exactly one more commit touching all four channels", () =>
-    withRemote((bare) => {
-      pushManifests({ remote: bare, version: "3.0.1", entries: entries("3.0.1") });
+    withSeededRemote((bare) => {
       pushManifests({ remote: bare, version: "3.0.2", entries: entries("3.0.2") });
       expect(git(bare, "rev-list", "--count", "update-manifests").trim()).toBe("2");
       const changed = git(bare, "diff", "--name-only", "update-manifests~1", "update-manifests").trim().split("\n");

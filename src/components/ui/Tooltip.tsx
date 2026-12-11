@@ -1,10 +1,17 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { HOVER_CLOSE_DELAY_MS } from "./hoverClose";
 
 /**
  * Dica do app em volta de um elemento. Abre quando o ponteiro para em cima (ou
  * na hora, pelo foco do teclado) e é desenhada num portal no `<body>`, para não
  * ser cortada por contêiner com rolagem.
+ *
+ * O mouse saindo não a fecha na hora (dono, 07/12/2026): fecha
+ * `HOVER_CLOSE_DELAY_MS` depois, e voltar ao gatilho cancela. Com `interactive`
+ * a dica recebe o ponteiro e fica aberta enquanto ele está em cima dela (para
+ * dica que se lê com calma ou tem algo para clicar); sem ele, o clique passa
+ * por ela. Uma dica por vez: abrir outra fecha a anterior na hora.
  *
  * O invólucro leva `data-app-tooltip`: o `TitleTooltipHost` vê o marcador e não
  * desenha uma segunda dica para um `title=` lá dentro.
@@ -19,10 +26,16 @@ interface TooltipProps {
   delayMs?: number;
   showArrow?: boolean;
   anchor?: "wrap" | "contents";
+  /** A dica recebe o ponteiro e fica aberta enquanto ele está em cima. */
+  interactive?: boolean;
 }
 
 /** Quantas dicas do app estão abertas e quando a última fechou (entre todas). */
-const shared = { openCount: 0, lastClosedAt: Number.NEGATIVE_INFINITY };
+const shared: { openCount: number; lastClosedAt: number; closeCurrent: (() => void) | null } = {
+  openCount: 0,
+  lastClosedAt: Number.NEGATIVE_INFINITY,
+  closeCurrent: null,
+};
 const WARM_MS = 250;
 const EDGE = 12;
 const FLIP_ROOM = 56;
@@ -76,6 +89,7 @@ export function Tooltip({
   delayMs = 350,
   showArrow = false,
   anchor = "wrap",
+  interactive = false,
 }: TooltipProps) {
   const wrapperRef = useRef<HTMLSpanElement>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -90,12 +104,20 @@ export function Tooltip({
   };
 
   // Conta as abertas e marca a hora do fechamento (inclusive ao desmontar).
+  // Uma por vez: a que abre fecha a que ainda estava no respiro de fechamento.
   useEffect(() => {
     if (!open) return;
     shared.openCount += 1;
+    const closeMe = () => {
+      cancelPending();
+      setOpen(false);
+    };
+    if (shared.closeCurrent) shared.closeCurrent();
+    shared.closeCurrent = closeMe;
     return () => {
       shared.openCount -= 1;
       shared.lastClosedAt = Date.now();
+      if (shared.closeCurrent === closeMe) shared.closeCurrent = null;
     };
   }, [open]);
 
@@ -133,7 +155,19 @@ export function Tooltip({
     setOpen(false);
   };
 
+  const hideSoon = () => {
+    cancelPending();
+    timerRef.current = setTimeout(() => {
+      timerRef.current = null;
+      setOpen(false);
+    }, HOVER_CLOSE_DELAY_MS);
+  };
+
   const onPointerEnter = () => {
+    if (open) {
+      cancelPending();
+      return;
+    }
     const warm = shared.openCount > 0 || Date.now() - shared.lastClosedAt <= WARM_MS;
     if (delayMs <= 0 || warm) {
       show();
@@ -158,7 +192,7 @@ export function Tooltip({
         data-app-tooltip=""
         className={anchor === "contents" ? "contents" : "inline-flex"}
         onMouseEnter={onPointerEnter}
-        onMouseLeave={hide}
+        onMouseLeave={open ? hideSoon : hide}
         onFocus={show}
         onBlur={onBlur}
       >
@@ -167,13 +201,15 @@ export function Tooltip({
       {open &&
         createPortal(
           <div
-            className="pointer-events-none fixed z-[200]"
+            className={`${interactive ? "" : "pointer-events-none "}fixed z-[200]`}
             style={{
               left: placement?.x ?? 0,
               top: placement?.y ?? 0,
               transform: SHIFT[tipSide],
               opacity: placement ? 1 : 0,
             }}
+            onMouseEnter={interactive ? cancelPending : undefined}
+            onMouseLeave={interactive ? hideSoon : undefined}
           >
             <div
               role="tooltip"

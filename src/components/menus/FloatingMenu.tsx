@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useEscapeStack } from "../../hooks/useEscapeStack";
+import { revealItem } from "../ui/fitToViewport";
 
 /**
  * Menu flutuante de botão direito (jogos, favoritos, servidores, aba Webview).
@@ -8,6 +9,9 @@ import { useEscapeStack } from "../../hooks/useEscapeStack";
  * com um clique fora, e devolve o foco a quem o tinha. Não fecha sozinho ao
  * escolher um item: quem chama decide (os menus da Server List embrulham cada
  * escolha num "escolher e fechar").
+ *
+ * Tem teto de altura (a janela menos as margens) e rola por dentro: em janela
+ * baixa ou com zoom do Windows, os itens de baixo continuam alcançáveis.
  */
 export type MenuTone = "primary" | "danger" | "warn";
 
@@ -31,6 +35,7 @@ export function moveFocusWithArrows(event: KeyboardEvent<HTMLElement>) {
   else if (key === "ArrowDown") next = at === -1 || at === last ? 0 : at + 1;
   else next = at <= 0 ? last : at - 1;
   items[next].focus();
+  revealItem(items[next]);
 }
 
 function fitInside(start: number, size: number, room: number): number {
@@ -99,7 +104,7 @@ export function FloatingMenu({
       tabIndex={-1}
       data-testid={testId}
       className="ui-menu ui-menu-floating fixed z-[60] animate-scale-in"
-      style={{ left: spot.left, top: spot.top }}
+      style={{ left: spot.left, top: spot.top, maxHeight: `calc(100vh - ${2 * EDGE}px)`, overflowY: "auto" }}
       onContextMenu={(event) => event.preventDefault()}
       onKeyDown={moveFocusWithArrows}
     >

@@ -50,4 +50,14 @@ describe("MultiRobloxConfirm", () => {
     await waitFor(() => expect(confirmMock).toHaveBeenCalled());
     expect(confirmMock.mock.calls[0][2]?.note).toContain("the accounts still waiting in the queue do not open");
   });
+  // D1 (auditoria 06/12/2026): a versão escolhida não teve o instalador bloqueado; um "não" deixa só esta conta fora.
+  it("asks before opening a chosen Roblox version whose installer could not be blocked", async () => {
+    promptAnswers.confirm = false;
+    await mount();
+    await act(async () => emitTauriEvent("multi-roblox-confirm", { kind: "kept-build-installer", programs: "version-abc" }));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("answer_multi_roblox_confirm", { allow: false }));
+    expect(confirmMock.mock.calls[0][0]).toContain("version-abc");
+    expect(confirmMock.mock.calls[0][0]).toContain("may close the other open Roblox windows");
+    expect(confirmMock.mock.calls[0][2]?.note).toContain("only this account");
+  });
 });

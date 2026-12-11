@@ -14,8 +14,11 @@ import { invokeMock, resetTauriMocks, setInvokeHandler } from "../../../test-uti
 
 /**
  * Ideia 75 (02/12/2026): um cliente travou colando o hash que o executor pedia. Agora ele escolhe o executor numa
- * lista (a do weao.xyz, que o app já usa para as versões) e a versão vem sozinha.
+ * lista de terceiros e a versão vem sozinha. Desde 09/12/2026 (decisão do dono) a lista só é pedida quando a pessoa
+ * clica para carregá-la: abrir Settings › Versions não fala com ninguém além do Roblox.
  */
+const LOAD = "Load the executor list";
+
 const LIST: ExecutorChoice[] = [
   { name: "Alpha", versionHash: "version-a6be0dc9d0dd480e", upToDate: true },
   { name: "Volt", versionHash: "version-2c6fd5e09aaf4cfa", upToDate: false },
@@ -65,6 +68,7 @@ describe("ExecutorVersion — choosing the executor", () => {
   it("installs, sets as default and keeps the build of an executor that needs an older Roblox", async () => {
     backend(() => LIST);
     render(<Harness />);
+    await userEvent.click(await screen.findByRole("button", { name: LOAD }));
     await userEvent.click(await screen.findByRole("button", { name: "Your executor" }));
     await userEvent.click(screen.getByRole("button", { name: "Volt" }));
     await waitFor(() =>
@@ -94,6 +98,7 @@ describe("ExecutorVersion — choosing the executor", () => {
   it("installs nothing for an executor that runs on the current Roblox", async () => {
     backend(() => LIST);
     render(<Harness />);
+    await userEvent.click(await screen.findByRole("button", { name: LOAD }));
     await userEvent.click(await screen.findByRole("button", { name: "Your executor" }));
     await userEvent.click(screen.getByRole("button", { name: "Alpha" }));
     expect(await screen.findByText(/Alpha runs on the current Roblox/)).toBeInTheDocument();
@@ -105,6 +110,7 @@ describe("ExecutorVersion — choosing the executor", () => {
       throw new Error("offline");
     });
     render(<Harness />);
+    await userEvent.click(await screen.findByRole("button", { name: LOAD }));
     expect(await screen.findByText(/executor list is not available/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Your executor" })).not.toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Version or folder" })).toBeInTheDocument();
@@ -114,9 +120,24 @@ describe("ExecutorVersion — choosing the executor", () => {
     stored = { Versions: { ExecutorName: "Volt", ExecutorVersionHash: "version-1111111111111111" } };
     backend(() => LIST);
     render(<Harness />);
+    await userEvent.click(await screen.findByRole("button", { name: LOAD }));
     const prompt = await screen.findByTestId("executor-change");
     expect(prompt).toHaveTextContent("Volt now needs Roblox");
     await userEvent.click(screen.getByRole("button", { name: "Not now" }));
     await waitFor(() => expect(screen.queryByTestId("executor-change")).not.toBeInTheDocument());
+  });
+
+  it("never asks for the third-party list on mount, even with an executor already chosen", async () => {
+    stored = { Versions: { ExecutorName: "Volt", ExecutorVersionHash: "version-1111111111111111" } };
+    backend(() => LIST);
+    render(<Harness />);
+    expect(await screen.findByRole("textbox", { name: "Version or folder" })).toBeInTheDocument();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "versions_executor_list")).toHaveLength(0);
+    expect(screen.queryByTestId("executor-change")).not.toBeInTheDocument();
+    // Só o clique pede, uma vez.
+    await userEvent.click(screen.getByRole("button", { name: LOAD }));
+    await screen.findByRole("button", { name: "Your executor" });
+    expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "versions_executor_list")).toHaveLength(1);
   });
 });

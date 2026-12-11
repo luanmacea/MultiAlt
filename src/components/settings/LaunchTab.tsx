@@ -9,10 +9,15 @@ import { WarningBadge } from "../ui/WarningBadge";
 import { BootstrapperBuildSetting } from "./launch/BootstrapperBuildSetting";
 import { MultiRobloxPromptToggle } from "./launch/MultiRobloxPromptToggle";
 import { isWindowsUserAgent } from "./settingsParts";
-import { SettingRow, SettingsPane } from "./settingsLayout";
+import { IS_PRO_BUILD } from "../../pro/edition";
+import { ProLockedSetting } from "../../pro/ProLockedSetting";
+type LaunchSettleSettings = any; const LaunchSettleSettings: any = undefined;
+import { SettingRow, SettingsCallout, SettingsPane } from "./settingsLayout";
 
-/** Espelha `MIN_JOIN_GAP_SECS` em `commands/launch.rs`: abaixo disso nada muda. */
-const MIN_JOIN_DELAY_SECONDS = 8;
+/** Espelha `MIN_JOIN_GAP_SECS` em `commands/launch.rs` (piso técnico, item 14). */
+const MIN_JOIN_DELAY_SECONDS = 1;
+/** Abaixo disto a tela avisa (mais captchas), sem nunca recusar o valor. */
+const JOIN_DELAY_WARN_BELOW = 6;
 /** O teto do campo "Account Join Delay" (o "top" do aleatório vai até 120). */
 const MAX_JOIN_DELAY_SECONDS = 60;
 
@@ -121,14 +126,20 @@ export function LaunchTab({ s }: { s: UseSettingsReturn }) {
         description={
           serialLaunch
             ? "Not used while “Launch one account at a time” is on. It applies again when you turn that off."
-            : "Roblox rejects logins that arrive too close together, so 8 seconds is the floor."
+            : "Time between two accounts. Below 6 seconds, Roblox may show more captchas or refuse logins."
         }
         disabled={serialLaunch}
         min={MIN_JOIN_DELAY_SECONDS}
         max={MAX_JOIN_DELAY_SECONDS}
-        step={0.5}
+        step={1}
         suffix="sec"
       />
+      {/* Item 14 (dono, 06/12): só avisa; o valor salvo vale do jeito que está. */}
+      {!serialLaunch && joinDelay < JOIN_DELAY_WARN_BELOW && (
+        <SettingsCallout>
+          {t("Under 6 seconds between accounts: expect more captchas or refused logins. The launch still goes on.")}
+        </SettingsCallout>
+      )}
       {/* Opção Random (docs/features/random-timing.md): o campo de cima vira o
           mínimo, e cada espera entre duas contas sorteia um tempo até este teto. */}
       <Toggle
@@ -152,7 +163,7 @@ export function LaunchTab({ s }: { s: UseSettingsReturn }) {
           description="The longest wait. At or below the delay above, the wait stays fixed."
           min={MIN_JOIN_DELAY_SECONDS}
           max={120}
-          step={0.5}
+          step={1}
           suffix="sec"
         />
       )}
@@ -167,9 +178,21 @@ export function LaunchTab({ s }: { s: UseSettingsReturn }) {
           description={
             serialLaunch
               ? "Not used while “Launch one account at a time” is on. It applies again when you turn that off."
-              : "Doesn't wait out the whole delay above: never sooner than 8 seconds, at most 20 (or the delay, if longer)."
+              : "Doesn't wait out the whole delay above once the account is in the game: at most 20 seconds (or the delay, if longer)."
           }
           disabled={serialLaunch}
+        />
+      )}
+      {/* Esperar o PC assentar (PRO, commands/launch_settle.rs; onda 3 do lote
+          RAM+): espera mole com teto, nunca recusa o launch. Desligado por
+          padrão. A grátis mostra a opção travada, com o selo. */}
+      {isWindows && IS_PRO_BUILD && <LaunchSettleSettings s={s} />}
+      {isWindows && !IS_PRO_BUILD && (
+        <ProLockedSetting
+          feature="launch_settle"
+          testId="pro-locked-setting-launch-settle"
+          label="Wait for the PC to settle before the next account"
+          description="After each account opens, the queue waits until the PC's CPU and memory drop under the limits below. Past the time limit it launches anyway and says so in the launch log. Stop queue ends the wait."
         />
       )}
       {/* Conta errada na fila (client_health.rs, `WrongAccountQueue` em
@@ -189,6 +212,19 @@ export function LaunchTab({ s }: { s: UseSettingsReturn }) {
           }
         />
       )}
+
+      <Divider />
+      <SectionLabel>When a launch fails</SectionLabel>
+      {/* commands/launch_retry.rs (decisão D4): só as tentativas automáticas da
+          fila e do Auto Rejoin; a reconexão (PRO) continua sem limite. */}
+      <NumberField
+        value={s.getNumber("General", "LaunchRetryLimit", 0)}
+        onChange={(v) => s.setNumber("General", "LaunchRetryLimit", v)}
+        label="Automatic retries before giving up"
+        description="How many times the launch queue and Auto Rejoin try an account again on their own before giving up on it. 0 = no limit. Reconnecting accounts that drop always keeps trying."
+        min={0}
+        max={50}
+      />
 
       <Divider />
       <SectionLabel>Before each launch</SectionLabel>

@@ -42,7 +42,7 @@ describe("SectionLabel", () => {
   it("settings: an h3.set-heading with text, aside, hint and badge", () => {
     render(
       <Settings>
-        <SectionLabel description="What this block does." aside={<span>Takes effect at the next launch</span>} proFeature="memory_limit">
+        <SectionLabel description="What this block does." aside={<span>Takes effect at the next launch</span>} proFeature="background_windows">
           Memory
         </SectionLabel>
       </Settings>,
@@ -50,7 +50,7 @@ describe("SectionLabel", () => {
     const heading = screen.getByRole("heading", { level: 3 });
     expect(cls(heading)).toContain("set-heading");
     expect(cls(within(heading).getByText("Memory"))).toContain("set-heading-text");
-    expect(within(heading).getByTestId("pro-badge")).toHaveAttribute("data-pro-feature", "memory_limit");
+    expect(within(heading).getByTestId("pro-badge")).toHaveAttribute("data-pro-feature", "background_windows");
     const aside = within(heading).getByText("Takes effect at the next launch").closest(".set-heading-aside");
     expect(aside).not.toBeNull();
     const hint = screen.getByText("What this block does.");

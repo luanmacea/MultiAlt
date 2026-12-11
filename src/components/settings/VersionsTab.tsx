@@ -10,11 +10,10 @@ import { useStore } from "../../store";
 import { Toggle } from "../ui/Toggle";
 import { useTr } from "../../i18n/text";
 import { Button } from "../ui/Button";
-import { SectionLabel } from "../ui/SectionLabel";
-import { Divider } from "../ui/Divider";
 import { SettingRow, SettingsLink, SettingsPane } from "./settingsLayout";
 import { VersionUpdateCheck } from "./versions/VersionUpdateCheck";
 import { ExecutorVersion, VersionFolder, versionIdOf, versionName } from "./versions/ExecutorVersion";
+import { SettingsGroup } from "./SettingsGroup";
 
 /**
  * Settings › Versions: a versão do Roblox que todas as contas abrem, a lista
@@ -107,9 +106,7 @@ export function VersionsTab({ s }: { s: UseSettingsReturn }) {
 
   return (
     <SettingsPane>
-      <SectionLabel description="Launch every account with this version unless an account has its own override. Pick 'Roblox official install' to use the version Roblox installs itself.">
-        Default Roblox version
-      </SectionLabel>
+      <SettingsGroup id="versions-default" title={t("Default Roblox version")} description={t("Launch every account with this version unless an account has its own override. Pick 'Roblox official install' to use the version Roblox installs itself.")}>
       <SettingRow
         label={t("Default")}
         control={
@@ -164,8 +161,8 @@ export function VersionsTab({ s }: { s: UseSettingsReturn }) {
         }}
       />
 
-      <Divider />
-      <SectionLabel>Downloader</SectionLabel>
+      </SettingsGroup>
+      <SettingsGroup id="versions-downloader" title={t("Downloader")}>
       <NumberField
         label="Max parallel downloads"
         value={s.getNumber("Versions", "MaxParallelDownloads", 4)}
@@ -186,16 +183,18 @@ export function VersionsTab({ s }: { s: UseSettingsReturn }) {
         onChange={(value) => s.setBool("Versions", "AllowOutdated", value)}
       />
 
-      <Divider />
-      <SectionLabel>Credits</SectionLabel>
+      </SettingsGroup>
+      <SettingsGroup id="versions-credits" title={t("Credits")}>
       <p className="set-heading-hint">
         {t("Downloader logic adapted from")}{" "}
         <SettingsLink href="https://github.com/latte-soft/rdd">latte-soft/rdd</SettingsLink> (MIT, Latte Softworks).
       </p>
       <p className="set-heading-hint">
-        {t("Version metadata catalog via")} <SettingsLink href="https://weao.xyz">weao.xyz</SettingsLink>{" "}
-        (WhatExpsAre.Online).
+        {t(
+          "Version numbers and dates come from Roblox. Hashes of older builds and the executor list come from a third-party list, contacted only when you ask for them."
+        )}
       </p>
+      </SettingsGroup>
     </SettingsPane>
   );
 }

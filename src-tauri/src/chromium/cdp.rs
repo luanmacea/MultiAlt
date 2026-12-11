@@ -182,6 +182,7 @@ pub async fn spawn_chrome(
 ) -> Result<(Child, Option<u16>), String> {
     let _ = std::fs::create_dir_all(profile);
     prepare_profile(profile);
+    apply_secure_dns(profile, crate::api::secure_dns::enabled());
     let port_file = profile.join("DevToolsActivePort");
     if debug {
         // A port left by an earlier run would point at a dead browser.
@@ -269,6 +270,51 @@ pub(crate) fn prepare_profile(profile: &Path) {
     if std::fs::create_dir_all(&default_dir).is_ok() {
         if let Ok(text) = serde_json::to_string(&prefs) {
             let _ = std::fs::write(&prefs_file, text);
+        }
+    }
+}
+
+/// Servidores DoH do navegador do app com o DNS seguro ligado (Settings › App ›
+/// Network). O primeiro pelo IP: achá-lo não depende do DNS do provedor.
+pub(crate) const SECURE_DNS_TEMPLATES: &str = "https://1.1.1.1/dns-query https://dns.google/dns-query";
+
+/// Liga/desliga o DNS seguro **só no perfil do navegador do app**, pelo
+/// `Local State` (as preferências `dns_over_https.*` do Chrome moram lá). Nunca
+/// por política: política vale para o Chrome da pessoa inteiro. Desligado, só
+/// tira o que nós mesmos pusemos (um DoH escolhido de outro jeito fica).
+pub(crate) fn apply_secure_dns(profile: &Path, on: bool) {
+    let file = profile.join("Local State");
+    let mut state = match std::fs::read_to_string(&file) {
+        Ok(text) => match serde_json::from_str::<Value>(&text) {
+            Ok(parsed) if parsed.is_object() => parsed,
+            _ => return,
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
+        Err(_) => return,
+    };
+    let ours = state
+        .get("dns_over_https")
+        .and_then(|doh| doh.get("templates"))
+        .and_then(|templates| templates.as_str())
+        == Some(SECURE_DNS_TEMPLATES);
+    if on {
+        put_preference(&mut state, &["dns_over_https", "mode"], json!("secure"));
+        put_preference(&mut state, &["dns_over_https", "templates"], json!(SECURE_DNS_TEMPLATES));
+    } else if ours {
+        if let Some(map) = state.as_object_mut() {
+            map.remove("dns_over_https");
+        }
+    } else {
+        return;
+    }
+    if std::fs::create_dir_all(profile).is_ok() {
+        if let Ok(text) = serde_json::to_string(&state) {
+            // Grava ao lado e troca: um corte no meio nunca deixa o Local
+            // State do perfil pela metade (o Chromium descartaria o arquivo).
+            let staging = file.with_extension("multialt-tmp");
+            if std::fs::write(&staging, text).is_ok() && std::fs::rename(&staging, &file).is_err() {
+                let _ = std::fs::remove_file(&staging);
+            }
         }
     }
 }
@@ -646,6 +692,17 @@ impl CdpClient {
     /// button once. Says whether it pressed it. Stops without pressing when
     /// the person types something else, or after ~18 s.
     pub async fn fill_login(&mut self, username: &str, password: &str) -> Result<bool, String> {
+        self.fill_login_with(username, password, true).await
+    }
+
+    /// Fills the login form like [`Self::fill_login`] and leaves the Sign in
+    /// button to the person (the "Sign in again" flow, 06/12/2026). `true`
+    /// when the values stuck.
+    pub async fn fill_login_only(&mut self, username: &str, password: &str) -> Result<bool, String> {
+        self.fill_login_with(username, password, false).await
+    }
+
+    async fn fill_login_with(&mut self, username: &str, password: &str, press: bool) -> Result<bool, String> {
         let mut streak = 0;
         let mut filled_once = false;
         for attempt in 0..LOGIN_FILL_LOOKS {
@@ -669,6 +726,7 @@ impl CdpClient {
             match login_fill_step(user, pass, streak) {
                 LoginFillStep::Wait(next) => streak = next,
                 LoginFillStep::Leave => return Ok(false),
+                LoginFillStep::Submit if !press => return Ok(true),
                 LoginFillStep::Submit => return Ok(self.eval(LOGIN_SUBMIT_SCRIPT).await? == Value::Bool(true)),
             }
         }
@@ -760,6 +818,61 @@ mod cdp_hook_slot_tests {
         let mut root = json!({ "a": 1 });
         put_preference(&mut root, &["a", "b", "c"], json!(true));
         assert_eq!(root, json!({ "a": { "b": { "c": true } } }));
+    }
+}
+
+#[cfg(test)]
+mod cdp_secure_dns_tests {
+    use super::*;
+
+    fn temp_profile(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("multialt-secure-dns-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn local_state(dir: &Path) -> Value {
+        serde_json::from_str(&std::fs::read_to_string(dir.join("Local State")).unwrap()).unwrap()
+    }
+
+    /// Ticket 0051: com a opção ligada, o navegador do login usa DoH em modo
+    /// seguro, e o resto do `Local State` (que o Chrome grava) fica.
+    #[test]
+    fn on_writes_secure_mode_and_keeps_the_rest_of_local_state() {
+        let dir = temp_profile("on");
+        std::fs::write(dir.join("Local State"), r#"{"browser":{"enabled_labs_experiments":[]}}"#).unwrap();
+        apply_secure_dns(&dir, true);
+        let state = local_state(&dir);
+        assert_eq!(state["dns_over_https"]["mode"], "secure");
+        assert_eq!(state["dns_over_https"]["templates"], SECURE_DNS_TEMPLATES);
+        assert!(state["browser"].is_object(), "Chrome's own keys stay");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn off_removes_only_what_we_wrote() {
+        let dir = temp_profile("off");
+        apply_secure_dns(&dir, true);
+        apply_secure_dns(&dir, false);
+        assert!(local_state(&dir).get("dns_over_https").is_none(), "our setting is gone");
+
+        std::fs::write(dir.join("Local State"), r#"{"dns_over_https":{"mode":"secure","templates":"https://other/dns"}}"#)
+            .unwrap();
+        apply_secure_dns(&dir, false);
+        assert_eq!(local_state(&dir)["dns_over_https"]["templates"], "https://other/dns", "someone else's DoH stays");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn off_on_a_new_profile_writes_nothing_and_a_broken_file_is_left_alone() {
+        let dir = temp_profile("new");
+        apply_secure_dns(&dir, false);
+        assert!(!dir.join("Local State").exists());
+        std::fs::write(dir.join("Local State"), "{not json").unwrap();
+        apply_secure_dns(&dir, true);
+        assert_eq!(std::fs::read_to_string(dir.join("Local State")).unwrap(), "{not json");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

@@ -1,5 +1,5 @@
-//! B04 contract: downloading and installing Roblox builds, the weao.xyz
-//! catalog and which Roblox folder a launch uses
+//! B04 contract: downloading and installing Roblox builds, the official
+//! version list (clientsettings + DeployHistory) and which Roblox folder a launch uses
 //! (`platform/windows/versions.rs`). See
 //! docs/gpl-rewrite/specs/B04-versions-windows-optimization.md (§4, §5).
 //! Windows only (the module is). No request leaves the machine: the HTTP
@@ -72,57 +72,46 @@ fn b04_builds_come_only_from_the_roblox_setup_cdn() {
     let lit = b04_literals(&src());
     assert!(lit.iter().any(|l| l == "{}-rbxPkgManifest.txt"), "manifest name");
     assert!(lit.iter().any(|l| l == "{}{}-{}"), "package url = base + hash + '-' + file");
-    // Every URL literal of the file is https and is either the CDN or weao.xyz
-    // (the http one is the BaseUrl inside AppSettings.xml).
+    // Every URL literal of the file is the setup CDN (the http one is the
+    // BaseUrl inside AppSettings.xml). Since 09/12/2026 nothing else: the
+    // version list is Roblox's own DeployHistory on the same CDN, and the
+    // third-party hash list lives in `third_party_versions.rs`, reached only
+    // from an explicit click.
     for url in lit.iter().filter(|l| l.contains("://")) {
         let ok = url.starts_with("https://setup-aws.rbxcdn.com")
-            || url.starts_with("https://weao.xyz/api/versions/")
-            // The executor list (ideia 75, 02/12/2026): same host, version fields only.
-            || url == "https://weao.xyz/api/status/exploits"
             || url.contains("<BaseUrl>http://www.roblox.com</BaseUrl>");
         assert!(ok, "unexpected URL literal {url:?}");
     }
+    assert_eq!(deploy_history_url(), "https://setup-aws.rbxcdn.com/DeployHistory.txt");
 }
 
 #[test]
-fn b04_the_remote_catalog_is_weao_current_and_past() {
-    assert_eq!(WEAO_CURRENT_URL, "https://weao.xyz/api/versions/current");
-    assert_eq!(WEAO_PAST_URL, "https://weao.xyz/api/versions/past");
-    let doc = serde_json::json!({
-        "Windows": "version-aaaa",
-        "WindowsResponse": { "version": "0.700.1" },
-        "WindowsDate": "11/10/2026",
-        "Mac": "version-bbbb",
-        "MacDate": 5,
-    });
-    let entries = parse_weao_entries(&doc);
-    let json = serde_json::to_value(&entries).unwrap();
+fn b04_the_remote_catalog_is_roblox_clientsettings_and_deploy_history() {
+    let body = b04_fn_body(&src(), "fetch_remote_catalog").to_string();
+    assert!(body.contains("deploy_history_url()"), "{body}");
+    assert!(body.contains("production_version_urls()"), "{body}");
+
+    // What `versions_list_remote` hands the screen: a hidden build has a
+    // null hash, never the literal `version-hidden`.
+    let entries = vec![RemoteVersionEntry {
+        binary_type: "WindowsPlayer".into(),
+        version_hash: None,
+        display_version: Some("0.713.0.7130910".into()),
+        deploy_date: Some("2026-03-17 09:12".into()),
+        channel: "LIVE".into(),
+    }];
     assert_eq!(
-        json,
+        serde_json::to_value(&entries).unwrap(),
         serde_json::json!([
-            { "binaryType": "WindowsPlayer", "versionHash": "version-aaaa", "displayVersion": "0.700.1", "deployDate": "11/10/2026", "channel": "LIVE" },
-            { "binaryType": "MacPlayer", "versionHash": "version-bbbb", "displayVersion": null, "deployDate": null, "channel": "LIVE" }
+            { "binaryType": "WindowsPlayer", "versionHash": null, "displayVersion": "0.713.0.7130910", "deployDate": "2026-03-17 09:12", "channel": "LIVE" }
         ])
     );
-    assert!(parse_weao_entries(&serde_json::json!({ "Windows": 1 })).is_empty());
-
-    // What `versions_list_remote` hands the screen.
     let catalog = RemoteCatalog { current: entries.clone(), past: vec![], past_error: None, catalog_warning: None };
     let v = serde_json::to_value(&catalog).unwrap();
     assert!(v.get("pastError").is_none(), "pastError is omitted when there was none");
     let catalog = RemoteCatalog { current: vec![], past: vec![], past_error: Some("HTTP 500".into()), catalog_warning: None };
     assert_eq!(serde_json::to_value(&catalog).unwrap()["pastError"], "HTTP 500");
     assert!(serde_json::to_value(&catalog).unwrap().get("catalogWarning").is_none());
-}
-
-/// weao.xyz out of reach (25/11/2026 report): the current Windows build comes
-/// from Roblox's clientsettings, through the same host list the launch uses
-/// (`production_version_urls`, built with `endpoints::host`), so the URL list
-/// of this file does not grow.
-#[test]
-fn b04_weao_down_falls_back_to_the_launch_clientsettings_hosts() {
-    let body = b04_fn_body(&src(), "fetch_remote_catalog").to_string();
-    assert!(body.contains("production_version_urls()"), "{body}");
     let catalog = RemoteCatalog { current: vec![], past: vec![], past_error: None, catalog_warning: Some("HTTP 503".into()) };
     assert_eq!(serde_json::to_value(&catalog).unwrap()["catalogWarning"], "HTTP 503");
 }

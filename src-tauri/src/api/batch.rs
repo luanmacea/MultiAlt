@@ -315,7 +315,7 @@ impl Inner {
             .collect();
 
         let url = format!("{}/v1/batch", endpoints::host("thumbnails"));
-        let Ok(response) = self.client.post(url).json(&body).send().await else { return Vec::new() };
+        let Ok(response) = http_client::send(self.client.post(url).json(&body)).await else { return Vec::new() };
         if !response.status().is_success() {
             return Vec::new();
         }
@@ -361,6 +361,36 @@ impl Inner {
         let universe = first.and_then(|p| p.get("universeId")).and_then(Value::as_i64)?;
         hold(&self.universes).put(place_id, universe);
         Some(universe)
+    }
+
+    /// Game icons by place id, with no cookie, in ONE call (`/v1/places/gameicons`
+    /// takes a comma-separated list). `multiget-place-details` answers 401
+    /// without a cookie, so a caller with no account (the phone) never learns
+    /// the universe that way.
+    async fn place_game_icons(&self, place_ids: &[i64], size: &str) -> Vec<(i64, String)> {
+        if place_ids.is_empty() {
+            return Vec::new();
+        }
+        let ids = place_ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+        let url = format!(
+            "{}/v1/places/gameicons?placeIds={ids}&returnPolicy=PlaceHolder&size={size}&format=Png&isCircular=false",
+            endpoints::host("thumbnails")
+        );
+        let Ok(response) = self.client.get(url).send_noting().await else { return Vec::new() };
+        if !response.status().is_success() {
+            return Vec::new();
+        }
+        let Ok(body) = response.json::<Value>().await else { return Vec::new() };
+        body.get("data")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|item| {
+                let id = item.get("targetId")?.as_i64()?;
+                let url = item.get("imageUrl")?.as_str().filter(|u| !u.is_empty())?;
+                place_ids.contains(&id).then(|| (id, url.to_string()))
+            })
+            .collect()
     }
 
     /// Plan B for an icon: the place's own asset thumbnail.
@@ -500,6 +530,28 @@ impl ImageCache {
         GameInfo { place_id, universe_id, name, icon_url }
     }
 
+    /// Game icons of places, by place id and with no cookie, cached. The ones
+    /// not cached go to Roblox in a single call.
+    pub async fn place_icons(&self, place_ids: &[i64], size: &str) -> std::collections::HashMap<i64, String> {
+        let key = |id: i64| cache_key(id, "PlaceGameIcon", size);
+        let mut found = std::collections::HashMap::new();
+        let mut missing = Vec::new();
+        for &id in place_ids {
+            match self.cached(&key(id)) {
+                Some(hit) => {
+                    found.insert(id, hit);
+                }
+                None if !missing.contains(&id) => missing.push(id),
+                None => {}
+            }
+        }
+        for (id, url) in self.inner.place_game_icons(&missing, size).await {
+            hold(&self.inner.urls).write(key(id), url.clone());
+            found.insert(id, url);
+        }
+        found
+    }
+
     /// Reads the cache only; never goes to the network.
     pub async fn get_cached_url(&self, target_id: i64, thumbnail_type: &str, size: &str) -> Option<String> {
         self.cached(&cache_key(target_id, thumbnail_type, size))
@@ -619,6 +671,37 @@ mod image_batch_queue_tests {
         }
         let all = tokio::time::timeout(Duration::from_secs(20), futures_join(tasks)).await;
         assert!(all.is_ok(), "some image request never got an answer");
+    }
+
+    /// O ícone do celular sai sem cookie (o caminho pelo universo pedia o
+    /// `multiget-place-details`, que responde 401 sem cookie), numa chamada só
+    /// para o lote todo (auditoria: eram até 12 por pedido), e fica em cache.
+    #[tokio::test]
+    async fn place_icons_need_no_cookie_come_in_one_call_and_are_cached() {
+        use wiremock::matchers::{method, path, query_param};
+        use wiremock::{Mock, ResponseTemplate};
+        let server = crate::api::endpoints::test_support::mock_server().await;
+        Mock::given(method("GET"))
+            .and(path(crate::api::endpoints::test_support::mock_path("thumbnails", "/v1/places/gameicons")))
+            .and(query_param("placeIds", "9120000001,9120000002"))
+            .and(query_param("size", "150x150"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "data": [
+                    {"targetId": 9120000001i64, "state": "Completed", "imageUrl": "https://tr.rbxcdn.com/a/150/150/Image/Png/noFilter"},
+                    {"targetId": 9120000002i64, "state": "Completed", "imageUrl": "https://tr.rbxcdn.com/b/150/150/Image/Png/noFilter"},
+                    {"targetId": 1i64, "state": "Completed", "imageUrl": "https://tr.rbxcdn.com/not-asked"}
+                ]
+            })))
+            .expect(1)
+            .mount(server)
+            .await;
+        let cache = ImageCache::new();
+        let ids = [9_120_000_001, 9_120_000_002, 9_120_000_001];
+        let first = cache.place_icons(&ids, "150x150").await;
+        assert_eq!(first.len(), 2, "an id the phone did not ask for is ignored");
+        assert_eq!(first.get(&9_120_000_002).map(String::as_str), Some("https://tr.rbxcdn.com/b/150/150/Image/Png/noFilter"));
+        let again = cache.place_icons(&ids, "150x150").await;
+        assert_eq!(again, first, "the second call is all cache hits");
     }
 
     async fn futures_join(tasks: Vec<tokio::task::JoinHandle<Option<String>>>) {

@@ -245,6 +245,17 @@ impl From<&Account> for ScreenAccount {
     }
 }
 
+/// Campo livre que marca a conta principal. Fica no `Fields` da própria conta
+/// (vai no mesmo arquivo, sobrevive a backup e importação).
+pub const MAIN_ACCOUNT_FIELD: &str = "MainAccount";
+
+/// Campos livres que só o backend grava (cada um pelo seu comando): a conta
+/// principal (`set_main_account`) e a posição na grade
+/// (`set_account_window_placement`, commands/window_layout.rs). Uma edição que
+/// vem da tela traz a cópia que ela tinha, possivelmente velha: estes voltam do
+/// registro guardado (`keep_backend_fields_from`).
+pub const BACKEND_OWNED_FIELDS: [&str; 4] = [MAIN_ACCOUNT_FIELD, "GridSlot", "GridOutside", "GridFill"];
+
 /// Quantas senhas antigas a conta guarda.
 pub const PASSWORD_HISTORY_MAX: usize = 5;
 
@@ -375,8 +386,38 @@ impl Account {
         }
     }
 
+    /// Esta é a conta principal (a que o app trata como "a minha")? A marca vive
+    /// num campo livre só; quem a muda é `AccountStore::set_main_account`.
+    pub fn is_main(&self) -> bool {
+        self.fields.get(MAIN_ACCOUNT_FIELD).is_some_and(|v| v == "1")
+    }
+
+    /// Liga ou desliga a marca de conta principal (só o store a chama, para
+    /// garantir que existe no máximo uma).
+    pub(crate) fn mark_main(&mut self, main: bool) {
+        if main {
+            self.fields.insert(MAIN_ACCOUNT_FIELD.to_string(), "1".to_string());
+        } else {
+            self.fields.remove(MAIN_ACCOUNT_FIELD);
+        }
+    }
+
+    /// Os campos de `BACKEND_OWNED_FIELDS` como estão em `stored` (presentes ou
+    /// ausentes): a cópia da tela não liga, não apaga e não muda nenhum deles.
+    pub(crate) fn keep_backend_fields_from(&mut self, stored: &Account) {
+        for key in BACKEND_OWNED_FIELDS {
+            match stored.fields.get(key) {
+                Some(value) => {
+                    self.fields.insert(key.to_string(), value.clone());
+                }
+                None => {
+                    self.fields.remove(key);
+                }
+            }
+        }
+    }
+
     /// Valor de um campo livre.
-    #[cfg(any(test, feature = "webserver"))]
     pub fn get_field(&self, key: &str) -> Option<&String> {
         self.fields.get(key)
     }

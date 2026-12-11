@@ -8,6 +8,7 @@ vi.mock("@tauri-apps/api/core", async () => (await import("../../test-utils/taur
 vi.mock("../../hooks/usePrompt", async () => (await import("../../test-utils/promptMocks")).promptModuleMock());
 
 import { ImportDialog, isAccountDataFileName } from "./ImportDialog";
+import { reloginPacing } from "../../store";
 import { setStore } from "../../test-utils/renderWithStore";
 import { invokeMock, resetTauriMocks, setInvokeMap } from "../../test-utils/tauriMocks";
 import { resetPromptMocks } from "../../test-utils/promptMocks";
@@ -130,7 +131,8 @@ describe("ImportDialog — importing cookies", () => {
     renderDialog();
 
     fireEvent.change(screen.getByRole("textbox"), {
-      target: { value: `alt_two:hunter2:${COOKIE}` },
+      // O nome da linha difere só em maiúsculas: é a mesma conta.
+      target: { value: `Name_From_Roblox:hunter2:${COOKIE}` },
     });
     await userEvent.click(screen.getByRole("button", { name: "Import" }));
 
@@ -143,6 +145,33 @@ describe("ImportDialog — importing cookies", () => {
       })
     );
     expect(invokeMock).toHaveBeenCalledWith("validate_cookie", { cookie: COOKIE });
+  });
+
+  /**
+   * Regra 3 das senhas (CLAUDE.md): só grava senha que se sabe ser desta
+   * conta. Uma linha `alt_two:hunter2:<cookie da conta B>` gravava `hunter2`
+   * na conta B — senha de outra identidade, que se perde quando a sessão cair.
+   * O cookie é da B (ela entra), mas sem a senha da linha, e a tela diz por quê.
+   */
+  it("does not store the line's password on the account the cookie belongs to when the names differ", async () => {
+    setInvokeMap({ validate_cookie: { user_id: 7, name: "someone_else" } });
+    renderDialog();
+
+    fireEvent.change(screen.getByRole("textbox"), {
+      target: { value: `alt_two:hunter2:${COOKIE}` },
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Import" }));
+
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("add_account", {
+        securityToken: COOKIE,
+        username: "someone_else",
+        userId: 7,
+      })
+    );
+    expect(
+      await screen.findByText(/cookie in this line belongs to someone_else, not alt_two/i)
+    ).toBeInTheDocument();
   });
 
   /**
@@ -171,7 +200,7 @@ describe("ImportDialog — importing cookies", () => {
     renderDialog();
 
     fireEvent.change(screen.getByRole("textbox"), {
-      target: { value: `alt_three:hunter2\nalt_four:hunter2:${COOKIE}` },
+      target: { value: `alt_three:hunter2\nname_from_roblox:hunter2:${COOKIE}` },
     });
     await userEvent.click(screen.getByRole("button", { name: "Import" }));
 
@@ -412,5 +441,70 @@ describe("ImportDialog — the .txt with the accounts of the backups imports bac
     await waitFor(() => expect(screen.getByText(/Skipped Gamma: no cookie in this line/)).toBeInTheDocument());
     expect(invokeMock.mock.calls.filter((c) => c[0] === "validate_cookie")).toHaveLength(3);
     expect(screen.queryByText(/failed/)).toBeNull();
+  });
+});
+
+/**
+ * Pedido do dono (06/12/2026): "Create in a way that lowers the chance of a
+ * lock?" no import de usuário:senha. Desligada, nada muda; ligada, a pessoa
+ * aperta Entrar (`pressSignIn: false`) e há uma pausa entre as contas.
+ */
+describe("ImportDialog - lower the chance of a lock", () => {
+  const lines = ["alt_a:pw1", "alt_b:pw2"].join("\n");
+
+  afterEach(() => {
+    reloginPacing.gapMs = 30_000;
+  });
+
+  it("OFF: signs in by itself, as before, with no pause", async () => {
+    reloginPacing.gapMs = 5_000;
+    setInvokeMap({
+      get_all_settings: () => ({}),
+      import_userpass: ({ username }: { username: string }) => ({ user_id: 1, name: username }),
+    } as never);
+    setStore({ accounts: [] });
+    render(<ImportDialog open onClose={vi.fn()} defaultTab="userpass" />);
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: lines } });
+    await userEvent.click(screen.getByRole("button", { name: "Sign in and add" }));
+
+    await waitFor(() => expect(screen.getByText("Added alt_b")).toBeInTheDocument());
+    expect(invokeMock).toHaveBeenCalledWith("import_userpass", { username: "alt_a", password: "pw1" });
+    expect(invokeMock).toHaveBeenCalledWith("import_userpass", { username: "alt_b", password: "pw2" });
+  });
+
+  it("ON: the person presses Sign in and there is a pause between accounts", async () => {
+    reloginPacing.gapMs = 400;
+    const at: number[] = [];
+    setInvokeMap({
+      get_all_settings: () => ({ Login: { ImportLowerLockRisk: "true" } }),
+      import_userpass: ({ username }: { username: string }) => {
+        at.push(Date.now());
+        return { user_id: 1, name: username };
+      },
+    } as never);
+    setStore({ accounts: [] });
+    render(<ImportDialog open onClose={vi.fn()} defaultTab="userpass" />);
+    await waitFor(() => expect(screen.getByRole("switch")).toBeChecked());
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: lines } });
+    await userEvent.click(screen.getByRole("button", { name: "Sign in and add" }));
+
+    await waitFor(() => expect(screen.getByText("Added alt_b")).toBeInTheDocument(), { timeout: 3000 });
+    expect(invokeMock).toHaveBeenCalledWith("import_userpass", { username: "alt_a", password: "pw1", pressSignIn: false });
+    expect(invokeMock).toHaveBeenCalledWith("import_userpass", { username: "alt_b", password: "pw2", pressSignIn: false });
+    expect(at[1] - at[0]).toBeGreaterThanOrEqual(380);
+  });
+
+  it("saves the switch under its own key", async () => {
+    setInvokeMap({ get_all_settings: () => ({}) } as never);
+    setStore({ accounts: [] });
+    render(<ImportDialog open onClose={vi.fn()} defaultTab="userpass" />);
+    await userEvent.click(screen.getByRole("switch"));
+    expect(invokeMock).toHaveBeenCalledWith("update_setting", {
+      section: "Login",
+      key: "ImportLowerLockRisk",
+      value: "true",
+    });
   });
 });

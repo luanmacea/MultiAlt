@@ -74,7 +74,14 @@ export function parseImportLine(raw: string): ParsedImportLine {
   if (start >= 0) {
     // Aspas e `;` no fim vêm de um cabeçalho ou de um JSON copiado: não são
     // parte do cookie e fariam o Roblox recusá-lo.
-    const cookie = line.slice(start).trim().replace(/["';]+$/, "");
+    // Cookie quebrado em duas linhas (editor que quebra texto longo, `\r\n`
+    // do Windows): o cookie nunca tem quebra de linha, então ela e o recuo
+    // em volta saem e os pedaços se juntam. Espaço comum fica como está.
+    const cookie = line
+      .slice(start)
+      .replace(/[^\S\r\n]*[\r\n]+\s*/g, "")
+      .trim()
+      .replace(/["';]+$/, "");
     const prefix = line.slice(0, start).replace(/\s*:\s*$/, "");
     // O primeiro `:` separa usuário e senha (a senha pode ter `:`). Um prefixo
     // que é cabeçalho de cookie (`Cookie: .ROBLOSECURITY=`, copiado do

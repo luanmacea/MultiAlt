@@ -13,7 +13,7 @@
  * memória real das janelas neste PC, a medida vence a do cliente típico.
  */
 import { MEMORY_LIMIT_PRESETS_MB } from "./memoryLimit";
-type CpuPriority = any; declare const CpuPriority: any;
+import type { CpuPriority } from "./cpuControl";
 
 /** O que `get_pc_specs` devolve (commands/pc_specs.rs). `null` = não deu para ler. */
 export interface PcSpecs {
@@ -509,7 +509,7 @@ function pageFileTooSmall(mb: number, ramTotal: number): boolean {
 const PAGE_FILE_GROWTH_NOTE_MB = 2048;
 
 /**
- * A margem de segurança do "Find my maximum" (PRO): folga maior na RAM, no
+ * A margem de segurança do "Find my maximum": folga maior na RAM, no
  * vídeo e no limite de confirmação. `null` no perfil = o cálculo de sempre
  * (10%).
  */

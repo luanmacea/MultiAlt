@@ -3,7 +3,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { type UseSettingsReturn } from "../../hooks/useSettings";
 import { useTr } from "../../i18n/text";
 import { Button } from "../ui/Button";
-import { Divider } from "../ui/Divider";
 import { Toggle } from "../ui/Toggle";
 import { Select } from "../ui/Select";
 import { SectionLabel } from "../ui/SectionLabel";
@@ -21,6 +20,7 @@ import {
   SettingsOutput,
   SettingsPane,
 } from "./settingsLayout";
+import { SettingsGroup } from "./SettingsGroup";
 
 /**
  * Settings › Isolation: o que o app apaga antes de cada launch e a troca do
@@ -163,9 +163,7 @@ export function IsolationTab({ s }: { s: UseSettingsReturn }) {
         )}
       </SettingsCallout>
 
-      <SectionLabel description="Off leaves Roblox untouched. Full clears local Roblox traces before each launch to break ban-linking, which may force a Roblox reinstall.">
-        Isolation
-      </SectionLabel>
+      <SettingsGroup id="isolation-mode" title={t("Isolation")} description={t("Off leaves Roblox untouched. Full clears local Roblox traces before each launch to break ban-linking, which may force a Roblox reinstall.")}>
       <SettingsChoices label={t("Isolation")}>
         <SettingsChoice
           checked={choice === "Off"}
@@ -211,10 +209,8 @@ export function IsolationTab({ s }: { s: UseSettingsReturn }) {
         below={previewLines ? <SettingsOutput mono>{previewLines}</SettingsOutput> : undefined}
       />
 
-      <Divider />
-      <SectionLabel description="Rotate machine identifiers separately from cleanup. The originals are backed up so you can restore them later.">
-        Hardware Identifiers
-      </SectionLabel>
+      </SettingsGroup>
+      <SettingsGroup id="isolation-hardware" title={t("Hardware Identifiers")} description={t("Rotate machine identifiers separately from cleanup. The originals are backed up so you can restore them later.")}>
       <Toggle
         label={
           <>
@@ -222,7 +218,7 @@ export function IsolationTab({ s }: { s: UseSettingsReturn }) {
             <SettingsChip inline>{"Requires UAC"}</SettingsChip>
           </>
         }
-        description="Writes a fresh GUID to HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid"
+        description="Gives Windows a new MachineGuid (HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid) before a launch, so the account does not inherit this PC's previous identity. Risk: each launch can look like a new device to Roblox and raise the chance of a lock."
         checked={spoofGuid}
         onChange={(value) => s.setBool(ISOLATION, "SpoofMachineGuid", value)}
       />
@@ -238,7 +234,7 @@ export function IsolationTab({ s }: { s: UseSettingsReturn }) {
             <SettingsChip inline>{"Briefly interrupts network"}</SettingsChip>
           </>
         }
-        description="Sets NetworkAddress on the selected adapter and toggles it"
+        description="Gives the selected network adapter a new MAC address before a launch (it sets NetworkAddress and restarts the adapter), so the account does not inherit this PC's previous identity. Risk: each launch can look like a new device to Roblox and raise the chance of a lock."
         checked={spoofMac}
         onChange={(value) => s.setBool(ISOLATION, "SpoofMacAddress", value)}
       />
@@ -262,7 +258,6 @@ export function IsolationTab({ s }: { s: UseSettingsReturn }) {
         below={restoreResult ? <ResultText ok={restoreResult.ok}>{restoreResult.text}</ResultText> : undefined}
       />
 
-      <Divider />
       <SettingsDisclosure open={advancedOpen} onToggle={() => setAdvancedOpen((open) => !open)} label={t("Advanced")}>
         {spoofMac ? (
           <SettingRow
@@ -317,6 +312,7 @@ export function IsolationTab({ s }: { s: UseSettingsReturn }) {
           <SettingsLink href="https://github.com/centerepic/ByeBanAsync">centerepic/ByeBanAsync</SettingsLink>
         </SettingsNote>
       </SettingsDisclosure>
+      </SettingsGroup>
     </SettingsPane>
   );
   return page;

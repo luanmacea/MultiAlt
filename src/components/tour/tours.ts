@@ -96,8 +96,8 @@ export const TOURS: Record<TourId, TourDefinition> = {
       },
       {
         id: "names",
-        title: "Hide names",
-        description: "Hide the account names before you share a screenshot.",
+        title: "Streamer mode",
+        description: "Hide the account names before you share a screenshot or go live.",
         targets: [tour("toolbar-names")],
       },
     ],
@@ -184,14 +184,18 @@ export const TOURS: Record<TourId, TourDefinition> = {
       {
         id: "away",
         title: "While you were away",
-        description: "Drops, reconnects, AFK Mode send failures and emergency stops, newest first, so you can see what happened after leaving the PC. Opening this page marks them as seen.",
+        description: "In the History tab: drops, reconnects, AFK Mode send failures and emergency stops, newest first, so you can see what happened after leaving the PC. Opening the tab marks them as seen.",
         targets: [inside("session-page", "session-away")],
+        // Mora na aba History desde 06/12/2026 (antes, um cartão na aba Now).
+        reveal: inside("session-page", "session-tab-history"),
       },
       {
         id: "settings",
         title: "Keep accounts in game",
-        description: "Settings for every account: reconnect the ones that drop, recordings and the memory limit.",
+        description: "Settings for every account: reconnect the ones that drop, the memory limit, CPU control, recordings and performance.",
         targets: [tour("session-summary")],
+        // Mora na aba "Session settings" desde 06/12/2026.
+        reveal: inside("session-page", "session-tab-settings"),
       },
     ],
   },

@@ -7,8 +7,6 @@ import { AlertTriangle, Archive, Download, FolderOpen, Plus, RotateCcw, Trash2, 
 import { useTr } from "../../i18n/text";
 import { useStore } from "../../store";
 import { timeAgo, type AccountRestorePreview, type BackupEntry, type BackupsInfo, type RestoreReport } from "../../types";
-import { SectionLabel } from "../ui/SectionLabel";
-import { Divider } from "../ui/Divider";
 import { Button } from "../ui/Button";
 import {
   SettingRow,
@@ -24,6 +22,7 @@ import { ProBadge } from "../../pro/ProBadge";
 import { openUpgradeDialog } from "../../pro/upgradeDialogState";
 import { useConfirm as useAskConfirmation, usePrompt } from "../../hooks/usePrompt";
 import { BackupAccountsTxtRow } from "./BackupAccountsTxtRow";
+import { SettingsGroup } from "./SettingsGroup";
 
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 KB";
@@ -509,7 +508,7 @@ export function BackupsTab({ active }: { active: boolean }) {
         {t("Restoring replaces the files in your data folder.")}
       </p>
 
-      <SectionLabel>Data folder</SectionLabel>
+      <SettingsGroup id="backups-data-folder" title={t("Data folder")}>
       {/* Onde os dados moram e as duas ações da seção. */}
       <SettingRow
         label={
@@ -561,7 +560,8 @@ export function BackupsTab({ active }: { active: boolean }) {
         </SettingsCallout>
       )}
 
-      <Divider />
+      </SettingsGroup>
+      <SettingsGroup id="backups-move-to-another-pc" title={t("Move to another PC")}>
       <ExportAccountsCard />
 
       {error && (
@@ -637,8 +637,8 @@ export function BackupsTab({ active }: { active: boolean }) {
         </div>
       )}
 
-      <Divider />
-      <SectionLabel>Saved backups</SectionLabel>
+      </SettingsGroup>
+      <SettingsGroup id="backups-saved-backups" title={t("Saved backups")}>
       {IS_PRO_BUILD ? null : (
         <p className="set-heading-hint flex flex-wrap items-center gap-2" data-testid="backups-pro-hint">
           <ProBadge />
@@ -726,6 +726,7 @@ export function BackupsTab({ active }: { active: boolean }) {
           })}
         </ul>
       )}
+      </SettingsGroup>
     </SettingsPane>
   );
 }

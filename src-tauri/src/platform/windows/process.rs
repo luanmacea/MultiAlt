@@ -171,13 +171,43 @@ pub fn process_created_ms(pid: u32) -> Option<i64> {
 /// está na tabela do §8.4 da spec do B02 (uma conta, Close All, RAM legado e o
 /// instalador).
 pub fn kill_process(pid: u32) -> Result<(), String> {
-    note_terminated_by_app(pid);
-    // SAFETY: o handle é aberto e fechado aqui mesmo.
+    kill_process_created(pid, None)
+}
+
+/// Encerra `pid` por um handle só: com `expected_created`, confere no mesmo
+/// handle que o processo é o mesmo (hora de criação) antes de terminar, para um
+/// PID reaproveitado nunca ser fechado no lugar dele. É o único ponto que chama
+/// `TerminateProcess` (contrato b02).
+pub fn kill_process_created(pid: u32, expected_created: Option<i64>) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetProcessTimes, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: o handle é aberto e fechado aqui mesmo; as estruturas são nossas.
     unsafe {
-        let process = OpenProcess(PROCESS_TERMINATE, 0, pid);
+        let access = if expected_created.is_some() {
+            PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION
+        } else {
+            PROCESS_TERMINATE
+        };
+        let process = OpenProcess(access, 0, pid);
         if process.is_null() {
             return Err(format!("Failed to open process {}", pid));
         }
+        if let Some(expected) = expected_created {
+            let mut created: FILETIME = std::mem::zeroed();
+            let mut exited: FILETIME = std::mem::zeroed();
+            let mut kernel: FILETIME = std::mem::zeroed();
+            let mut user: FILETIME = std::mem::zeroed();
+            let read = GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user) != 0;
+            if !read || filetime_to_unix_ms(created.dwLowDateTime, created.dwHighDateTime) != expected {
+                CloseHandle(process);
+                return Err(format!("Process {} is not the one that was checked", pid));
+            }
+        }
+        // Cliente mutado pelo app: desmuta antes, senão o Windows grava o
+        // mudo no caminho do exe e o próximo cliente dali nasce mudo
+        // (live_audio.rs).
+        live_audio_before_close(pid);
+        note_terminated_by_app(pid);
         let terminated = TerminateProcess(process, 1) != 0;
         CloseHandle(process);
         if terminated {

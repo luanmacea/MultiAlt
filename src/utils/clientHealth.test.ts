@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clientHealthLabel, wrongAccountLabel, wrongAccountToast } from "./clientHealth";
+import { clientHealthLabel, clientHealthTag, wrongAccountLabel, wrongAccountTag, wrongAccountToast } from "./clientHealth";
 import type { ClientDrop } from "../types";
 import ptCommon from "../locales/pt/common.json";
 
@@ -103,5 +103,61 @@ describe("wrong account", () => {
       "Alt 3 opened as a different Roblox account (user 4242). The launch queue was paused."
     );
     expect(wrongAccountToast("Alt 3", 4242, false, t)).toBe("Alt 3 opened as a different Roblox account (user 4242).");
+  });
+});
+
+/**
+ * A etiqueta curta da Session (07/12/2026, pedido do dono): duas palavras na
+ * linha, a frase inteira (com o código do Roblox) para o tooltip.
+ */
+describe("clientHealthTag", () => {
+  const t = (text: string, options?: Record<string, unknown>) =>
+    text.replace(/\{\{(\w+)\}\}/g, (_, key: string) => String(options?.[key] ?? ""));
+  const drop = (partial: Partial<ClientDrop>) => ({
+    pid: 1,
+    logFound: true,
+    drop: { kind: "disconnected", reason: null, code: null, message: null, sinceMs: 0, ...partial } as ClientDrop,
+  });
+
+  it("gives every drop a short label and keeps the full sentence with the code", () => {
+    const cases: [Partial<ClientDrop>, string][] = [
+      [{ kind: "disconnected", reason: "connectionLost" }, "Lost connection"],
+      [{ kind: "disconnected", reason: "joinedElsewhere" }, "Elsewhere"],
+      [{ kind: "disconnected", reason: "idle" }, "Kicked AFK"],
+      [{ kind: "disconnected", reason: "noAccess" }, "No access"],
+      [{ kind: "disconnected", reason: null }, "Disconnected"],
+      [{ kind: "kicked", message: "You have been kicked for being AFK too long" }, "Kicked AFK"],
+      [{ kind: "kicked", message: "Kicked for being idle" }, "Kicked AFK"],
+      [{ kind: "kicked", message: "Server restarting" }, "Kicked"],
+      [{ kind: "kicked", message: null }, "Kicked"],
+      [{ kind: "serverShutdown" }, "Shutdown"],
+      [{ kind: "crashed" }, "Crashed"],
+    ];
+    for (const [partial, label] of cases) {
+      const tag = clientHealthTag(drop(partial), t);
+      expect(tag?.label, JSON.stringify(partial)).toBe(label);
+      expect(tag?.tone).toBe("bad");
+    }
+    const kicked = clientHealthTag(drop({ kind: "kicked", code: 267, message: "You have been kicked for being AFK too long" }), t);
+    expect(kicked?.full).toBe("Kicked: You have been kicked for being AFK too long (Roblox error code 267)");
+  });
+
+  it("a hung window and the human check are amber; a healthy client has no tag", () => {
+    expect(clientHealthTag({ pid: 1, logFound: true, drop: null, notResponding: true }, t)).toMatchObject({
+      label: "Not responding",
+      tone: "warn",
+    });
+    expect(clientHealthTag({ pid: 1, logFound: true, drop: null, challenge: true }, t)).toMatchObject({
+      label: "Human check",
+      tone: "warn",
+    });
+    expect(clientHealthTag({ pid: 1, logFound: true, drop: null, inGame: true }, t)).toBeNull();
+  });
+
+  it("a client logged in as another account gets one short tag, with the user id in the full text", () => {
+    const tag = wrongAccountTag({ pid: 1, logFound: true, drop: null, wrongAccountUserId: 42 }, t);
+    expect(tag?.label).toBe("Other account");
+    expect(tag?.full).toContain("Opened as a different Roblox account (user 42)");
+    expect(wrongAccountTag({ pid: 1, logFound: true, drop: null }, t)).toBeNull();
   });
 });

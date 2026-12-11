@@ -112,7 +112,8 @@ async fn window_snapshot(user_id: i64, max_width: Option<u32>) -> Result<WindowS
     {
         return tokio::task::spawn_blocking(move || {
             use platform::windows;
-            let pid = windows::tracker().get_pid(user_id).ok_or("noWindow")?;
+            // Só o processo rastreado: PID reaproveitado (mesmo por outro Roblox) não conta.
+            let pid = windows::tracker().current_pid(user_id).ok_or("noWindow")?;
             // PID reaproveitado pelo Windows não conta: tem de ser um Roblox vivo.
             if !windows::get_roblox_pids().contains(&pid) {
                 return Err("noWindow".to_string());

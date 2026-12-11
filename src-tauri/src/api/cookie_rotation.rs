@@ -125,7 +125,7 @@ pub async fn send(builder: reqwest::RequestBuilder) -> Result<reqwest::Response,
     let (client, request) = builder.build_split();
     let request = request?;
     let sent = sent_token(request.headers());
-    let response = client.execute(request).await?;
+    let response = crate::api::http_client::execute(&client, request).await?;
     // A hora do `Date` (só HTTPS do Roblox) vira piso da licença. Só memória:
     // nada aqui grava em disco nem espera, então não pesa no launch.
     crate::license::trusted_time::observe_response(&response);

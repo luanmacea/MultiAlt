@@ -84,10 +84,8 @@ pub async fn get_user_info(security_token: Option<&str>, user_id: i64) -> Result
 }
 
 /// `created` of a public profile, `None` when missing, empty or unreachable.
-async fn public_profile_created(client: &reqwest::Client, user_id: i64) -> Option<String> {
-    let response = client
-        .get(format!("{}/v1/users/{}", endpoints::host("users"), user_id))
-        .send()
+pub(crate) async fn public_profile_created(client: &reqwest::Client, user_id: i64) -> Option<String> {
+    let response = http_client::send(client.get(format!("{}/v1/users/{}", endpoints::host("users"), user_id)))
         .await
         .ok()?;
     if !response.status().is_success() {
@@ -99,9 +97,7 @@ async fn public_profile_created(client: &reqwest::Client, user_id: i64) -> Optio
 
 /// One public `friends/v1/users/{id}/<kind>/count`.
 async fn public_social_count(client: &reqwest::Client, user_id: i64, kind: &str) -> Option<i64> {
-    let response = client
-        .get(format!("{}/v1/users/{}/{}/count", endpoints::host("friends"), user_id, kind))
-        .send()
+    let response = http_client::send(client.get(format!("{}/v1/users/{}/{}/count", endpoints::host("friends"), user_id, kind)))
         .await
         .ok()?;
     if !response.status().is_success() {

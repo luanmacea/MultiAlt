@@ -1,0 +1,183 @@
+{
+  "_about": "Every host MultiAlt names in its code (src-tauri/src, src, src-tauri/python-sdk; tests, locales and the dev harness excluded), each with the reason. Checked by host_allowlist_tests (src-tauri/src/api/host_allowlist.rs): a host missing here fails the test until it is added with its reason. A host with onlyIn may appear only in those files, not even in a comment (token). Owner's decision of 09/12/2026: the default paths use only Roblox's own sources.",
+  "hosts": [
+    {
+      "host": "roblox.com",
+      "subdomains": true,
+      "kind": "roblox",
+      "reason": "Official Roblox: the web APIs (built with endpoints::host), login, launch, clientsettings (current build per channel), links to roblox.com pages."
+    },
+    {
+      "host": "rbxcdn.com",
+      "subdomains": true,
+      "kind": "roblox",
+      "reason": "Official Roblox CDN: setup-aws.rbxcdn.com serves the build manifests, packages and DeployHistory.txt (the version list with number and date); tr.rbxcdn.com serves thumbnails."
+    },
+    {
+      "host": "ro.blox.com",
+      "kind": "roblox",
+      "reason": "Roblox's own share-link short domain; followed one redirect to resolve a join link."
+    },
+    {
+      "host": "api.status.io",
+      "kind": "roblox",
+      "reason": "Host of status.roblox.com (Roblox's official status page); read-only status check."
+    },
+    {
+      "host": "multialt.net",
+      "subdomains": true,
+      "kind": "own",
+      "reason": "Our own domain: licence server (api.), phone remote signaling (remote.), announcement links."
+    },
+    {
+      "host": "multialt.com.br",
+      "subdomains": true,
+      "kind": "own",
+      "reason": "Our own Brazilian domain: links allowed inside announcements."
+    },
+    {
+      "host": "github.com",
+      "kind": "github",
+      "reason": "The project's repository (release links, issues, credits such as latte-soft/rdd); links only."
+    },
+    {
+      "host": "api.github.com",
+      "kind": "github",
+      "reason": "Release notes of this repository shown in the updater."
+    },
+    {
+      "host": "raw.githubusercontent.com",
+      "kind": "github",
+      "reason": "Update manifests of the free edition (luanmacea/MultiAlt, update-manifests branch)."
+    },
+    {
+      "host": "discord.com",
+      "subdomains": true,
+      "kind": "discord",
+      "reason": "Discord webhook alerts and live status the user configures; ptb./canary. are accepted when pasted and rewritten to discord.com."
+    },
+    {
+      "host": "discordapp.com",
+      "subdomains": true,
+      "kind": "discord",
+      "reason": "Old Discord webhook domain: accepted when pasted, rewritten to discord.com before sending."
+    },
+    {
+      "host": "discord.gg",
+      "kind": "discord",
+      "reason": "Invite link to the project's Discord server; link only."
+    },
+    {
+      "host": "fonts.googleapis.com",
+      "kind": "fonts",
+      "reason": "Theme fonts loaded by the webview (an exception listed in docs/architecture.md)."
+    },
+    {
+      "host": "googlechromelabs.github.io",
+      "kind": "vendor",
+      "reason": "Chrome for Testing version catalog for the sign-in browser (CATALOG_HOST, pinned)."
+    },
+    {
+      "host": "storage.googleapis.com",
+      "kind": "vendor",
+      "reason": "Chrome for Testing archive download (ARCHIVE_HOSTS, pinned, redirects checked)."
+    },
+    {
+      "host": "edgedl.me.gvt1.com",
+      "kind": "vendor",
+      "reason": "Google's download mirror for the Chrome for Testing archive (ARCHIVE_HOSTS, pinned)."
+    },
+    {
+      "host": "www.python.org",
+      "kind": "vendor",
+      "reason": "Portable Python for the PRO Python mode; URL and SHA-256 pinned in python/runtime.rs."
+    },
+    {
+      "host": "files.pythonhosted.org",
+      "kind": "vendor",
+      "reason": "pip, numpy and opencv wheels for the PRO Python mode; URL and SHA-256 pinned in python/runtime.rs."
+    },
+    {
+      "host": "1.1.1.1",
+      "kind": "vendor",
+      "reason": "Cloudflare DNS over HTTPS, the secure DNS fallback."
+    },
+    {
+      "host": "8.8.8.8",
+      "kind": "vendor",
+      "reason": "Google DNS over HTTPS, the secure DNS fallback."
+    },
+    {
+      "host": "dns.google",
+      "kind": "vendor",
+      "reason": "Google DNS over HTTPS template passed to the sign-in browser."
+    },
+    {
+      "host": "ipwho.is",
+      "kind": "third-party",
+      "reason": "Region of a Roblox server IP in the Servers tab (external_host(\"ipwhois\"))."
+    },
+    {
+      "host": "core.bloxgen.net",
+      "kind": "third-party",
+      "reason": "Default endpoint of the account generator the user opts into (https only, private IPs refused)."
+    },
+    {
+      "host": "youtube.com",
+      "subdomains": true,
+      "kind": "link",
+      "reason": "Social links allowed in announcements and game pages; never fetched."
+    },
+    {
+      "host": "youtu.be",
+      "kind": "link",
+      "reason": "Social links allowed in announcements; never fetched."
+    },
+    {
+      "host": "weao.xyz",
+      "kind": "third-party",
+      "onlyIn": ["src-tauri/src/platform/windows/third_party_versions.rs"],
+      "token": "weao",
+      "reason": "Third-party list of Roblox build hashes. Contacted ONLY on explicit user action: the \"Load hashes of older builds\" button in Browse (/api/versions/past, versions_third_party_hashes) and loading the \"Your executor\" list in Settings > Versions (/api/status/exploits, versions_executor_list). Never on boot, launch, Roblox updates or when opening the versions screen; the default list comes from Roblox."
+    },
+    {
+      "host": "tauri.localhost",
+      "kind": "local",
+      "reason": "The app's own webview origin (nav_guard keeps navigation inside it); never a network request."
+    },
+    {
+      "host": "localhost",
+      "kind": "local",
+      "reason": "Local web server and Nexus WebSocket shown to the user."
+    },
+    {
+      "host": "127.0.0.1",
+      "kind": "local",
+      "reason": "Local servers: web server, Nexus WebSocket, Chrome DevTools, script bridge examples."
+    },
+    {
+      "host": "example.com",
+      "kind": "reserved",
+      "reason": "RFC 2606 example domain in script documentation and samples; never contacted."
+    },
+    {
+      "host": "example",
+      "subdomains": true,
+      "kind": "reserved",
+      "reason": "RFC 2606 reserved TLD for placeholders in samples (your-hub.example); never contacted."
+    },
+    {
+      "host": "invalid",
+      "subdomains": true,
+      "kind": "reserved",
+      "reason": "RFC 2606 reserved TLD for placeholders; never contacted."
+    }
+  ],
+  "notHostConstants": {
+    "NEXUS_LUA_HOST_LINE": "A line of the embedded Nexus.lua (local NEXUS_HOST = \"\"), not a host.",
+    "DATA_DOMAIN": "Cryptographic domain separation label of the licence data, not a host.",
+    "PASS_DOMAIN": "Cryptographic domain separation label of the licence pass, not a host.",
+    "REFUSAL_DOMAIN": "Cryptographic domain separation label of the licence refusal, not a host.",
+    "MACHINE_DOMAIN": "Cryptographic domain separation label of the machine id, not a host."
+  }
+}

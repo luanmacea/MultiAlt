@@ -26,6 +26,9 @@ import {
 } from "lucide-react";
 import type { Account } from "../../types";
 import { Button } from "../ui/Button";
+import { useAccountGuards } from "../accounts/useAccountGuards";
+import { lockedGroupIn } from "../../utils/accountListPrefs";
+import { useFitToViewport, useSidePopoverFit } from "../ui/fitToViewport";
 import { IS_PRO_BUILD } from "../../pro/edition";
 import { ProLockedMenuItem } from "../../pro/ProLockedMenuItem";
 // Ações em lote PRO (`batch_actions`): só a build PRO usa este módulo, e o
@@ -58,6 +61,7 @@ function BarAvatar({ account, size, ring = false }: { account: Account; size: nu
 
 export function BottomActionBar() {
   const prompt = usePrompt();
+  const guards = useAccountGuards();
   const t = useTr();
   const store = useStore();
   const confirmCopyCredential = useCopyCredentialWarning();
@@ -70,6 +74,8 @@ export function BottomActionBar() {
   const [followBusy, setFollowBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const actionsRef = useRef<HTMLDivElement>(null);
+  const actionsPopRef = useRef<HTMLDivElement>(null);
+  const actionsListRef = useRef<HTMLDivElement>(null);
 
   const count = store.selectedIds.size;
   const isSingle = count === 1;
@@ -108,6 +114,16 @@ export function BottomActionBar() {
   // Mesma fonte que o resto do app (`collectGroupNames`): a cópia manual daqui
   // era a última sobrevivente depois que a sidebar de multi-seleção saiu.
   const allGroups = useMemo(() => collectGroupNames(store.accounts), [store.accounts]);
+
+  // Janela baixa / zoom do Windows / muitos grupos: o menu e o submenu de
+  // grupos cabem na janela e rolam por dentro (regra em fitToViewport.ts).
+  useFitToViewport(
+    actionsPopRef,
+    actionsOpen,
+    () => ({ anchor: actionsRef.current, placement: "above", offset: 8, scroller: actionsListRef.current }),
+    [count, launchedSelectedIds.length, showBottingButton]
+  );
+  const groupMenu = useSidePopoverFit(groupMenuOpen, [allGroups.length]);
 
   // Close dropdown when clicking outside
   useEffect(() => {
@@ -184,9 +200,18 @@ export function BottomActionBar() {
     }
   }
 
+  /** Grupo trancado (de origem ou destino): a lista não move, e diz por quê. */
+  function lockedFor(group: string): boolean {
+    const locked = lockedGroupIn(store.accounts, accounts.map((a) => a.UserID), store.lockedGroups ?? new Set(), group);
+    if (!locked) return false;
+    store.addToast(t("{{group}} is locked. Unlock it in its header to move accounts.", { group: groupLabel(locked, t) }));
+    return true;
+  }
+
   async function handleMoveToGroup(group: string) {
     setGroupMenuOpen(false);
     setActionsOpen(false);
+    if (lockedFor(group)) return;
     await store.moveToGroup(accounts.map((a) => a.UserID), group, { report: true });
   }
 
@@ -195,6 +220,7 @@ export function BottomActionBar() {
     setActionsOpen(false);
     const name = await prompt("Name of the new group:");
     if (!name || !name.trim()) return;
+    if (lockedFor(name.trim())) return;
     await store.moveToGroup(accounts.map((a) => a.UserID), name.trim(), { report: true });
   }
 
@@ -234,17 +260,31 @@ export function BottomActionBar() {
       store.addToast(t("No launched clients to restart"));
       return;
     }
+    if (!(await guards.confirmMainAccount(launchedSelectedIds, "restart"))) return;
     await store.restartRobloxClients(accounts.map((a) => a.UserID), { report: true });
   }
 
   async function handleRemoveAccounts() {
     setActionsOpen(false);
-    const confirmed = await prompt(
-      tr("Type REMOVE to delete {{count}} account(s):", { count }),
-      ""
-    );
+    const ids = accounts.map((a) => a.UserID);
+    if (!guards.allowRemoveFromLockedGroups(ids)) return;
+    // A conta principal entre as removidas: dito na mesma pergunta.
+    const note = guards.mainAccountRemoveNote(ids);
+    const question = tr("Type REMOVE to delete {{count}} account(s):", { count });
+    const confirmed = await prompt(note ? `${note} ${question}` : question, "");
     if (confirmed?.trim().toUpperCase() !== "REMOVE") return;
     store.removeAccounts(accounts.map((a) => a.UserID), { report: true });
+  }
+
+  /**
+   * Fecha todo cliente do Roblox, de qualquer conta: com o cliente da conta
+   * principal aberto, pergunta antes (a seleção não importa aqui).
+   */
+  async function handleCloseEveryClient() {
+    setActionsOpen(false);
+    const open = store.accounts.filter((a) => store.launchedByProgram.has(a.UserID)).map((a) => a.UserID);
+    if (!(await guards.confirmMainAccount(open, "close"))) return;
+    store.killAllRobloxProcesses({ report: true });
   }
 
   function handleOpenChooseGame() {
@@ -355,7 +395,10 @@ export function BottomActionBar() {
         </Button>
 
         {actionsOpen && (
-          <div className="ui-popover rounded-xl absolute bottom-full mb-2 end-0 z-30 p-1.5 w-64 animate-scale-in">
+          <div ref={actionsPopRef} className="ui-popover rounded-xl absolute bottom-full mb-2 end-0 z-30 p-1.5 w-64 animate-scale-in">
+            {/* Lista que rola; os submenus (grupos, amigos, seguir) se posicionam
+                pelo popover e saem dela — por isso os invólucros não são `relative`. */}
+            <div ref={actionsListRef} className="ui-menu-scroll">
             <div className="ui-menu-heading">{t("Batch Actions")}</div>
 
             <button
@@ -433,8 +476,9 @@ export function BottomActionBar() {
             )}
 
             {/* Move to Group submenu */}
-            <div className="relative">
+            <div>
               <button
+                ref={groupMenu.anchorRef}
                 onClick={() => setGroupMenuOpen((v) => !v)}
                 aria-expanded={groupMenuOpen}
                 className="ui-menu-item"
@@ -444,7 +488,7 @@ export function BottomActionBar() {
                 <ChevronRight size={14} strokeWidth={2} className={`transition-transform ${groupMenuOpen ? "rotate-180" : ""}`} />
               </button>
               {groupMenuOpen && (
-                <div className="ui-popover rounded-xl absolute bottom-0 end-full me-1.5 z-40 p-1.5 w-52 animate-scale-in">
+                <div ref={groupMenu.boxRef} className="ui-popover rounded-xl absolute bottom-0 end-full z-40 p-1.5 w-52 animate-scale-in">
                   {allGroups.map((g) => (
                     <button
                       key={g}
@@ -527,7 +571,7 @@ export function BottomActionBar() {
             )}
 
             <button
-              onClick={() => { setActionsOpen(false); store.killAllRobloxProcesses({ report: true }); }}
+              onClick={() => void handleCloseEveryClient()}
               className="ui-menu-item ui-menu-warn"
             >
               <XCircle size={15} strokeWidth={1.8} />
@@ -543,6 +587,7 @@ export function BottomActionBar() {
               <Trash2 size={15} strokeWidth={1.8} />
               {t("Remove ({{count}})", { count })}
             </button>
+            </div>
           </div>
         )}
       </div>

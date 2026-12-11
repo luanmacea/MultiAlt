@@ -14,6 +14,33 @@ const TARGET_FPS_KEY: &str = "DFIntTaskSchedulerTargetFps";
 /// arquivo pela metade. Se a troca for recusada (arquivo preso por outro
 /// programa), grava direto, como antes, para a configuração não se perder.
 fn replace_roblox_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    // Arquivo "somente leitura" (tem quem trave o XML para o Roblox não mexer
+    // nas configurações, achado 4.9 de 05/12/2026): o Windows recusa a troca e
+    // a gravação direta, e o launch ficava sem FPS/volume/janela. O atributo
+    // sai só durante a gravação e volta depois, com sucesso ou não.
+    let read_only = std::fs::metadata(path).map(|m| m.permissions().readonly()).unwrap_or(false);
+    if !read_only {
+        return replace_writable_roblox_file(path, bytes);
+    }
+    set_read_only_flag(path, false);
+    let written = replace_writable_roblox_file(path, bytes);
+    set_read_only_flag(path, true);
+    written
+}
+
+#[allow(clippy::permissions_set_readonly_false)]
+fn set_read_only_flag(path: &std::path::Path, read_only: bool) {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return;
+    };
+    let mut perms = meta.permissions();
+    perms.set_readonly(read_only);
+    if let Err(e) = std::fs::set_permissions(path, perms) {
+        eprintln!("[client settings] {}: could not change the read-only flag ({e})", path.display());
+    }
+}
+
+fn replace_writable_roblox_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut side_name = path.file_name().unwrap_or_default().to_os_string();
     side_name.push(".multialt-tmp");
     let side = path.with_file_name(side_name);
@@ -664,6 +691,8 @@ fn save_override_ledger(ledger: &OverrideLedger) {
 /// cria o arquivo do Roblox). Grava só quando o texto mudou.
 #[allow(clippy::too_many_arguments)]
 fn apply_global_basic_settings_overrides(
+    file: Option<&std::path::Path>,
+    clients_open: &dyn Fn() -> bool,
     max_fps: Option<u32>,
     master_volume: Option<f32>,
     graphics: Option<GraphicsQuality>,
@@ -672,14 +701,14 @@ fn apply_global_basic_settings_overrides(
     maximized: bool,
     from_account: AccountSourced,
     ledger: &mut OverrideLedger,
-) -> Result<Option<bool>, String> {
-    let Some(file) = get_global_basic_settings_file().filter(|f| f.exists()) else {
-        return Ok(None);
+) -> Result<(Option<bool>, XmlStatus), String> {
+    let Some(file) = file.filter(|f| f.exists()) else {
+        return Ok((None, XmlStatus::Missing));
     };
-    let current = std::fs::read_to_string(&file).map_err(|e| format!("Failed to read GlobalBasicSettings_13.xml: {e}"))?;
+    let current = std::fs::read_to_string(file).map_err(|e| format!("Failed to read GlobalBasicSettings_13.xml: {e}"))?;
     // Com cliente aberto, o da exceção pode regravar o arquivo: o registro
     // não é consumido (ver `OverrideLedger::settle`).
-    let clients_open = !get_roblox_pids().is_empty();
+    let clients_open = clients_open();
     let rewritten = rewrite_global_basic_settings_guarded(
         &current,
         max_fps,
@@ -693,21 +722,61 @@ fn apply_global_basic_settings_overrides(
         ledger,
     );
     let Some(rewritten) = rewritten else {
-        return Ok(None);
+        return Ok((None, XmlStatus::NoSection));
     };
     if rewritten.xml != current {
-        replace_roblox_file(&file, rewritten.xml.as_bytes())
+        replace_roblox_file(file, rewritten.xml.as_bytes())
             .map_err(|e| format!("Failed to write GlobalBasicSettings_13.xml: {e}"))?;
     }
-    Ok(rewritten.fullscreen_from_ledger)
+    Ok((rewritten.fullscreen_from_ledger, XmlStatus::Written))
+}
+
+/// Onde ficam os arquivos do Roblox desta abertura. Os testes trocam por
+/// arquivos temporários (nada aqui pode cair na instalação de verdade).
+struct RobloxSettingsFiles<'a> {
+    /// O `ClientAppSettings.json` da build (só resolvido quando há o que gravar:
+    /// resolver cria a pasta `ClientSettings`).
+    json: &'a dyn Fn() -> Result<PathBuf, String>,
+    /// O `GlobalBasicSettings_13.xml` (`None` = sem `LOCALAPPDATA`).
+    xml: Option<PathBuf>,
+    clients_open: &'a dyn Fn() -> bool,
+}
+
+/// O que a gravação desta abertura deixou: a tela cheia que o registro pôs de
+/// volta (ver `GuardedRewrite::fullscreen_from_ledger`) e o primeiro erro, se
+/// houve. Os dois andam juntos: uma falha no JSON não apaga a tela cheia que o
+/// XML já resolveu.
+#[derive(Debug, Default)]
+pub struct AppliedClientSettings {
+    pub fullscreen_from_ledger: Option<bool>,
+    pub error: Option<String>,
+    /// O `ClientAppSettings.json` que esta abertura gravou (`None` = nada gravado).
+    pub json_written: Option<PathBuf>,
+    /// O que aconteceu com o `GlobalBasicSettings_13.xml`.
+    pub xml: XmlStatus,
+}
+
+/// O que o launch fez com o `GlobalBasicSettings_13.xml` (o Roblox o cria
+/// depois da primeira vez que fecha: antes disso não há o que gravar).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum XmlStatus {
+    /// Nada pedia o XML.
+    #[default]
+    NotNeeded,
+    /// O arquivo não existe (ou não há `LOCALAPPDATA`).
+    Missing,
+    /// O arquivo existe mas ainda não tem `UserGameSettings`.
+    NoSection,
+    /// Lido e, se preciso, gravado.
+    Written,
 }
 
 /// Grava as opções desta abertura nos arquivos do Roblox. `from_account` diz o
 /// que veio da exceção da conta — é o que o registro guarda para desfazer na
 /// próxima conta sem exceção.
 ///
-/// Devolve a tela cheia que o registro pôs de volta para esta conta (ver
-/// `GuardedRewrite::fullscreen_from_ledger`).
+/// Devolve a tela cheia que o registro pôs de volta para esta conta e o erro
+/// (ver `AppliedClientSettings`).
 #[allow(clippy::too_many_arguments)]
 pub fn apply_runtime_client_settings(
     base_path: Option<&str>,
@@ -720,43 +789,66 @@ pub fn apply_runtime_client_settings(
     fast_flags: Option<&serde_json::Map<String, serde_json::Value>>,
     from_account: AccountSourced,
     fast_flags_source: &FastFlagsSource,
-) -> Result<Option<bool>, String> {
+) -> AppliedClientSettings {
     let mut ledger = load_override_ledger();
+    let files = RobloxSettingsFiles {
+        json: &|| client_settings_file_for(base_path),
+        xml: get_global_basic_settings_file(),
+        clients_open: &|| !get_roblox_pids().is_empty(),
+    };
+    let result = apply_runtime_client_settings_to(
+        &files,
+        max_fps,
+        master_volume,
+        graphics,
+        fullscreen,
+        window_size,
+        maximized,
+        fast_flags,
+        from_account,
+        fast_flags_source,
+        &mut ledger,
+    );
+    save_override_ledger(&ledger);
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_runtime_client_settings_to(
+    files: &RobloxSettingsFiles,
+    max_fps: Option<u32>,
+    master_volume: Option<f32>,
+    graphics: Option<GraphicsQuality>,
+    fullscreen: Option<bool>,
+    window_size: Option<(u32, u32)>,
+    maximized: bool,
+    fast_flags: Option<&serde_json::Map<String, serde_json::Value>>,
+    from_account: AccountSourced,
+    fast_flags_source: &FastFlagsSource,
+    ledger: &mut OverrideLedger,
+) -> AppliedClientSettings {
     // Registro com exceção de uma conta anterior: há o que desfazer mesmo sem
     // nada pedido agora.
     let pending = !ledger.is_empty();
 
+    // Os dois arquivos são tentados mesmo que o primeiro falhe: o FPS só vale
+    // pelo `FramerateCap` do XML (o Roblox recusa a FastFlag), e uma falha no
+    // JSON não pode levar o XML junto. O primeiro erro volta para o aviso.
     let json_needed = max_fps.is_some() || fast_flags.is_some() || pending || fast_flags_source.off;
-    if json_needed {
-        let settings_file = client_settings_file_for(base_path)?;
-        let mut settings = load_client_app_settings(&settings_file);
-        let before = settings.clone();
-        // Só a conta com FastFlags desligadas precisa do diário da devolução.
-        let journal = fast_flags_source
-            .off
-            .then(|| load_restore_journal(&settings_restore_dir()));
-        merge_client_app_settings_for_launch(
-            &mut settings,
-            max_fps,
-            fast_flags,
-            from_account.fps,
-            fast_flags_source,
-            &settings_file.to_string_lossy(),
-            &mut ledger,
-            journal.as_ref(),
-        );
-        if settings != before || max_fps.is_some() || fast_flags.is_some() {
-            write_client_app_settings(&settings_file, &settings)?;
-        }
-    }
+    let json_result = if json_needed {
+        write_runtime_client_app_settings(files, max_fps, fast_flags, from_account, fast_flags_source, ledger)
+    } else {
+        Ok(None)
+    };
 
     let xml_needed = [max_fps.is_some(), master_volume.is_some(), graphics.is_some(), fullscreen.is_some()]
         .into_iter()
         .chain([window_size.is_some(), maximized, pending])
         .any(|asked| asked);
-    let mut fullscreen_from_ledger = None;
-    if xml_needed {
-        fullscreen_from_ledger = apply_global_basic_settings_overrides(
+    let xml_result = if xml_needed {
+        apply_global_basic_settings_overrides(
+            files.xml.as_deref(),
+            files.clients_open,
             max_fps,
             master_volume,
             graphics,
@@ -764,12 +856,56 @@ pub fn apply_runtime_client_settings(
             window_size,
             maximized,
             from_account,
-            &mut ledger,
-        )?;
-    }
+            ledger,
+        )
+    } else {
+        Ok((None, XmlStatus::NotNeeded))
+    };
 
-    save_override_ledger(&ledger);
-    Ok(fullscreen_from_ledger)
+    // A tela cheia vem do XML e vale mesmo com o JSON falhando; o erro que
+    // volta é o primeiro (o do JSON, se houve).
+    let (fullscreen_from_ledger, xml, xml_error) = match xml_result {
+        Ok((fullscreen, status)) => (fullscreen, status, None),
+        Err(error) => (None, XmlStatus::NotNeeded, Some(error)),
+    };
+    let (json_written, json_error) = match json_result {
+        Ok(path) => (path, None),
+        Err(error) => (None, Some(error)),
+    };
+    AppliedClientSettings { fullscreen_from_ledger, error: json_error.or(xml_error), json_written, xml }
+}
+
+/// A parte do `ClientAppSettings.json` de `apply_runtime_client_settings_to`.
+fn write_runtime_client_app_settings(
+    files: &RobloxSettingsFiles,
+    max_fps: Option<u32>,
+    fast_flags: Option<&serde_json::Map<String, serde_json::Value>>,
+    from_account: AccountSourced,
+    fast_flags_source: &FastFlagsSource,
+    ledger: &mut OverrideLedger,
+) -> Result<Option<PathBuf>, String> {
+    let settings_file = (files.json)()?;
+    let mut settings = load_client_app_settings(&settings_file);
+    let before = settings.clone();
+    // Só a conta com FastFlags desligadas precisa do diário da devolução.
+    let journal = fast_flags_source
+        .off
+        .then(|| load_restore_journal(&settings_restore_dir()));
+    merge_client_app_settings_for_launch(
+        &mut settings,
+        max_fps,
+        fast_flags,
+        from_account.fps,
+        fast_flags_source,
+        &settings_file.to_string_lossy(),
+        ledger,
+        journal.as_ref(),
+    );
+    if settings != before || max_fps.is_some() || fast_flags.is_some() {
+        write_client_app_settings(&settings_file, &settings)?;
+        return Ok(Some(settings_file));
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -876,6 +1012,207 @@ mod win_client_settings_tests {
             "got {}",
             err
         );
+    }
+
+    // ── arquivo "somente leitura" (achado 4.9, 05/12/2026) ─────────────────
+
+    #[allow(clippy::permissions_set_readonly_false)]
+    fn set_read_only(path: &std::path::Path, read_only: bool) {
+        let mut perms = std::fs::metadata(path).expect("meta").permissions();
+        perms.set_readonly(read_only);
+        std::fs::set_permissions(path, perms).expect("set perms");
+    }
+
+    fn is_read_only(path: &std::path::Path) -> bool {
+        std::fs::metadata(path).expect("meta").permissions().readonly()
+    }
+
+    /// Tem quem deixa o XML do Roblox "somente leitura" para o jogo não mexer
+    /// nas configurações. O launch tirava o atributo de ninguém e a gravação
+    /// falhava inteira; agora grava e devolve o atributo.
+    #[test]
+    fn a_read_only_roblox_file_is_written_and_stays_read_only() {
+        let temp = TempDir::new("readonly");
+        let path = temp.file("GlobalBasicSettings_13.xml");
+        std::fs::write(&path, "old").unwrap();
+        set_read_only(&path, true);
+
+        let result = replace_roblox_file(&path, b"new");
+        let content = std::fs::read_to_string(&path).unwrap();
+        let still_read_only = is_read_only(&path);
+        set_read_only(&path, false); // o TempDir não apaga arquivo somente leitura
+
+        result.expect("written");
+        assert_eq!(content, "new");
+        assert!(still_read_only, "the person's read-only flag comes back");
+        assert!(!temp.file("GlobalBasicSettings_13.xml.multialt-tmp").exists(), "no side file left");
+    }
+
+    #[test]
+    fn a_writable_roblox_file_stays_writable() {
+        let temp = TempDir::new("writable");
+        let path = temp.file("ClientAppSettings.json");
+        std::fs::write(&path, "{}").unwrap();
+        replace_roblox_file(&path, b"{\"a\":1}").expect("written");
+        assert!(!is_read_only(&path));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"a\":1}");
+    }
+
+    // ── o FPS vale pelo XML mesmo sem o JSON (achado 4.3, 05/12/2026) ──────
+
+    /// O Roblox recusa o `DFIntTaskSchedulerTargetFps` ("Denied local
+    /// configuration", visto neste PC em 28/10/2026 e no cliente 0.732 pelo
+    /// ROROROblox): quem limita o FPS é o `FramerateCap` do XML. Uma falha no
+    /// JSON (pasta da build sem permissão, arquivo preso) parava antes do XML,
+    /// e o limite de FPS se perdia inteiro.
+    #[test]
+    fn the_fps_cap_reaches_the_xml_even_when_the_json_cannot_be_written() {
+        let temp = TempDir::new("fps-xml");
+        let xml = temp.file("GlobalBasicSettings_13.xml");
+        std::fs::write(&xml, SAMPLE_XML).unwrap();
+        let mut ledger = OverrideLedger::default();
+        let files = RobloxSettingsFiles {
+            json: &|| Err("Failed to create ClientSettings: denied".to_string()),
+            xml: Some(xml.clone()),
+            clients_open: &|| false,
+        };
+
+        let result = apply_runtime_client_settings_to(
+            &files,
+            Some(240),
+            None,
+            None,
+            None,
+            None,
+            false,
+            None,
+            AccountSourced::default(),
+            &FastFlagsSource::default(),
+            &mut ledger,
+        );
+
+        let written = std::fs::read_to_string(&xml).unwrap();
+        assert!(written.contains("<int name=\"FramerateCap\">240</int>"), "{written}");
+        assert!(result.error.as_deref().unwrap_or("").contains("denied"), "the JSON failure is still reported");
+    }
+
+    /// Nit da auditoria (05/12/2026): com o JSON falhando e o XML gravado, o
+    /// `Err` do JSON levava junto a tela cheia que o registro pôs de volta, e
+    /// a alt abria sem saber que é "em janela".
+    #[test]
+    fn a_json_failure_keeps_the_windowed_value_the_ledger_put_back() {
+        let mut ledger = OverrideLedger::default();
+        let main = open_fullscreen(FULLSCREEN_XML, Some(true), None, FROM_ACCOUNT_WINDOW, true, &mut ledger);
+        let temp = TempDir::new("fullscreen-json-fails");
+        let xml = temp.file("GlobalBasicSettings_13.xml");
+        std::fs::write(&xml, &main.xml).unwrap();
+        let files = RobloxSettingsFiles {
+            json: &|| Err("Failed to create ClientSettings: denied".to_string()),
+            xml: Some(xml.clone()),
+            clients_open: &|| true,
+        };
+
+        let applied = apply_runtime_client_settings_to(
+            &files,
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+            None,
+            AccountSourced::default(),
+            &FastFlagsSource::default(),
+            &mut ledger,
+        );
+
+        assert!(std::fs::read_to_string(&xml).unwrap().contains("<bool name=\"Fullscreen\">false</bool>"));
+        assert_eq!(applied.fullscreen_from_ledger, Some(false), "the windowed value survives the JSON error");
+        assert!(applied.error.as_deref().unwrap_or("").contains("denied"), "the JSON failure is still reported");
+    }
+
+    /// O Roblox só cria o `GlobalBasicSettings_13.xml` depois de fechar uma vez:
+    /// antes disso (ou com o arquivo sem `UserGameSettings`) o launch não grava
+    /// gráficos nem FPS. Isso era silencioso; agora o resultado diz por quê.
+    #[test]
+    fn a_missing_global_basic_settings_file_is_reported_in_the_apply_result() {
+        let temp = TempDir::new("xml-missing");
+        let absent = temp.file("GlobalBasicSettings_13.xml");
+        let json = temp.file("ClientAppSettings.json");
+        let json_path = json.clone();
+        let mut ledger = OverrideLedger::default();
+        let files = RobloxSettingsFiles {
+            json: &move || Ok(json_path.clone()),
+            xml: Some(absent.clone()),
+            clients_open: &|| false,
+        };
+        let applied = apply_runtime_client_settings_to(
+            &files, Some(144), None, None, None, None, false, None,
+            AccountSourced::default(), &FastFlagsSource::default(), &mut ledger,
+        );
+        assert_eq!(applied.xml, XmlStatus::Missing);
+
+        let empty = temp.file("Empty_13.xml");
+        std::fs::write(&empty, "<roblox></roblox>").unwrap();
+        let files = RobloxSettingsFiles { xml: Some(empty), ..files };
+        let applied = apply_runtime_client_settings_to(
+            &files, Some(144), None, None, None, None, false, None,
+            AccountSourced::default(), &FastFlagsSource::default(), &mut ledger,
+        );
+        assert_eq!(applied.xml, XmlStatus::NoSection);
+    }
+
+    #[test]
+    fn the_apply_result_names_the_json_it_wrote() {
+        let temp = TempDir::new("json-written");
+        let json = temp.file("ClientAppSettings.json");
+        let json_path = json.clone();
+        let mut ledger = OverrideLedger::default();
+        let files = RobloxSettingsFiles {
+            json: &move || Ok(json_path.clone()),
+            xml: None,
+            clients_open: &|| false,
+        };
+        let mut flags = serde_json::Map::new();
+        flags.insert("FFlagDebugSkyGray".into(), serde_json::json!("True"));
+        let applied = apply_runtime_client_settings_to(
+            &files, None, None, None, None, None, false, Some(&flags),
+            AccountSourced::default(), &FastFlagsSource::default(), &mut ledger,
+        );
+        assert_eq!(applied.json_written.as_deref(), Some(json.as_path()));
+    }
+
+    #[test]
+    fn the_fps_cap_goes_to_both_files() {
+        let temp = TempDir::new("fps-both");
+        let xml = temp.file("GlobalBasicSettings_13.xml");
+        let json = temp.file("ClientAppSettings.json");
+        std::fs::write(&xml, SAMPLE_XML).unwrap();
+        let json_path = json.clone();
+        let mut ledger = OverrideLedger::default();
+        let files = RobloxSettingsFiles {
+            json: &move || Ok(json_path.clone()),
+            xml: Some(xml.clone()),
+            clients_open: &|| false,
+        };
+
+        let applied = apply_runtime_client_settings_to(
+            &files,
+            Some(144),
+            None,
+            None,
+            None,
+            None,
+            false,
+            None,
+            AccountSourced::default(),
+            &FastFlagsSource::default(),
+            &mut ledger,
+        );
+        assert!(applied.error.is_none(), "both written: {:?}", applied.error);
+
+        assert!(std::fs::read_to_string(&xml).unwrap().contains("<int name=\"FramerateCap\">144</int>"));
+        assert_eq!(load_client_app_settings(&json)["DFIntTaskSchedulerTargetFps"], 144, "the FastFlag stays");
     }
 
     // ── merge_client_app_settings ──────────────────────────────────────────

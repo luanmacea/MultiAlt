@@ -9,7 +9,14 @@
 // **Grátis e PRO** desde 03/12/2026 (dono: "pode deixar isso no gratuito
 // tbm"; nasceu PRO na e1336499). Roda nas duas builds sem perguntar à licença.
 // Ligado por padrão (`General.AutoSessionCheck`), intervalo em
-// `General.AutoSessionCheckMinutes` (padrão 60, de 15 a 1440).
+// `General.AutoSessionCheckMinutes` (padrão 720 = 12 h desde 06/12/2026, de 15
+// a 1440), com variação de até 20% para cada lado.
+//
+// Menos pedidos (investigação das contas trancadas, 06/12/2026): a hora da
+// última rodada fica gravada (`General.AutoSessionCheckLastRun`), então abrir o
+// app não puxa uma rodada; e a rodada pula conta em jogo, usada nas últimas
+// 6 h ou com menos de 3 dias no Roblox (a idade vem do perfil público, sem
+// cookie, uma vez por execução; idade que não se sabe também pula).
 //
 // Regras que não podem se perder:
 // - **Só leitura e sem refresh** (`read_without_refresh` + `check_session`): o
@@ -34,7 +41,13 @@ const SESSION_WATCH_FIRST_DELAY: std::time::Duration = std::time::Duration::from
 const SESSION_WATCH_TICK: std::time::Duration = std::time::Duration::from_secs(60);
 /// Entre uma conta e a próxima.
 const SESSION_WATCH_PACE: std::time::Duration = std::time::Duration::from_secs(2);
-const SESSION_WATCH_DEFAULT_MINUTES: u64 = 60;
+const SESSION_WATCH_DEFAULT_MINUTES: u64 = 720;
+/// Onde fica a hora (Unix s) da última rodada. Não é opção da tela.
+const SESSION_WATCH_LAST_RUN_KEY: &str = "AutoSessionCheckLastRun";
+/// Conta usada há menos que isso não é perguntada.
+const SESSION_WATCH_RECENT_USE: chrono::Duration = chrono::Duration::hours(6);
+/// Conta mais nova que isso no Roblox não é perguntada.
+const SESSION_WATCH_MIN_AGE: chrono::Duration = chrono::Duration::days(3);
 const SESSION_WATCH_MIN_MINUTES: u64 = 15;
 const SESSION_WATCH_MAX_MINUTES: u64 = 1440;
 /// Respostas "não sei" seguidas (rede, 5xx) que encerram a rodada.
@@ -46,6 +59,24 @@ fn session_watch_minutes(raw: &str) -> u64 {
         .parse::<u64>()
         .map(|n| n.clamp(SESSION_WATCH_MIN_MINUTES, SESSION_WATCH_MAX_MINUTES))
         .unwrap_or(SESSION_WATCH_DEFAULT_MINUTES)
+}
+
+/// O intervalo desta vez: os minutos com variação de -20% a +20%, pelo número
+/// aleatório `random`.
+fn session_watch_interval(minutes: u64, random: u64) -> std::time::Duration {
+    let base = minutes * 60;
+    let spread = base * 4 / 10;
+    let offset = ((random as u128 * (spread as u128 + 1)) >> 64) as u64;
+    std::time::Duration::from_secs(base * 8 / 10 + offset)
+}
+
+/// Está na hora? `last_run`: o que está gravado (Unix s). Vazio, ilegível ou
+/// no futuro (relógio que voltou): sim.
+fn session_watch_due(last_run: &str, now_secs: i64, interval: std::time::Duration) -> bool {
+    match last_run.trim().parse::<i64>() {
+        Ok(at) if at <= now_secs => (now_secs - at) as u64 >= interval.as_secs(),
+        _ => true,
+    }
 }
 
 /// Roda? Ligado por padrão: só "false" desliga. Não depende da licença.
@@ -90,8 +121,67 @@ struct WatchRound {
     stopped: bool,
 }
 
-/// Uma rodada: confere `user_ids` um por vez. `keep_going` é lido antes de cada
-/// conta (opção desligada, licença caiu ou o "Check accounts" começou → para).
+// ── espera por conta depois de 403 (ideia 5, achado 4.7 de 05/12/2026) ──
+//
+// Conta que o Roblox recusa com 403 (moderada, travada, "confirme que é
+// humano") respondia a mesma coisa a cada leitura de fundo: a conferência das
+// sessões e a presença (com o cookie da conta) insistiam nela sem fim. Agora
+// cada recusa seguida faz a conta esperar 5, 10, 20 e 40 min, depois 1 h, e
+// qualquer resposta boa zera. Vale **só** para leituras de fundo: o launch, o
+// "Check accounts" manual e as ações da pessoa nunca consultam a espera.
+
+/// Minutos de espera depois da 1ª, 2ª, 3ª, 4ª recusa seguida; daí em diante, o último.
+const READ_BACKOFF_MINUTES: [u64; 5] = [5, 10, 20, 40, 60];
+
+/// Recusas seguidas e até quando cada conta espera.
+#[derive(Default)]
+struct ReadBackoff {
+    accounts: Mutex<HashMap<i64, (u32, std::time::Instant)>>,
+}
+
+impl ReadBackoff {
+    /// A conta ainda está esperando? (Leitura de fundo pula a conta.)
+    fn waiting(&self, user_id: i64, now: std::time::Instant) -> bool {
+        self.accounts
+            .lock()
+            .map(|map| map.get(&user_id).is_some_and(|(_, until)| now < *until))
+            .unwrap_or(false)
+    }
+
+    /// Mais uma recusa (403): devolve quanto a conta vai esperar.
+    fn note_refused(&self, user_id: i64, now: std::time::Instant) -> std::time::Duration {
+        let Ok(mut map) = self.accounts.lock() else {
+            return std::time::Duration::ZERO;
+        };
+        let refusals = map.get(&user_id).map_or(0, |(n, _)| *n).saturating_add(1);
+        let step = (refusals as usize).min(READ_BACKOFF_MINUTES.len()) - 1;
+        let wait = std::time::Duration::from_secs(READ_BACKOFF_MINUTES[step] * 60);
+        map.insert(user_id, (refusals, now + wait));
+        wait
+    }
+
+    /// Resposta boa (ou resposta clara, como o 401): a espera acaba.
+    fn note_answered(&self, user_id: i64) {
+        if let Ok(mut map) = self.accounts.lock() {
+            map.remove(&user_id);
+        }
+    }
+}
+
+/// A espera das leituras de fundo do app (conferência das sessões, presença).
+static READ_BACKOFF: LazyLock<ReadBackoff> = LazyLock::new(ReadBackoff::default);
+
+/// Resposta da sessão que conta como recusa: o 403, moderado ou não.
+fn session_check_refused(check: &api::roblox::SessionCheck) -> bool {
+    use api::roblox::SessionCheck;
+    match check {
+        SessionCheck::Moderated => true,
+        SessionCheck::Unknown(detail) => detail.contains("status 403"),
+        _ => false,
+    }
+}
+
+/// A rodada com a espera global das leituras de fundo.
 async fn session_watch_round(
     state: &AccountStore,
     user_ids: Vec<i64>,
@@ -99,16 +189,35 @@ async fn session_watch_round(
     pace: std::time::Duration,
     keep_going: impl Fn() -> bool,
 ) -> WatchRound {
+    session_watch_round_with(state, user_ids, client, pace, &READ_BACKOFF, keep_going).await
+}
+
+/// Uma rodada: confere `user_ids` um por vez. `keep_going` é lido antes de cada
+/// conta (opção desligada, licença caiu ou o "Check accounts" começou → para).
+/// Conta ainda esperando depois de 403 (`backoff`) é pulada e não conta.
+async fn session_watch_round_with(
+    state: &AccountStore,
+    user_ids: Vec<i64>,
+    client: reqwest::Client,
+    pace: std::time::Duration,
+    backoff: &ReadBackoff,
+    keep_going: impl Fn() -> bool,
+) -> WatchRound {
     let mut round = WatchRound::default();
     let mut unknown_streak = 0u32;
-    for (index, user_id) in user_ids.into_iter().enumerate() {
+    let mut asked = 0usize;
+    for user_id in user_ids {
         if !keep_going() {
             round.stopped = true;
             break;
         }
-        if index > 0 {
+        if backoff.waiting(user_id, std::time::Instant::now()) {
+            continue;
+        }
+        if asked > 0 {
             tokio::time::sleep(pace).await;
         }
+        asked += 1;
         let client = client.clone();
         let check = read_without_refresh(state, user_id, |cookie| async move {
             Ok(api::roblox::check_session(&cookie, &client).await)
@@ -118,6 +227,11 @@ async fn session_watch_round(
             continue;
         };
         round.checked += 1;
+        if session_check_refused(&check) {
+            backoff.note_refused(user_id, std::time::Instant::now());
+        } else if matches!(check, api::roblox::SessionCheck::Valid(_) | api::roblox::SessionCheck::Invalid) {
+            backoff.note_answered(user_id);
+        }
         match session_watch_step(user_id, &check) {
             WatchStep::Alive => {
                 unknown_streak = 0;
@@ -148,13 +262,68 @@ async fn session_watch_round(
     round
 }
 
-/// As contas que valem conferir: com cookie guardado, na ordem da lista.
-fn session_watch_targets(accounts: &[crate::data::accounts::Account]) -> Vec<i64> {
+/// As contas que valem conferir, na ordem da lista: com cookie guardado, fora
+/// de jogo e sem uso nas últimas `SESSION_WATCH_RECENT_USE`.
+fn session_watch_targets(
+    accounts: &[crate::data::accounts::Account],
+    playing: &HashSet<i64>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Vec<i64> {
     accounts
         .iter()
         .filter(|a| !a.security_token.trim().is_empty())
+        .filter(|a| !playing.contains(&a.user_id))
+        .filter(|a| now.signed_duration_since(a.last_use) >= SESSION_WATCH_RECENT_USE)
         .map(|a| a.user_id)
         .collect()
+}
+
+/// A conta tem idade para ser perguntada? Idade desconhecida: não.
+fn old_enough_for_watch(created: Option<chrono::DateTime<chrono::Utc>>, now: chrono::DateTime<chrono::Utc>) -> bool {
+    created.is_some_and(|at| now.signed_duration_since(at) >= SESSION_WATCH_MIN_AGE)
+}
+
+/// Data de criação de cada conta no Roblox, lida uma vez por execução.
+#[derive(Default)]
+struct AccountAgeCache {
+    created: Mutex<HashMap<i64, chrono::DateTime<chrono::Utc>>>,
+}
+
+static ACCOUNT_AGES: LazyLock<AccountAgeCache> = LazyLock::new(AccountAgeCache::default);
+
+/// Fica só com as contas que têm idade para a conferência. `lookup` devolve o
+/// `created` do perfil público (RFC 3339) ou `None` (fica para a próxima).
+async fn filter_old_enough<F, Fut>(
+    cache: &AccountAgeCache,
+    user_ids: Vec<i64>,
+    now: chrono::DateTime<chrono::Utc>,
+    lookup: &F,
+) -> Vec<i64>
+where
+    F: Fn(i64) -> Fut,
+    Fut: std::future::Future<Output = Option<String>>,
+{
+    let mut out = Vec::new();
+    for user_id in user_ids {
+        let known = cache.created.lock().ok().and_then(|map| map.get(&user_id).copied());
+        let created = match known {
+            Some(at) => Some(at),
+            None => {
+                let parsed = lookup(user_id)
+                    .await
+                    .and_then(|text| chrono::DateTime::parse_from_rfc3339(&text).ok())
+                    .map(|at| at.with_timezone(&chrono::Utc));
+                if let (Some(at), Ok(mut map)) = (parsed, cache.created.lock()) {
+                    map.insert(user_id, at);
+                }
+                parsed
+            }
+        };
+        if old_enough_for_watch(created, now) {
+            out.push(user_id);
+        }
+    }
+    out
 }
 
 /// Passo das linhas do Console desta conferência.
@@ -179,14 +348,34 @@ fn session_watch_enabled(app: &tauri::AppHandle) -> bool {
 fn start_session_watch(app: tauri::AppHandle) {
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(SESSION_WATCH_FIRST_DELAY).await;
-        let mut last_round: Option<std::time::Instant> = None;
+        // (minutos, intervalo sorteado): sorteia de novo a cada rodada ou
+        // quando a pessoa muda o intervalo.
+        let mut interval: Option<(u64, std::time::Duration)> = None;
         loop {
-            let minutes = session_watch_minutes(&app.state::<SettingsStore>().get_string("General", "AutoSessionCheckMinutes"));
-            let due = last_round.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(minutes * 60));
+            let settings = app.state::<SettingsStore>();
+            let minutes = session_watch_minutes(&settings.get_string("General", "AutoSessionCheckMinutes"));
+            let this_interval = match interval {
+                Some((m, chosen)) if m == minutes => chosen,
+                _ => {
+                    let chosen = session_watch_interval(minutes, os_random_u64());
+                    interval = Some((minutes, chosen));
+                    chosen
+                }
+            };
+            let now_secs = chrono::Utc::now().timestamp();
+            let due = session_watch_due(&settings.get_string("General", SESSION_WATCH_LAST_RUN_KEY), now_secs, this_interval);
             if due && session_watch_enabled(&app) && !ACCOUNT_CHECK_RUNNING.load(Ordering::SeqCst) {
-                last_round = Some(std::time::Instant::now());
+                let _ = settings.set("General", SESSION_WATCH_LAST_RUN_KEY, &now_secs.to_string());
+                interval = None;
                 let store = app.state::<AccountStore>();
-                let targets = session_watch_targets(&store.get_all().unwrap_or_default());
+                let now = chrono::Utc::now();
+                let targets = session_watch_targets(&store.get_all().unwrap_or_default(), &playing_now(), now);
+                let lookup_client = api::http_client::client();
+                let targets = filter_old_enough(&ACCOUNT_AGES, targets, now, &|user_id| {
+                    let client = lookup_client.clone();
+                    async move { api::roblox::public_profile_created(&client, user_id).await }
+                })
+                .await;
                 let keep_app = app.clone();
                 let round = session_watch_round(
                     store.inner(),
@@ -260,13 +449,114 @@ mod session_watch_tests {
         assert!(!production.contains(concat!("is_pro", "_active")), "the watch never asks the licence");
     }
 
+    /// Investigação das contas trancadas (06/12/2026): o padrão passou de 1 h
+    /// para 12 h. Quem gravou um intervalo continua com o dele.
     #[test]
-    fn the_interval_defaults_to_an_hour_and_stays_between_15_minutes_and_a_day() {
-        assert_eq!(session_watch_minutes(""), 60);
-        assert_eq!(session_watch_minutes("abc"), 60);
+    fn the_interval_defaults_to_twelve_hours_and_stays_between_15_minutes_and_a_day() {
+        assert_eq!(session_watch_minutes(""), 720);
+        assert_eq!(session_watch_minutes("abc"), 720);
         assert_eq!(session_watch_minutes("5"), 15);
-        assert_eq!(session_watch_minutes("30"), 30);
+        assert_eq!(session_watch_minutes("30"), 30, "a stored value survives");
+        assert_eq!(session_watch_minutes("60"), 60, "the old default someone saved survives");
         assert_eq!(session_watch_minutes("99999"), 1440);
+        let defaults = include_str!("../data/settings/default_keys.json");
+        assert!(!defaults.contains("AutoSessionCheckMinutes"), "absent means the new default");
+    }
+
+    /// A rodada não cai sempre no mesmo minuto: o intervalo varia até 20% para
+    /// cima ou para baixo.
+    #[test]
+    fn the_interval_has_jitter_within_twenty_percent() {
+        let base = 720 * 60;
+        let low = session_watch_interval(720, 0).as_secs();
+        let high = session_watch_interval(720, u64::MAX).as_secs();
+        assert_eq!(low, base * 8 / 10);
+        assert_eq!(high, base * 12 / 10);
+        for r in [1u64, 12345, 999_999_999, u64::MAX / 3] {
+            let secs = session_watch_interval(720, r).as_secs();
+            assert!((low..=high).contains(&secs), "{secs}");
+        }
+        assert_ne!(session_watch_interval(720, 1), session_watch_interval(720, u64::MAX / 2));
+    }
+
+    /// A hora da última rodada fica gravada: abrir o app de novo não puxa uma
+    /// rodada a cada abertura.
+    #[test]
+    fn a_round_is_due_only_after_the_interval_since_the_last_one_even_across_restarts() {
+        let interval = std::time::Duration::from_secs(3600);
+        assert!(session_watch_due("", 10_000, interval), "never ran");
+        assert!(session_watch_due("lixo", 10_000, interval));
+        assert!(!session_watch_due("10000", 10_000 + 3599, interval));
+        assert!(session_watch_due("10000", 10_000 + 3600, interval));
+        assert!(session_watch_due("99999999", 10_000, interval), "a clock that went back does not freeze the watch");
+        let src = include_str!("session_watch.rs");
+        let production = &src[..src.find(concat!("mod session_watch", "_tests {")).unwrap()];
+        assert!(production.contains(&format!("\"{SESSION_WATCH_LAST_RUN_KEY}\"")) || production.contains("SESSION_WATCH_LAST_RUN_KEY"));
+    }
+
+    fn account(id: i64, token: &str, last_use: chrono::DateTime<chrono::Utc>) -> crate::data::accounts::Account {
+        let mut a = crate::data::accounts::Account::new(token.into(), format!("u{id}"), id);
+        a.last_use = last_use;
+        a
+    }
+
+    /// Conta em jogo ou usada há pouco não é perguntada: o launch acabou de
+    /// provar a sessão, e a pergunta seria só mais um pedido.
+    #[test]
+    fn accounts_in_game_or_used_recently_are_skipped() {
+        let now = chrono::Utc::now();
+        let old = now - chrono::Duration::days(2);
+        let accounts = vec![
+            account(1, "a", old),
+            account(2, "b", old),
+            account(3, "c", now - chrono::Duration::minutes(30)),
+            account(4, "", old),
+            account(5, "e", now - SESSION_WATCH_RECENT_USE - chrono::Duration::minutes(1)),
+        ];
+        let playing: std::collections::HashSet<i64> = [2].into_iter().collect();
+        assert_eq!(session_watch_targets(&accounts, &playing, now), vec![1, 5]);
+    }
+
+    /// Conta com menos de 3 dias no Roblox não é perguntada; idade que não se
+    /// sabe também não (fica para a próxima rodada).
+    #[test]
+    fn accounts_younger_than_three_days_or_of_unknown_age_are_skipped() {
+        let now = chrono::Utc::now();
+        assert!(old_enough_for_watch(Some(now - chrono::Duration::days(3)), now));
+        assert!(old_enough_for_watch(Some(now - chrono::Duration::days(400)), now));
+        assert!(!old_enough_for_watch(Some(now - chrono::Duration::days(2)), now));
+        assert!(!old_enough_for_watch(Some(now), now));
+        assert!(!old_enough_for_watch(None, now));
+    }
+
+    /// A idade vem do perfil público (sem cookie) e fica guardada na memória:
+    /// cada conta é perguntada uma vez por execução do app.
+    #[tokio::test]
+    async fn the_account_age_is_looked_up_once_without_a_cookie_and_cached() {
+        let cache = AccountAgeCache::default();
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let now = chrono::Utc::now();
+        let created = now - chrono::Duration::days(10);
+        let lookup = |_id: i64| {
+            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let text = created.to_rfc3339();
+            async move { Some(text) }
+        };
+        let first = filter_old_enough(&cache, vec![7], now, &lookup).await;
+        let second = filter_old_enough(&cache, vec![7], now, &lookup).await;
+        assert_eq!(first, vec![7]);
+        assert_eq!(second, vec![7]);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        let young = AccountAgeCache::default();
+        let fresh = (now - chrono::Duration::hours(5)).to_rfc3339();
+        let out = filter_old_enough(&young, vec![8], now, &|_| { let f = fresh.clone(); async move { Some(f) } }).await;
+        assert!(out.is_empty());
+        let unknown = AccountAgeCache::default();
+        let out = filter_old_enough(&unknown, vec![9], now, &|_| async { None::<String> }).await;
+        assert!(out.is_empty());
+        let out = filter_old_enough(&unknown, vec![9], now, &|_| async { Some((chrono::Utc::now() - chrono::Duration::days(30)).to_rfc3339()) }).await;
+        assert_eq!(out, vec![9], "an unknown age is asked again next round");
     }
 
     #[test]
@@ -282,9 +572,10 @@ mod session_watch_tests {
 
     #[test]
     fn accounts_without_a_saved_cookie_are_not_asked_about() {
-        let with = crate::data::accounts::Account::new("tok".into(), "a".into(), 1);
-        let without = crate::data::accounts::Account::new(String::new(), "b".into(), 2);
-        assert_eq!(session_watch_targets(&[with, without]), vec![1]);
+        let old = chrono::Utc::now() - chrono::Duration::days(5);
+        let with = account(1, "tok", old);
+        let without = account(2, "", old);
+        assert_eq!(session_watch_targets(&[with, without], &Default::default(), chrono::Utc::now()), vec![1]);
     }
 
     #[tokio::test]
@@ -345,6 +636,69 @@ mod session_watch_tests {
         assert!(round.stopped);
         assert_eq!(round.checked, 0);
         assert!(valid_of(&store, 9301));
+    }
+
+    // ── espera por conta depois de 403 (ideia 5, achado 4.7, 05/12/2026) ──
+
+    #[test]
+    fn a_refused_account_waits_5_10_20_40_minutes_then_an_hour() {
+        let backoff = ReadBackoff::default();
+        let start = std::time::Instant::now();
+        let mut waits = Vec::new();
+        for _ in 0..7 {
+            waits.push(backoff.note_refused(7, start).as_secs() / 60);
+        }
+        assert_eq!(waits, vec![5, 10, 20, 40, 60, 60, 60]);
+        assert!(backoff.waiting(7, start + std::time::Duration::from_secs(59 * 60)));
+        assert!(!backoff.waiting(7, start + std::time::Duration::from_secs(60 * 60)));
+        assert!(!backoff.waiting(8, start), "only the refused account waits");
+    }
+
+    #[test]
+    fn an_answer_resets_the_wait() {
+        let backoff = ReadBackoff::default();
+        let start = std::time::Instant::now();
+        backoff.note_refused(7, start);
+        backoff.note_refused(7, start);
+        backoff.note_answered(7);
+        assert!(!backoff.waiting(7, start));
+        assert_eq!(backoff.note_refused(7, start).as_secs(), 5 * 60, "starts over at 5 minutes");
+    }
+
+    #[test]
+    fn only_a_403_counts_as_a_refusal() {
+        use api::roblox::SessionCheck;
+        assert!(session_check_refused(&SessionCheck::Moderated));
+        assert!(session_check_refused(&SessionCheck::Unknown("status 403".into())));
+        assert!(!session_check_refused(&SessionCheck::Unknown("status 503".into())));
+        assert!(!session_check_refused(&SessionCheck::RateLimited));
+        assert!(!session_check_refused(&SessionCheck::Invalid));
+        assert!(!session_check_refused(&SessionCheck::Valid(1)));
+    }
+
+    /// Conta que só toma 403 deixa de ser perguntada a cada rodada; as outras
+    /// seguem, e uma resposta boa zera a espera.
+    #[tokio::test]
+    async fn an_account_that_keeps_getting_403_is_skipped_until_its_wait_ends() {
+        mount_session(
+            "watch-403",
+            ResponseTemplate::new(403)
+                .set_body_json(serde_json::json!({ "errors": [{ "code": 0, "message": "User is moderated" }] })),
+        )
+        .await;
+        mount_session("watch-403-neighbour", me(9402)).await;
+        let store = temp_store("backoff");
+        add(&store, 9401, "watch-403", true);
+        add(&store, 9402, "watch-403-neighbour", true);
+        let backoff = ReadBackoff::default();
+
+        let first = session_watch_round_with(&store, vec![9401, 9402], api::http_client::client(), std::time::Duration::ZERO, &backoff, || true).await;
+        let second = session_watch_round_with(&store, vec![9401, 9402], api::http_client::client(), std::time::Duration::ZERO, &backoff, || true).await;
+
+        assert_eq!(first.checked, 2);
+        assert_eq!(second.checked, 1, "the refused account waits; its neighbour is still checked");
+        assert!(backoff.waiting(9401, std::time::Instant::now()));
+        assert!(valid_of(&store, 9401), "a 403 never marks the account invalid");
     }
 
     /// Leitura pura: nunca o refresh (que derruba as sessões abertas), e cede

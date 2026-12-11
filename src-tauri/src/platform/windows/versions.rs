@@ -1,4 +1,5 @@
-// Builds do Roblox gerenciadas pelo app: o catálogo do weao.xyz, o download
+// Builds do Roblox gerenciadas pelo app: a lista de versões do próprio Roblox
+// (clientsettings e DeployHistory.txt), o download
 // de uma build pelo CDN oficial (com hash conferido e tentativas), a pasta de
 // cada build, qual Roblox um launch abre e a checagem de versão velha.
 //
@@ -13,12 +14,7 @@
 // creditado na tela.
 
 const CDN_HOST: &str = "https://setup-aws.rbxcdn.com";
-const WEAO_CURRENT_URL: &str = "https://weao.xyz/api/versions/current";
-const WEAO_PAST_URL: &str = "https://weao.xyz/api/versions/past";
-/// A lista de executores com a build do Roblox que cada um suporta (ideia 75,
-/// 02/12/2026). Mesmo host do catálogo: nada de host novo.
-const WEAO_EXECUTORS_URL: &str = "https://weao.xyz/api/status/exploits";
-const BUILD_DOWNLOAD_USER_AGENT: &str = "RobloxAccountManager/4";
+use crate::api::http_client::BUILD_DOWNLOAD_USER_AGENT;
 
 /// O `AppSettings.xml` que o cliente procura ao lado do `RobloxPlayerBeta.exe`.
 const APP_SETTINGS_XML: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Settings>\n\t<ContentFolder>content</ContentFolder>\n\t<BaseUrl>http://www.roblox.com</BaseUrl>\n</Settings>\n";
@@ -71,13 +67,21 @@ fn fallback_common_base_url() -> String {
     format!("{CDN_HOST}/channel/common/")
 }
 
-// ── catálogo remoto (weao.xyz) ──────────────────────────────────────────────
+// ── lista de versões (só o Roblox) ──────────────────────────────────────────
+//
+// Decisão do dono (09/12/2026): o padrão usa sempre a fonte oficial do Roblox.
+// A build atual vem do clientsettings (os mesmos hosts do launch) e a lista
+// com número e data vem do `DeployHistory.txt` do CDN do setup. Desde
+// 17/03/2026 o Roblox publica `version-hidden` no lugar do hash: essas builds
+// aparecem com número e data e sem hash (sem instalar). Os hashes delas só vêm
+// da lista de terceiros, e só pelo botão (`third_party_versions.rs`).
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteVersionEntry {
     pub binary_type: String,
-    pub version_hash: String,
+    /// `None` = o Roblox esconde o hash desta build (`version-hidden`).
+    pub version_hash: Option<String>,
     pub display_version: Option<String>,
     pub deploy_date: Option<String>,
     pub channel: String,
@@ -88,74 +92,149 @@ pub struct RemoteVersionEntry {
 pub struct RemoteCatalog {
     pub current: Vec<RemoteVersionEntry>,
     pub past: Vec<RemoteVersionEntry>,
+    /// O DeployHistory não veio: só a build atual é listada.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub past_error: Option<String>,
-    /// O weao.xyz não respondeu e a build atual veio do clientsettings do
-    /// Roblox: o erro do weao, para a tela avisar sem falhar.
+    /// O clientsettings não respondeu: a lista é só o DeployHistory (erro cru,
+    /// para a tela avisar sem falhar).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub catalog_warning: Option<String>,
 }
 
-/// As builds de um documento do weao.xyz: a de Windows e depois a de Mac,
-/// cada uma só quando o hash dela é texto. Campos de outro tipo viram `None`.
-fn parse_weao_entries(doc: &serde_json::Value) -> Vec<RemoteVersionEntry> {
-    const PLATFORMS: [(&str, &str, &str, &str); 2] = [
-        ("Windows", "WindowsResponse", "WindowsDate", "WindowsPlayer"),
-        ("Mac", "MacResponse", "MacDate", "MacPlayer"),
-    ];
-    let text = |value: Option<&serde_json::Value>| value.and_then(|v| v.as_str()).map(str::to_string);
-    PLATFORMS
-        .iter()
-        .filter_map(|&(hash_key, response_key, date_key, binary_type)| {
-            let hash = doc.get(hash_key)?.as_str()?;
-            Some(RemoteVersionEntry {
-                binary_type: binary_type.to_string(),
-                version_hash: hash.to_string(),
-                display_version: text(doc.get(response_key).and_then(|r| r.get("version"))),
-                deploy_date: text(doc.get(date_key)),
-                channel: "LIVE".to_string(),
-            })
+/// Quantas builds do DeployHistory a tela lista (as mais novas). O arquivo
+/// tem umas mil builds de Windows desde 2013.
+const OFFICIAL_PAST_LIMIT: usize = 100;
+
+/// O histórico de builds do próprio Roblox, no mesmo CDN do download.
+fn deploy_history_url() -> String {
+    format!("{CDN_HOST}/DeployHistory.txt")
+}
+
+/// O número de uma build numa forma só (`0.750.0.7502041`): os quatro grupos
+/// de dígitos, venham com ponto (clientsettings, `git hash:`) ou com vírgula
+/// (`file version:`). Outra coisa: `None`.
+fn normalize_version_number(text: &str) -> Option<String> {
+    let groups: Vec<&str> = text
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|g| !g.is_empty())
+        .collect();
+    let only_number = text.trim().chars().all(|c| c.is_ascii_digit() || c == '.' || c == ',' || c == ' ');
+    (groups.len() == 4 && only_number).then(|| groups.join("."))
+}
+
+/// `M/D/YYYY h:mm:ss AM` → `YYYY-MM-DD HH:MM` (o arquivo não diz o fuso).
+fn deploy_history_date(text: &str) -> Option<(u32, u32, u32, u32, u32)> {
+    let mut words = text.split_whitespace();
+    let date = words.next()?;
+    let time = words.next()?;
+    let half = words.next()?;
+    let mut d = date.split('/').map(|p| p.parse::<u32>().ok());
+    let (month, day, year) = (d.next()??, d.next()??, d.next()??);
+    let mut t = time.split(':').map(|p| p.parse::<u32>().ok());
+    let (hour, minute) = (t.next()??, t.next()??);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || !(1..=12).contains(&hour) || minute > 59 {
+        return None;
+    }
+    let hour = match half {
+        "AM" => hour % 12,
+        "PM" => hour % 12 + 12,
+        _ => return None,
+    };
+    Some((year, month, day, hour, minute))
+}
+
+/// Uma linha `New WindowsPlayer <hash> at <data>, file version: a, b, c, d...`:
+/// (número, hash ou `None` se escondido, data). Studio, Revert, `Error!` e
+/// linha sem número saem.
+fn parse_deploy_history_line(line: &str) -> Option<(String, Option<String>, (u32, u32, u32, u32, u32))> {
+    let rest = line.trim().strip_prefix("New WindowsPlayer ")?;
+    let (hash, rest) = rest.split_once(" at ")?;
+    let (date, rest) = rest.split_once(", file version: ")?;
+    let number: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == ',' || *c == ' ').collect();
+    let version = normalize_version_number(&number)?;
+    let hash = hash.trim().to_ascii_lowercase();
+    let hash = if hash == "version-hidden" {
+        None
+    } else if is_valid_version_hash(&hash) {
+        Some(hash)
+    } else {
+        return None;
+    };
+    Some((version, hash, deploy_history_date(date)?))
+}
+
+/// As builds de Windows do DeployHistory, da mais nova para a mais velha, uma
+/// por número (a data é a da primeira linha; um hash de verdade vence o
+/// escondido), no máximo [`OFFICIAL_PAST_LIMIT`].
+fn parse_deploy_history(text: &str) -> Vec<RemoteVersionEntry> {
+    type Row = (String, Option<String>, (u32, u32, u32, u32, u32));
+    let mut rows: Vec<Row> = Vec::new();
+    for (version, hash, when) in text.lines().filter_map(parse_deploy_history_line) {
+        match rows.iter_mut().find(|row| row.0 == version) {
+            Some(row) => {
+                if row.1.is_none() {
+                    row.1 = hash;
+                }
+                row.2 = row.2.min(when);
+            }
+            None => rows.push((version, hash, when)),
+        }
+    }
+    // Mais nova primeiro; na mesma data, a que veio depois no arquivo.
+    let mut ordered: Vec<(usize, Row)> = rows.into_iter().enumerate().collect();
+    ordered.sort_by(|(ia, a), (ib, b)| b.2.cmp(&a.2).then(ib.cmp(ia)));
+    ordered
+        .into_iter()
+        .take(OFFICIAL_PAST_LIMIT)
+        .map(|(_, (version, hash, (y, mo, d, h, mi)))| RemoteVersionEntry {
+            binary_type: "WindowsPlayer".to_string(),
+            version_hash: hash,
+            display_version: Some(version),
+            deploy_date: Some(format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}")),
+            channel: "LIVE".to_string(),
         })
         .collect()
 }
 
-/// A lista das passadas pode chegar como um documento só ou como uma lista
-/// deles; cada documento passa por `parse_weao_entries`.
-fn parse_weao_list(doc: &serde_json::Value) -> Vec<RemoteVersionEntry> {
-    match doc.as_array() {
-        Some(items) => items.iter().flat_map(parse_weao_entries).collect(),
-        None => parse_weao_entries(doc),
-    }
-}
+/// O maior documento que se lê de uma lista de versões (o DeployHistory tem
+/// ~560 KB em 12/2026): uma resposta gigante não enche a memória do app
+/// (portão de 8e6d7e43).
+const CATALOG_MAX_BODY: usize = 4 * 1024 * 1024;
 
-/// O maior documento que se lê do weao.xyz ou do clientsettings (o maior,
-/// `versions/past`, tem dezenas de KB): uma resposta gigante não enche a
-/// memória do app (portão de 8e6d7e43).
-const WEAO_MAX_BODY: usize = 4 * 1024 * 1024;
-
-async fn fetch_weao_json(client: &reqwest::Client, url: &str) -> Result<serde_json::Value, String> {
-    let response = client.get(url).send().await;
+async fn fetch_bytes_capped(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
+    let response = crate::api::http_client::send(client.get(url)).await;
     let mut response = response.map_err(|e| crate::api::http_client::describe_error(&e))?;
     let status = response.status();
     if !status.is_success() {
         return Err(format!("HTTP {} for {}", status.as_u16(), url));
     }
-    if response.content_length().is_some_and(|len| len > WEAO_MAX_BODY as u64) {
+    if response.content_length().is_some_and(|len| len > CATALOG_MAX_BODY as u64) {
         return Err(format!("Answer too large from {url}"));
     }
     let mut body: Vec<u8> = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|e| crate::api::http_client::describe_error(&e))? {
-        if body.len() + chunk.len() > WEAO_MAX_BODY {
+        if body.len() + chunk.len() > CATALOG_MAX_BODY {
             return Err(format!("Answer too large from {url}"));
         }
         body.extend_from_slice(&chunk);
     }
+    Ok(body)
+}
+
+async fn fetch_json_capped(client: &reqwest::Client, url: &str) -> Result<serde_json::Value, String> {
+    let body = fetch_bytes_capped(client, url).await?;
     serde_json::from_slice(&body).map_err(|e| format!("Parse error: {e}"))
 }
 
-/// O hash de build de um executor: `version-` e exatamente 16 hexa (o formato
-/// das builds do Roblox; o campo de colar da tela pede o mesmo).
-fn is_executor_build_hash(hash: &str) -> bool {
+async fn fetch_text_capped(client: &reqwest::Client, url: &str) -> Result<String, String> {
+    let body = fetch_bytes_capped(client, url).await?;
+    Ok(String::from_utf8_lossy(&body).into_owned())
+}
+
+/// Um hash de build do Roblox de verdade: `version-` e exatamente 16 hexa (o
+/// formato das builds; o campo de colar da tela pede o mesmo).
+/// `version-hidden` não passa.
+fn is_build_hash(hash: &str) -> bool {
     hash.strip_prefix("version-")
         .is_some_and(|digits| digits.len() == 16 && digits.bytes().all(|b| b.is_ascii_hexdigit()))
 }
@@ -165,7 +244,7 @@ fn is_executor_build_hash(hash: &str) -> bool {
 async fn fetch_roblox_current_build(client: &reqwest::Client, urls: &[String]) -> Result<RemoteVersionEntry, String> {
     let mut last_error = "no host".to_string();
     for url in urls {
-        let doc = match fetch_weao_json(client, url).await {
+        let doc = match fetch_json_capped(client, url).await {
             Ok(doc) => doc,
             Err(error) => {
                 last_error = error;
@@ -175,10 +254,11 @@ async fn fetch_roblox_current_build(client: &reqwest::Client, urls: &[String]) -
         let hash = doc.get("clientVersionUpload").and_then(|v| v.as_str()).map(str::trim);
         match hash {
             Some(hash) if hash.starts_with("version-") => {
+                let version = doc.get("version").and_then(|v| v.as_str());
                 return Ok(RemoteVersionEntry {
                     binary_type: "WindowsPlayer".to_string(),
-                    version_hash: hash.to_string(),
-                    display_version: doc.get("version").and_then(|v| v.as_str()).map(str::to_string),
+                    version_hash: Some(hash.to_string()),
+                    display_version: version.map(|v| normalize_version_number(v).unwrap_or_else(|| v.to_string())),
                     deploy_date: None,
                     channel: "LIVE".to_string(),
                 });
@@ -189,116 +269,47 @@ async fn fetch_roblox_current_build(client: &reqwest::Client, urls: &[String]) -
     Err(last_error)
 }
 
-/// O catálogo vindo de `current_url`/`past_url` (weao.xyz). Se a atual do weao
-/// falha, a build atual sai do clientsettings do Roblox (`roblox_urls`) e o
-/// erro do weao vira `catalog_warning`; sem nenhum dos dois, erro.
-async fn fetch_remote_catalog_from(
+/// A lista oficial: a build atual do clientsettings (`roblox_urls`) com a
+/// data do DeployHistory (`history_url`), e as anteriores do DeployHistory.
+/// Uma das duas fontes fora: a outra vale sozinha, com o aviso; as duas: erro.
+async fn fetch_official_catalog_from(
     client: &reqwest::Client,
-    current_url: &str,
-    past_url: &str,
+    history_url: &str,
     roblox_urls: &[String],
 ) -> Result<RemoteCatalog, String> {
-    let current = match fetch_weao_json(client, current_url).await {
-        Ok(doc) => parse_weao_entries(&doc),
-        Err(weao_error) => {
-            // O weao não respondeu: não gasta outra espera no `past`.
-            return match fetch_roblox_current_build(client, roblox_urls).await {
-                Ok(entry) => Ok(RemoteCatalog {
-                    current: vec![entry],
-                    past: Vec::new(),
-                    past_error: None,
-                    catalog_warning: Some(weao_error),
-                }),
-                Err(roblox_error) => Err(format!("weao.xyz: {weao_error}; Roblox: {roblox_error}")),
-            };
+    let current = fetch_roblox_current_build(client, roblox_urls).await;
+    let history = fetch_text_capped(client, history_url).await.map(|text| parse_deploy_history(&text));
+    match (current, history) {
+        (Ok(mut current), Ok(mut past)) => {
+            if let Some(at) = past.iter().position(|row| row.display_version == current.display_version) {
+                let row = past.remove(at);
+                current.deploy_date = row.deploy_date;
+            }
+            Ok(RemoteCatalog { current: vec![current], past, past_error: None, catalog_warning: None })
         }
-    };
-    let (past, past_error) = match fetch_weao_json(client, past_url).await {
-        Ok(doc) => (parse_weao_list(&doc), None),
-        Err(error) => (Vec::new(), Some(error)),
-    };
-    Ok(RemoteCatalog { current, past, past_error, catalog_warning: None })
+        (Ok(current), Err(history_error)) => Ok(RemoteCatalog {
+            current: vec![current],
+            past: Vec::new(),
+            past_error: Some(history_error),
+            catalog_warning: None,
+        }),
+        (Err(current_error), Ok(past)) if !past.is_empty() => Ok(RemoteCatalog {
+            current: Vec::new(),
+            past,
+            past_error: None,
+            catalog_warning: Some(current_error),
+        }),
+        (Err(current_error), Ok(_)) => Err(format!("Roblox: {current_error}; DeployHistory: no Windows build")),
+        (Err(current_error), Err(history_error)) => Err(format!("Roblox: {current_error}; DeployHistory: {history_error}")),
+    }
 }
 
-/// A build atual e as anteriores do weao.xyz; com o weao fora de alcance, a
-/// atual vem do clientsettings, pelos mesmos hosts do launch.
+/// A build atual e as anteriores, só do Roblox: o DeployHistory do CDN do
+/// setup e o clientsettings pelos mesmos hosts do launch. É o que o Browse
+/// pede ao abrir; a lista de terceiros não entra aqui.
 pub async fn fetch_remote_catalog() -> Result<RemoteCatalog, String> {
     let client = http_client_versioned().await;
-    fetch_remote_catalog_from(&client, WEAO_CURRENT_URL, WEAO_PAST_URL, &production_version_urls()).await
-}
-
-// ── executores (weao.xyz) ───────────────────────────────────────────────────
-
-/// Um executor da lista do weao.xyz e a build do Roblox em que ele roda. Só os
-/// campos de versão: nenhum link, nada de download de executor.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExecutorVersionEntry {
-    pub name: String,
-    pub version_hash: String,
-    /// Roda na build atual do Roblox (`updateStatus`); `false` = pede uma mais velha.
-    pub up_to_date: bool,
-}
-
-/// Os executores de Windows com um hash de build válido, em ordem de nome, um
-/// por nome (sem diferenciar maiúsculas). Escondidos pelo próprio weao saem;
-/// nome com caractere de controle ou maior que 40 caracteres também.
-fn parse_weao_executors(doc: &serde_json::Value) -> Vec<ExecutorVersionEntry> {
-    let mut out: Vec<ExecutorVersionEntry> = Vec::new();
-    for item in doc.as_array().map(Vec::as_slice).unwrap_or_default() {
-        let text = |key: &str| item.get(key).and_then(|v| v.as_str()).map(str::trim).unwrap_or_default();
-        if !text("platform").eq_ignore_ascii_case("Windows") {
-            continue;
-        }
-        if item.get("hidden").and_then(|v| v.as_bool()) == Some(true) {
-            continue;
-        }
-        let name = text("title");
-        let hash = text("rbxversion").to_ascii_lowercase();
-        if name.is_empty() || name.chars().count() > 40 || name.chars().any(char::is_control) {
-            continue;
-        }
-        if !is_executor_build_hash(&hash) {
-            continue;
-        }
-        if out.iter().any(|known| known.name.eq_ignore_ascii_case(name)) {
-            continue;
-        }
-        out.push(ExecutorVersionEntry {
-            name: name.to_string(),
-            version_hash: hash,
-            up_to_date: item.get("updateStatus").and_then(|v| v.as_bool()).unwrap_or(false),
-        });
-    }
-    out.sort_by_key(|entry| entry.name.to_ascii_lowercase());
-    out
-}
-
-/// A lista guardada por 5 minutos: abrir e fechar a tela não pede de novo.
-static EXECUTOR_LIST_CACHE: std::sync::LazyLock<std::sync::Mutex<Option<(std::time::Instant, Vec<ExecutorVersionEntry>)>>> =
-    std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
-const EXECUTOR_LIST_TTL: std::time::Duration = std::time::Duration::from_secs(300);
-
-/// Os executores do weao.xyz. Fora do ar: erro, e a tela fica com o campo de
-/// colar o hash.
-pub async fn fetch_executor_list() -> Result<Vec<ExecutorVersionEntry>, String> {
-    if let Ok(cache) = EXECUTOR_LIST_CACHE.lock() {
-        if let Some((at, list)) = cache.as_ref() {
-            if at.elapsed() < EXECUTOR_LIST_TTL {
-                return Ok(list.clone());
-            }
-        }
-    }
-    let client = http_client_versioned().await;
-    let doc = fetch_weao_json(&client, WEAO_EXECUTORS_URL).await?;
-    let list = parse_weao_executors(&doc);
-    if list.is_empty() {
-        return Err("weao.xyz sent no executor with a Roblox version".to_string());
-    }
-    if let Ok(mut cache) = EXECUTOR_LIST_CACHE.lock() {
-        *cache = Some((std::time::Instant::now(), list.clone()));
-    }
-    Ok(list)
+    fetch_official_catalog_from(&client, &deploy_history_url(), &production_version_urls()).await
 }
 
 // ── manifesto e hash ────────────────────────────────────────────────────────
@@ -416,7 +427,7 @@ async fn fetch_package_verified(
 ) -> Result<Vec<u8>, String> {
     let mut failures = 0u32;
     loop {
-        let problem = match client.get(url).send().await {
+        let problem = match crate::api::http_client::send(client.get(url)).await {
             Err(e) => crate::api::http_client::describe_error(&e),
             Ok(response) if !response.status().is_success() => {
                 let status = response.status().as_u16();
@@ -588,6 +599,36 @@ fn millis_since_epoch() -> u128 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis())
 }
 
+/// A pasta temporária de uma instalação em `target` e o sufixo dela (o mesmo
+/// vai no `.old-` da troca).
+fn staging_path_for(target: &std::path::Path) -> Result<(PathBuf, String), String> {
+    let folder_name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or_else(|| format!("Invalid install folder: {}", target.display()))?;
+    // Milissegundos + contador do processo: duas instalações no mesmo
+    // milissegundo ainda saem com nomes diferentes.
+    let sequence = STAGING_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let stamp = format!("{}-{sequence}", millis_since_epoch());
+    Ok((target.with_file_name(format!("{folder_name}.staging-{stamp}")), stamp))
+}
+
+/// Contador das pastas temporárias de instalação (`staging_path_for`).
+static STAGING_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// Uma trava por pasta de destino: duas instalações da mesma build (a tela e o
+/// ExecutorVersion, ou um clique duplo) rodam uma depois da outra. Só o
+/// `install_version` usa; o launch tem a dele (`BUILD_INSTALL_LOCK`, outra
+/// raiz) e nunca espera por esta.
+fn install_lock_for(target: &std::path::Path) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<PathBuf, std::sync::Arc<tokio::sync::Mutex<()>>>>,
+    > = std::sync::LazyLock::new(Default::default);
+    let key = PathBuf::from(target.to_string_lossy().to_lowercase());
+    let mut locks = LOCKS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    locks.entry(key).or_default().clone()
+}
+
 /// A pasta temporária da instalação: some em qualquer saída que não seja o
 /// sucesso (erro, `?`, pânico).
 struct StagingFolder {
@@ -620,9 +661,9 @@ pub(crate) async fn install_build_to_dir(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .ok_or_else(|| format!("Invalid install folder: {}", target.display()))?;
-    let stamp = millis_since_epoch();
+    let (staging_path, stamp) = staging_path_for(target)?;
     let staging = StagingFolder {
-        path: target.with_file_name(format!("{folder_name}.staging-{stamp}")),
+        path: staging_path,
         keep: false,
     };
     if staging.path.exists() {
@@ -686,7 +727,7 @@ pub(crate) async fn install_build_to_dir(
         return Err("Install completed but RobloxPlayerBeta.exe is missing".to_string());
     }
 
-    swap_into_place(staging, target, &folder_name, stamp)
+    swap_into_place(staging, target, &folder_name, &stamp)
 }
 
 /// Põe a pasta temporária no lugar da build. A que já estava sai de lado
@@ -695,7 +736,7 @@ fn swap_into_place(
     mut staging: StagingFolder,
     target: &std::path::Path,
     folder_name: &str,
-    stamp: u128,
+    stamp: &str,
 ) -> Result<(), String> {
     let set_aside = target.with_file_name(format!("{folder_name}.old-{stamp}"));
     let had_previous = target.exists();
@@ -711,7 +752,8 @@ fn swap_into_place(
     }
     staging.keep = true;
     if had_previous {
-        let _ = std::fs::remove_dir_all(&set_aside);
+        // Pelo guarda do handler, como toda pasta de build que o app apaga.
+        let _ = remove_roblox_build_dir(&set_aside);
     }
     Ok(())
 }
@@ -729,6 +771,8 @@ pub async fn install_version(
     use tauri::Manager as _;
 
     let target = install_target_dir(&channel, &version_hash)?;
+    let target_lock = install_lock_for(&target);
+    let _same_target = target_lock.lock().await;
     let lanes = app
         .state::<crate::data::settings::SettingsStore>()
         .get_int("Versions", "MaxParallelDownloads")
@@ -794,7 +838,8 @@ pub async fn install_version(
 pub fn uninstall_version(channel: &str, version_hash: &str) -> Result<bool, String> {
     if let Ok(folder) = install_target_dir(channel, version_hash) {
         if folder.exists() {
-            std::fs::remove_dir_all(&folder).map_err(|e| format!("Could not delete version folder: {e}"))?;
+            // O handler do site aponta para ela e não há outra build: fica.
+            return remove_roblox_build_dir(&folder).map_err(|e| format!("Could not delete version folder: {e}"));
         }
     }
     Ok(true)
@@ -819,7 +864,7 @@ fn remove_recorded_build_in(root: &std::path::Path, recorded: Option<&str>) -> R
     match managed_build_folder_in(root, recorded) {
         Some(folder) => {
             if folder.exists() {
-                std::fs::remove_dir_all(&folder).map_err(|e| format!("Could not delete version folder: {e}"))?;
+                return remove_roblox_build_dir(&folder).map_err(|e| format!("Could not delete version folder: {e}"));
             }
             Ok(true)
         }
@@ -1010,6 +1055,35 @@ pub async fn check_catalog_versions(
 #[cfg(test)]
 mod win_versions_tests {
     use super::*;
+
+    /// Duas instalações da mesma build começadas juntas (a tela e o
+    /// ExecutorVersion) nunca dividem a pasta temporária nem o `.old-`.
+    #[test]
+    fn two_stagings_of_the_same_target_never_share_a_name() {
+        let target = std::path::Path::new("C:/RobloxVersions/LIVE/version-abc");
+        let (first, first_stamp) = staging_path_for(target).unwrap();
+        let (second, second_stamp) = staging_path_for(target).unwrap();
+        assert_ne!(first, second);
+        assert_ne!(first_stamp, second_stamp);
+        assert!(first.to_string_lossy().contains("version-abc.staging-"), "{}", first.display());
+    }
+
+    /// Mesma pasta (o Windows ignora maiúsculas), mesma trava; outra build,
+    /// outra trava. Só o `install_version` espera por ela, nunca o launch.
+    #[test]
+    fn installs_of_the_same_target_take_turns_without_touching_the_launch() {
+        let a = install_lock_for(std::path::Path::new("C:/RobloxVersions/LIVE/version-abc"));
+        let b = install_lock_for(std::path::Path::new("C:/RobloxVersions/LIVE/VERSION-ABC"));
+        let other = install_lock_for(std::path::Path::new("C:/RobloxVersions/LIVE/version-def"));
+        assert!(std::sync::Arc::ptr_eq(&a, &b));
+        assert!(!std::sync::Arc::ptr_eq(&a, &other));
+
+        let source = include_str!("versions.rs");
+        let install = &source[source.find("pub async fn install_version(").expect("install_version")..];
+        let lock = install.find("install_lock_for(&target)").expect("install_version takes the lock");
+        assert!(lock < install.find("install_build_to_dir(").unwrap(), "before downloading");
+        assert!(!include_str!("launch.rs").contains("install_lock_for"), "the launch never waits on it");
+    }
 
     // Relato do Discord (31/10/2026): contas banidas por "disallowed version".
     // Versão do catálogo que não é a build atual não abre, a não ser que a
@@ -1558,183 +1632,6 @@ mod win_versions_tests {
             extract_package_into(b"definitely not a zip", &temp.path().join("t"), "").unwrap_err();
         assert!(err.starts_with("Bad zip:"), "got {}", err);
     }
-
-    // ── remote catalog parsing ─────────────────────────────────────────────
-
-    #[test]
-    fn parse_weao_entries_reads_windows_and_mac_builds() {
-        let value = serde_json::json!({
-            "Windows": "version-aabbccdd",
-            "WindowsDate": "2024-01-02",
-            "WindowsResponse": { "version": "0.600.1" },
-            "Mac": "version-11223344",
-            "MacDate": "2024-01-03",
-            "MacResponse": { "version": "0.600.2" },
-        });
-        let entries = parse_weao_entries(&value);
-        assert_eq!(entries.len(), 2);
-
-        assert_eq!(entries[0].binary_type, "WindowsPlayer");
-        assert_eq!(entries[0].version_hash, "version-aabbccdd");
-        assert_eq!(entries[0].display_version.as_deref(), Some("0.600.1"));
-        assert_eq!(entries[0].deploy_date.as_deref(), Some("2024-01-02"));
-        assert_eq!(entries[0].channel, "LIVE");
-
-        assert_eq!(entries[1].binary_type, "MacPlayer");
-        assert_eq!(entries[1].version_hash, "version-11223344");
-        assert_eq!(entries[1].display_version.as_deref(), Some("0.600.2"));
-        assert_eq!(entries[1].deploy_date.as_deref(), Some("2024-01-03"));
-    }
-
-    #[test]
-    fn parse_weao_entries_tolerates_missing_and_wrongly_typed_fields() {
-        let value = serde_json::json!({
-            "Windows": "version-aabbccdd",
-            "WindowsDate": 20240102,            // not a string
-            "WindowsResponse": "not-an-object", // no nested "version"
-            "Mac": 12345,                       // not a string -> entry skipped
-        });
-        let entries = parse_weao_entries(&value);
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].binary_type, "WindowsPlayer");
-        assert!(entries[0].display_version.is_none());
-        assert!(entries[0].deploy_date.is_none());
-    }
-
-    #[test]
-    fn parse_weao_entries_returns_nothing_for_an_empty_document() {
-        assert!(parse_weao_entries(&serde_json::json!({})).is_empty());
-        assert!(parse_weao_entries(&serde_json::Value::Null).is_empty());
-        assert!(parse_weao_entries(&serde_json::json!([1, 2, 3])).is_empty());
-    }
-}
-
-#[cfg(test)]
-mod remote_catalog_fallback_tests {
-    use super::*;
-    use wiremock::matchers::{method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
-
-    // Relato (25/11/2026): a aba Browse ficava vazia com um toast cru
-    // "error sending request for url (https://weao.xyz/...)" quando a rede da
-    // pessoa não alcançava o weao.xyz. A build atual sai do clientsettings do
-    // próprio Roblox nesse caso.
-
-    async fn server() -> MockServer {
-        MockServer::start().await
-    }
-
-    async fn mount(server: &MockServer, route: &str, status: u16, body: serde_json::Value) {
-        Mock::given(method("GET"))
-            .and(path(route))
-            .respond_with(ResponseTemplate::new(status).set_body_json(body))
-            .mount(server)
-            .await;
-    }
-
-    fn roblox_body() -> serde_json::Value {
-        serde_json::json!({
-            "version": "0.701.0.7010456",
-            "clientVersionUpload": "version-0123456789abcdef",
-            "bootstrapperVersion": "1, 6, 0, 7010456"
-        })
-    }
-
-    #[tokio::test]
-    async fn weao_down_falls_back_to_the_roblox_current_build() {
-        let s = server().await;
-        mount(&s, "/weao/current", 503, serde_json::json!({})).await;
-        mount(&s, "/cdn/v2/client-version/WindowsPlayer", 200, roblox_body()).await;
-        let base = s.uri();
-        let client = http_client_versioned().await;
-        let catalog = fetch_remote_catalog_from(
-            &client,
-            &format!("{base}/weao/current"),
-            &format!("{base}/weao/past"),
-            &[format!("{base}/cdn/v2/client-version/WindowsPlayer")],
-        )
-        .await
-        .expect("the Roblox build fills in for weao");
-        assert_eq!(
-            catalog.current,
-            vec![RemoteVersionEntry {
-                binary_type: "WindowsPlayer".into(),
-                version_hash: "version-0123456789abcdef".into(),
-                display_version: Some("0.701.0.7010456".into()),
-                deploy_date: None,
-                channel: "LIVE".into(),
-            }]
-        );
-        assert!(catalog.past.is_empty());
-        assert!(catalog.catalog_warning.as_deref().is_some_and(|w| w.contains("503")), "{catalog:?}");
-        let json = serde_json::to_value(&catalog).unwrap();
-        assert!(json["catalogWarning"].is_string(), "{json}");
-        // weao já falhou: não gasta outra espera no `past`.
-        let asked_past = s.received_requests().await.unwrap().iter().any(|r| r.url.path() == "/weao/past");
-        assert!(!asked_past);
-    }
-
-    #[tokio::test]
-    async fn the_origin_host_answers_when_the_cdn_does_not() {
-        let s = server().await;
-        mount(&s, "/cdn/v2/client-version/WindowsPlayer", 500, serde_json::json!({})).await;
-        mount(&s, "/origin/v2/client-version/WindowsPlayer", 200, roblox_body()).await;
-        let base = s.uri();
-        let client = http_client_versioned().await;
-        let catalog = fetch_remote_catalog_from(
-            &client,
-            &format!("{base}/weao/current"),
-            &format!("{base}/weao/past"),
-            &[
-                format!("{base}/cdn/v2/client-version/WindowsPlayer"),
-                format!("{base}/origin/v2/client-version/WindowsPlayer"),
-            ],
-        )
-        .await
-        .unwrap();
-        assert_eq!(catalog.current[0].version_hash, "version-0123456789abcdef");
-    }
-
-    #[tokio::test]
-    async fn both_down_is_an_error_naming_both_sources() {
-        let s = server().await;
-        mount(&s, "/cdn/v2/client-version/WindowsPlayer", 200, serde_json::json!({ "version": "x" })).await;
-        let base = s.uri();
-        let client = http_client_versioned().await;
-        let err = fetch_remote_catalog_from(
-            &client,
-            &format!("{base}/weao/current"),
-            &format!("{base}/weao/past"),
-            &[format!("{base}/cdn/v2/client-version/WindowsPlayer")],
-        )
-        .await
-        .unwrap_err();
-        assert!(err.contains("weao.xyz") && err.contains("Roblox"), "{err}");
-    }
-
-    #[tokio::test]
-    async fn weao_up_keeps_its_catalog_and_never_asks_roblox() {
-        let s = server().await;
-        mount(&s, "/weao/current", 200, serde_json::json!({ "Windows": "version-aaaa" })).await;
-        mount(&s, "/weao/past", 200, serde_json::json!([{ "Windows": "version-bbbb" }])).await;
-        mount(&s, "/cdn/v2/client-version/WindowsPlayer", 200, roblox_body()).await;
-        let base = s.uri();
-        let client = http_client_versioned().await;
-        let catalog = fetch_remote_catalog_from(
-            &client,
-            &format!("{base}/weao/current"),
-            &format!("{base}/weao/past"),
-            &[format!("{base}/cdn/v2/client-version/WindowsPlayer")],
-        )
-        .await
-        .unwrap();
-        assert_eq!(catalog.current[0].version_hash, "version-aaaa");
-        assert_eq!(catalog.past[0].version_hash, "version-bbbb");
-        assert_eq!(catalog.catalog_warning, None);
-        assert!(serde_json::to_value(&catalog).unwrap().get("catalogWarning").is_none());
-        let asked_roblox = s.received_requests().await.unwrap().iter().any(|r| r.url.path().starts_with("/cdn"));
-        assert!(!asked_roblox);
-    }
 }
 
 #[cfg(test)]
@@ -1880,6 +1777,29 @@ mod build_download_retry_tests {
     fn downloads_stay_on_the_roblox_cdn_over_https() {
         assert_eq!(CDN_HOST, "https://setup-aws.rbxcdn.com");
     }
+
+    /// Auditoria T1-c (08/12/2026): com a reserva de TLS ligada, o download de
+    /// build também vai pelo gêmeo rustls (no dia de atualização, quem está na
+    /// reserva não pode ficar sem build). O gêmeo é o mesmo cliente: o agente do
+    /// download vai junto. Ligada, o pedido nem passa pelo SChannel: só o gêmeo,
+    /// levado ao servidor local, responde.
+    #[cfg(feature = "rustls-pq")]
+    #[tokio::test]
+    async fn with_the_fallback_on_the_build_download_goes_through_rustls() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/t1c/pkg.zip"))
+            .and(wiremock::matchers::header("user-agent", BUILD_DOWNLOAD_USER_AGENT))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"package".to_vec()))
+            .mount(&server)
+            .await;
+        let _on = crate::api::http_client::fallback_test_support::fallback_on_via(&server.uri());
+        let client = http_client_versioned().await;
+        let got = fetch_package_verified(&client, "http://setup-aws.rbxcdn.com/t1c/pkg.zip", None, &fast())
+            .await
+            .expect("the rustls twin carries the build download");
+        assert_eq!(got, b"package");
+    }
 }
 
 /// D4 da reescrita B04 (docs/gpl-rewrite/specs/B04-versions-windows-optimization.md,
@@ -1937,55 +1857,194 @@ mod b04_decision_win_versions_tests {
 #[path = "__contract__/b04_win_versions_contract_tests.rs"]
 mod b04_win_versions_contract_tests;
 
-// Ideia 75 (02/12/2026): escolher o executor numa lista e a versão vem sozinha.
+// Decisão do dono (09/12/2026): a lista de versões vem só do Roblox
+// (clientsettings e DeployHistory.txt). A lista de terceiros só é procurada
+// quando a pessoa pede (`third_party_versions.rs`).
 #[cfg(test)]
-mod executor_list_tests {
+mod official_catalog_tests {
     use super::*;
-    use serde_json::json;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    /// Linhas copiadas do formato real de `setup.rbxcdn.com/DeployHistory.txt`
+    /// (09/12/2026): uma build com hash, duas linhas da mesma build escondida,
+    /// Studio, uma linha antiga sem `git hash:`, um Revert e um `Error!`.
+    const FIXTURE: &str = "\
+New RccService version-336605f55f6847b4 at 11/10/2009 3:35:29 PM... Done!
+New WindowsPlayer version-914f6edfe4234b71 at 9/11/2013 11:59:51 PM, file version: 0, 120, 0, 37812...Done!
+Revert Studio version-ebe4c9411e304526 at 4/15/2013 8:17:02 PM
+Error!
+New WindowsPlayer version-a3424bc01593490b at 3/10/2026 7:59:39 AM, file version: 0, 712, 0, 7120913, git hash: 0.712.0.7120913 ...
+New Studio64 version-8b02f75e5b5343a1 at 3/10/2026 8:02:40 AM, file version: 0, 712, 0, 7120913, git hash: 0.712.0.7120913 ...
+New WindowsPlayer version-b130242ed064436f at 3/11/2026 2:06:34 PM, file version: 0, 712, 0, 7120919, git hash: 0.712.0.7120919 ...
+New WindowsPlayer version-hidden at 3/17/2026 9:12:14 AM, file version: 0, 713, 0, 7130910, git hash: 0.713.0.7130910 ...
+New Studio64 version-hidden at 3/17/2026 9:15:12 AM, file version: 0, 713, 0, 7130910, git hash: 0.713.0.7130910 ...
+New WindowsPlayer version-hidden at 12/7/2026 12:26:34 PM, file version: 0, 750, 0, 7502041, git hash: 0.750.0.7502041 ...
+New WindowsPlayer version-hidden at 12/7/2026 12:27:11 PM, file version: 0, 750, 0, 7502041, git hash: 0.750.0.7502041 ...
+";
+
+    fn row(version: &str, hash: Option<&str>, date: &str) -> RemoteVersionEntry {
+        RemoteVersionEntry {
+            binary_type: "WindowsPlayer".into(),
+            version_hash: hash.map(str::to_string),
+            display_version: Some(version.into()),
+            deploy_date: Some(date.into()),
+            channel: "LIVE".into(),
+        }
+    }
 
     #[test]
-    fn only_windows_executors_with_a_valid_build_are_listed_in_name_order() {
-        let doc = json!([
-            { "title": "Volt", "platform": "Windows", "rbxversion": "version-2C6FD5E09AAF4CFA", "updateStatus": false },
-            { "title": "Alpha", "platform": "Windows", "rbxversion": "version-a6be0dc9d0dd480e", "updateStatus": true, "hidden": null },
-            { "title": "MacOnly", "platform": "Mac", "rbxversion": "version-a6be0dc9d0dd480e", "updateStatus": true },
-            { "title": "Hidden", "platform": "Windows", "rbxversion": "version-a6be0dc9d0dd480e", "hidden": true },
-            { "title": "NoBuild", "platform": "Windows", "rbxversion": "" },
-            { "title": "Broken", "platform": "Windows", "rbxversion": "version-xyz" },
-            { "title": "volt", "platform": "Windows", "rbxversion": "version-a6be0dc9d0dd480e" },
-            { "title": "Bad\nName", "platform": "Windows", "rbxversion": "version-a6be0dc9d0dd480e" },
-            { "platform": "Windows", "rbxversion": "version-a6be0dc9d0dd480e" },
-            "garbage"
-        ]);
-        let list = parse_weao_executors(&doc);
+    fn deploy_history_gives_number_date_and_hash_or_hidden_newest_first() {
         assert_eq!(
-            list,
+            parse_deploy_history(FIXTURE),
             vec![
-                ExecutorVersionEntry { name: "Alpha".into(), version_hash: "version-a6be0dc9d0dd480e".into(), up_to_date: true },
-                ExecutorVersionEntry { name: "Volt".into(), version_hash: "version-2c6fd5e09aaf4cfa".into(), up_to_date: false },
+                row("0.750.0.7502041", None, "2026-12-07 12:26"),
+                row("0.713.0.7130910", None, "2026-03-17 09:12"),
+                row("0.712.0.7120919", Some("version-b130242ed064436f"), "2026-03-11 14:06"),
+                row("0.712.0.7120913", Some("version-a3424bc01593490b"), "2026-03-10 07:59"),
+                row("0.120.0.37812", Some("version-914f6edfe4234b71"), "2013-09-11 23:59"),
             ]
         );
+        // `version-hidden` nunca vira hash: a tela pediria
+        // `version-hidden-rbxPkgManifest.txt` ao CDN.
+        let json = serde_json::to_value(parse_deploy_history(FIXTURE)).unwrap();
+        assert!(!json.to_string().contains("version-hidden"), "{json}");
+        assert!(json[0]["versionHash"].is_null(), "{json}");
     }
 
     #[test]
-    fn the_build_hash_has_exactly_sixteen_hex_digits() {
-        assert!(is_executor_build_hash("version-2c6fd5e09aaf4cfa"));
-        for bad in ["version-2c6fd5e09aaf4cf", "version-2c6fd5e09aaf4cfa0", "version-2c6fd5e09aaf4cfz", "2c6fd5e09aaf4cfa", ""] {
-            assert!(!is_executor_build_hash(bad), "{bad}");
-        }
-        let doc = json!([{ "title": "Long", "platform": "Windows", "rbxversion": "version-0123456789abcdef0123" }]);
-        assert!(parse_weao_executors(&doc).is_empty());
+    fn deploy_history_ignores_garbage_and_caps_the_list() {
+        assert!(parse_deploy_history("").is_empty());
+        assert!(parse_deploy_history("Error!\nnot a line\nNew WindowsPlayer version-zz at nowhere").is_empty());
+        let many: String = (0..(OFFICIAL_PAST_LIMIT + 20))
+            .map(|n| format!("New WindowsPlayer version-hidden at 1/1/2026 1:00:00 AM, file version: 0, 1, 0, {n}, git hash: x ...\n"))
+            .collect();
+        assert_eq!(parse_deploy_history(&many).len(), OFFICIAL_PAST_LIMIT);
     }
 
     #[test]
-    fn anything_that_is_not_a_list_gives_nothing() {
-        assert!(parse_weao_executors(&json!({ "title": "Volt" })).is_empty());
-        assert!(parse_weao_executors(&json!(null)).is_empty());
+    fn version_numbers_are_compared_in_one_form() {
+        assert_eq!(normalize_version_number(" 0.750.0.7502041 ").as_deref(), Some("0.750.0.7502041"));
+        assert_eq!(normalize_version_number("0, 750, 0, 7502041").as_deref(), Some("0.750.0.7502041"));
+        assert_eq!(normalize_version_number("version-70bb79661b974de9"), None);
+        assert_eq!(normalize_version_number(""), None);
     }
 
+    async fn mount_text(server: &MockServer, route: &str, status: u16, body: &str) {
+        Mock::given(method("GET"))
+            .and(path(route))
+            .respond_with(ResponseTemplate::new(status).set_body_string(body))
+            .mount(server)
+            .await;
+    }
+
+    fn current_body() -> String {
+        serde_json::json!({
+            "version": "0.750.0.7502041",
+            "clientVersionUpload": "version-70bb79661b974de9",
+            "bootstrapperVersion": ""
+        })
+        .to_string()
+    }
+
+    #[tokio::test]
+    async fn the_current_build_gets_its_hash_from_clientsettings_and_its_date_from_history() {
+        let s = MockServer::start().await;
+        mount_text(&s, "/setup/DeployHistory.txt", 200, FIXTURE).await;
+        mount_text(&s, "/cs/v2/client-version/WindowsPlayer", 200, &current_body()).await;
+        let client = http_client_versioned().await;
+        let base = s.uri();
+        let catalog = fetch_official_catalog_from(
+            &client,
+            &format!("{base}/setup/DeployHistory.txt"),
+            &[format!("{base}/cs/v2/client-version/WindowsPlayer")],
+        )
+        .await
+        .expect("both official sources answer");
+        assert_eq!(
+            catalog.current,
+            vec![row("0.750.0.7502041", Some("version-70bb79661b974de9"), "2026-12-07 12:26")]
+        );
+        assert_eq!(catalog.past.first(), Some(&row("0.713.0.7130910", None, "2026-03-17 09:12")));
+        assert!(!catalog.past.iter().any(|e| e.display_version.as_deref() == Some("0.750.0.7502041")));
+        assert_eq!((catalog.past_error.as_deref(), catalog.catalog_warning.as_deref()), (None, None));
+        // Só os dois endereços oficiais foram pedidos.
+        let asked: Vec<String> = s.received_requests().await.unwrap().iter().map(|r| r.url.path().to_string()).collect();
+        assert!(asked.iter().all(|p| p == "/setup/DeployHistory.txt" || p == "/cs/v2/client-version/WindowsPlayer"), "{asked:?}");
+    }
+
+    #[tokio::test]
+    async fn history_down_still_lists_the_current_build() {
+        let s = MockServer::start().await;
+        mount_text(&s, "/setup/DeployHistory.txt", 500, "").await;
+        mount_text(&s, "/cs/v2/client-version/WindowsPlayer", 200, &current_body()).await;
+        let client = http_client_versioned().await;
+        let base = s.uri();
+        let catalog = fetch_official_catalog_from(
+            &client,
+            &format!("{base}/setup/DeployHistory.txt"),
+            &[format!("{base}/cs/v2/client-version/WindowsPlayer")],
+        )
+        .await
+        .expect("the current build alone is a list");
+        assert_eq!(catalog.current[0].version_hash.as_deref(), Some("version-70bb79661b974de9"));
+        assert!(catalog.past.is_empty());
+        assert!(catalog.past_error.as_deref().is_some_and(|e| e.contains("500")), "{catalog:?}");
+    }
+
+    #[tokio::test]
+    async fn clientsettings_down_keeps_the_history_with_a_warning() {
+        let s = MockServer::start().await;
+        mount_text(&s, "/setup/DeployHistory.txt", 200, FIXTURE).await;
+        mount_text(&s, "/cs/v2/client-version/WindowsPlayer", 503, "").await;
+        let client = http_client_versioned().await;
+        let base = s.uri();
+        let catalog = fetch_official_catalog_from(
+            &client,
+            &format!("{base}/setup/DeployHistory.txt"),
+            &[format!("{base}/cs/v2/client-version/WindowsPlayer")],
+        )
+        .await
+        .expect("the history alone is a list");
+        assert!(catalog.current.is_empty());
+        assert_eq!(catalog.past.len(), 5);
+        assert!(catalog.catalog_warning.is_some());
+        let json = serde_json::to_value(&catalog).unwrap();
+        assert!(json["catalogWarning"].is_string(), "{json}");
+    }
+
+    #[tokio::test]
+    async fn both_official_sources_down_is_an_error() {
+        let s = MockServer::start().await;
+        let client = http_client_versioned().await;
+        let base = s.uri();
+        let err = fetch_official_catalog_from(
+            &client,
+            &format!("{base}/setup/DeployHistory.txt"),
+            &[format!("{base}/cs/v2/client-version/WindowsPlayer")],
+        )
+        .await
+        .unwrap_err();
+        assert!(err.contains("404"), "{err}");
+    }
+
+    /// O caminho padrão (o que `versions_list_remote` chama) só conhece os
+    /// endereços do Roblox: o CDN do setup e o clientsettings do launch.
     #[test]
-    fn the_list_comes_from_the_same_host_as_the_catalog() {
-        assert!(WEAO_EXECUTORS_URL.starts_with("https://weao.xyz/api/"));
-        assert!(WEAO_CURRENT_URL.starts_with("https://weao.xyz/api/"));
+    fn the_default_catalog_never_names_the_third_party_list() {
+        let source = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/platform/windows/versions.rs"),
+        )
+        .unwrap();
+        let production = source.split("#[cfg(test)]").next().unwrap_or_default().to_string();
+        let start = production.find("pub async fn fetch_remote_catalog()").expect("fetch_remote_catalog");
+        let body = &production[start..];
+        let body = &body[..body.find("\n}\n").expect("end of fetch_remote_catalog")];
+        assert!(body.contains("fetch_official_catalog_from"), "{body}");
+        assert!(body.contains("deploy_history_url()"), "{body}");
+        assert!(body.contains("production_version_urls()"), "{body}");
+        // Nada de terceiros em versions.rs: nem constante, nem host.
+        assert!(!production.to_ascii_lowercase().contains("weao"), "a third-party name is left in versions.rs");
+        assert!(!production.contains("THIRD_PARTY_PAST_URL") && !production.contains("THIRD_PARTY_EXECUTORS_URL"), "a third-party constant is used by versions.rs");
     }
 }

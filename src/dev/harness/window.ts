@@ -14,6 +14,7 @@ export function getCurrentWindow() {
     close: noop,
     startDragging: noop,
     setAlwaysOnTop: noop,
+    setTitle: noop,
     isMaximized: async () => false,
     isFocused: async () => true,
     // Área interna em px físicos, como o Tauri entrega (tamanho da interface:

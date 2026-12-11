@@ -46,6 +46,10 @@ pub fn update_setting(
     if section == "General" && key == "Language" {
         crate::refresh_tray_menu(&app);
     }
+    // DNS seguro vale na hora, para as próximas conexões (api/secure_dns.rs).
+    if section == crate::api::secure_dns::SETTING_SECTION && key == crate::api::secure_dns::SETTING_KEY {
+        crate::api::secure_dns::apply_setting(&value);
+    }
     Ok(())
 }
 

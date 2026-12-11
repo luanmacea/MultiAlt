@@ -1,6 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 vi.mock("../../store", async () => (await import("../../test-utils/renderWithStore")).storeModuleMock());
@@ -173,10 +173,16 @@ describe("NexusPage — o Setup explica o pré-requisito", () => {
 });
 
 describe("NexusPage — página", () => {
-  it("keeps Start/Stop in the page header", () => {
+  // Revisão do dono (07/12/2026): o liga/desliga é o cartão padrão
+  // (ModeStatusBar, o do Discord alerts), não um botão solto no cabeçalho.
+  it("turns on and off from the same on/off card as Discord alerts", () => {
     renderDialog();
     const header = screen.getByRole("heading", { level: 1, name: "Nexus" }).closest("header") as HTMLElement;
-    expect(header).toContainElement(screen.getByRole("button", { name: "Start" }));
+    expect(within(header).queryByRole("button", { name: "Start" })).toBeNull();
+    const card = screen.getByTestId("nexus-status");
+    expect(card).toHaveClass("afk-bar");
+    expect(card).toHaveTextContent("Nexus is off");
+    expect(within(card).getByRole("button", { name: "Turn on Nexus" })).toBeInTheDocument();
   });
 
   it("volta para a lista de contas com Escape", async () => {

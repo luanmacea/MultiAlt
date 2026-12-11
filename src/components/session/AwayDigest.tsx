@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useStore } from "../../store";
 import { useAccountLabel } from "../../hooks/useAccountLabel";
 import { awayEventText, awayEventTime, type AwayEvent } from "../../utils/awayDigest";
+import { requestSessionTab } from "./sessionTab";
 
 /** Quantos eventos o cartão mostra antes do "Show all". */
 const COLLAPSED_COUNT = 5;
@@ -32,12 +33,13 @@ function useEventAccountName(): (event: AwayEvent) => string {
 }
 
 /**
- * Cartão "While you were away" da página Session: os últimos eventos que
+ * Cartão "While you were away" da página Session (aba History desde
+ * 06/12/2026; fora do Windows, na Now): os últimos eventos que
  * importam (quedas, reconexões, janela travada, falhas do Modo AFK, parada de
  * emergência), do mais novo para o mais antigo, com a hora e a conta. Os
  * toasts desses fatos somem em segundos; quem volta ao PC lê aqui.
  *
- * Abrir a página já conta como ter olhado (a store zera o "não lido"); o
+ * Abrir a aba History já conta como ter olhado (a SessionPage zera o "não lido"); o
  * clique no cartão também, para o que chegou com a página aberta. Sem nada a
  * contar, uma linha só — o cartão fica, para a pessoa saber que existe.
  */
@@ -172,6 +174,8 @@ export function AwayDigestLine({ onNavigate }: { onNavigate?: () => void }) {
         type="button"
         onClick={() => {
           onNavigate?.();
+          // A lista mora na aba History da página Session (06/12/2026).
+          requestSessionTab("history");
           store.setActivePage("session");
         }}
         className="ms-auto shrink-0 font-medium theme-accent hover:underline"

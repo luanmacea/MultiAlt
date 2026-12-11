@@ -17,6 +17,8 @@ export function recordingErrorText(t: Translate, code: string | null, raw: strin
       return t("{{name}}: Windows refused the key.", { name });
     case "clickRefused":
       return t("{{name}}: Windows refused the click.", { name });
+    case "pointCovered":
+      return t("{{name}}: another window covers the click point, so nothing was clicked.", { name });
     case "noRecording":
       return t("{{name}}: has no recording to play.", { name });
     case "focusLost":

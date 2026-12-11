@@ -1,6 +1,7 @@
 import "@testing-library/jest-dom/vitest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { HOVER_CLOSE_DELAY_MS } from "../ui/hoverClose";
 import userEvent from "@testing-library/user-event";
 
 vi.mock("../../store", async () => (await import("../../test-utils/renderWithStore")).storeModuleMock());
@@ -606,6 +607,29 @@ describe("FriendsTab — cartão do amigo", () => {
     await userEvent.hover(slot);
     await screen.findByTestId("friend-hover-7001");
     expect(callsFor("get_user_profile_card")).toHaveLength(1);
+  });
+
+  // Dono, 07/12/2026: nada fecha na hora em que o mouse sai; o respiro é o de todo o app.
+  it("fecha só depois do respiro do app, e entrar no cartão nesse meio tempo o mantém", async () => {
+    setFriendsWithCard([friend()]);
+    renderTab([ACCOUNT_A]);
+    const slot = await screen.findByTestId("friend-1001-7001");
+    await userEvent.hover(slot);
+    const card = await screen.findByTestId("friend-hover-7001");
+    vi.useFakeTimers();
+    try {
+      fireEvent.mouseLeave(slot);
+      act(() => vi.advanceTimersByTime(HOVER_CLOSE_DELAY_MS - 50));
+      expect(screen.getByTestId("friend-hover-7001")).toBeInTheDocument();
+      fireEvent.mouseEnter(card);
+      act(() => vi.advanceTimersByTime(HOVER_CLOSE_DELAY_MS * 3));
+      expect(screen.getByTestId("friend-hover-7001")).toBeInTheDocument();
+      fireEvent.mouseLeave(card);
+      act(() => vi.advanceTimersByTime(HOVER_CLOSE_DELAY_MS + 10));
+      expect(screen.queryByTestId("friend-hover-7001")).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("Random server manda as contas para um servidor sorteado do jogo do amigo", async () => {

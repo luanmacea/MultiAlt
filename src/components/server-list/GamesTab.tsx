@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Eye, Search } from "lucide-react";
+import { ArrowLeft, Eye, LayoutGrid, Rows3, Search, Tag } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { tr, useTr } from "../../i18n/text";
 import { useStore } from "../../store";
 import { SessionCache } from "../../utils/sessionCache";
@@ -17,7 +18,20 @@ import {
 } from "./GameRowActions";
 import { GameContextMenu } from "./GameContextMenu";
 import { hideGame, loadHiddenGames, unhideAllGames } from "./hiddenGames";
+import { genreCache, genreCounts, loadGenreView, saveGenreView, universesToAsk, type GamesView } from "./gameGenres";
 import type { GameEntry } from "./types";
+import { Select } from "../ui/Select";
+import {
+  CHART_DEVICES,
+  CHART_ROW_CARDS,
+  CHART_ROW_ICONS,
+  countryLabel,
+  loadChartFilters,
+  saveChartFilters,
+  type ChartFilters,
+} from "./discoverCharts";
+import { useDiscoverCharts } from "./useDiscoverCharts";
+import { DiscoverChartRow, DiscoverChartsMore } from "./DiscoverChartRow";
 
 /** One shelf of games: a Roblox "sort" on the front page, or the search results. */
 export interface GameSection {
@@ -38,7 +52,16 @@ export interface GamesTabProps {
   onRandomServer?: (placeId: number) => void;
   /** Drawn above the shelves at all times (the Choose Game puts the favorites there). */
   renderTop?: (keyword: string) => ReactNode;
+  /**
+   * Sem busca, mostra as fileiras da página Charts do Roblox (com aparelho e
+   * país) em vez das prateleiras da página inicial. A Choose Game liga; o
+   * diálogo Server List segue com as prateleiras de antes.
+   */
+  charts?: boolean;
 }
+
+/** Quantos ícones a grade de uma fileira pede de uma vez. */
+const FOCUSED_ICONS = 48;
 
 /** Wait after the last keystroke before searching. */
 const SEARCH_DEBOUNCE_MS = 400;
@@ -151,8 +174,10 @@ export function GamesTab({
   onScripts,
   onRandomServer,
   renderTop,
+  charts = false,
 }: GamesTabProps) {
   const t = useTr();
+  const language = useTranslation().i18n.language || "en";
   const store = useStore();
   const remembered = lastShown.get(LAST);
   const [keyword, setKeyword] = useState(remembered?.keyword ?? "");
@@ -160,10 +185,17 @@ export function GamesTab({
   const [loading, setLoading] = useState(true);
   const [hidden, setHidden] = useState<Set<number>>(() => loadHiddenGames());
   const [menu, setMenu] = useState<{ x: number; y: number; game: GameEntry } | null>(null);
+  const [view, setView] = useState<GamesView>(() => loadGenreView());
+  // O gênero só é pedido quando a pessoa abre o filtro (no máximo 2 pedidos, um depois do outro).
+  const [genres, setGenres] = useState<Map<number, string>>(() => new Map(genreCache));
+  const [genreOpen, setGenreOpen] = useState(false);
+  const [genreLoading, setGenreLoading] = useState(false);
+  const [genreFilter, setGenreFilter] = useState<string | null>(null);
 
   const sectionsRef = useRef(sections);
   sectionsRef.current = sections;
   const searchSeq = useRef(0);
+  const genreFetching = useRef(false);
   // A busca e os ícones vão em nome da conta escolhida: só o id sai daqui, o
   // cookie dela o backend lê do store.
   const iconUserId = store.selectedAccount?.UserID || null;
@@ -171,6 +203,36 @@ export function GamesTab({
   accountRef.current = { iconUserId };
   const toastRef = useRef(addToast);
   toastRef.current = addToast;
+
+  const chartsMode = charts && keyword.trim() === "";
+  const [chartFilters, setChartFilters] = useState<ChartFilters>(() => loadChartFilters());
+  const [focusKey, setFocusKey] = useState<string | null>(null);
+  const chart = useDiscoverCharts({
+    enabled: chartsMode,
+    filters: chartFilters,
+    iconUserId,
+    convert: (raw) => toShelf(raw as RawGame[], new Map()),
+    onGenres: (found) => {
+      if (found.size === 0) return;
+      for (const [id, genre] of found) genreCache.set(id, genre);
+      setGenres(new Map(genreCache));
+    },
+  });
+  const chartsOptions = chart.options;
+  // País que o Roblox não oferece (região do sistema fora da lista): todos os lugares.
+  useEffect(() => {
+    if (!chartsOptions || chartsOptions.countries.length === 0) return;
+    if (!chartsOptions.countries.some((c) => c.id === chartFilters.country)) {
+      setChartFilters((prev) => ({ ...prev, country: "all" }));
+    }
+  }, [chartsOptions, chartFilters.country]);
+
+  function pickChartFilters(next: ChartFilters) {
+    setChartFilters(next);
+    saveChartFilters(next);
+    setFocusKey(null);
+    setGenreFilter(null);
+  }
 
   /** Keeps the shown list and the session cache in step. */
   function show(next: GameSection[], forKeyword: string) {
@@ -215,6 +277,9 @@ export function GamesTab({
       const shelves = shelvesFrom(response, text, iconsOf(sectionsRef.current));
       sectionsRef.current = shelves;
       show(shelves, text);
+      // Lista nova: o filtro de gênero da lista velha não vale mais.
+      setGenreFilter(null);
+      setGenreOpen(false);
       setLoading(false);
       void fetchIcons(seq, shelves, text);
     } catch (e) {
@@ -227,6 +292,13 @@ export function GamesTab({
   // Mount: ask again (in the background when a list is already showing).
   const mounted = useRef(false);
   useEffect(() => {
+    if (charts && keyword.trim() === "") {
+      // As fileiras da Charts vêm do useDiscoverCharts; a busca velha some.
+      mounted.current = true;
+      searchSeq.current += 1;
+      setLoading(false);
+      return;
+    }
     if (!mounted.current) {
       mounted.current = true;
       void runSearch(keyword);
@@ -245,12 +317,70 @@ export function GamesTab({
     []
   );
 
-  const shown = sections
-    .map((section) => ({ ...section, games: section.games.filter((g) => !hidden.has(g.placeId)) }))
+  async function openGenres() {
+    if (genreOpen) {
+      setGenreOpen(false);
+      setGenreFilter(null);
+      return;
+    }
+    setGenreOpen(true);
+    const seq = searchSeq.current;
+    const universeIds = universesToAsk(genreSourceRef.current, genreCache);
+    if (universeIds.length === 0 || genreFetching.current) return;
+    genreFetching.current = true;
+    setGenreLoading(true);
+    try {
+      for (const block of universeIds) {
+        const found = await invoke<Record<string, string>>("get_game_genres", { universeIds: block });
+        if (seq !== searchSeq.current) return;
+        for (const [id, genre] of Object.entries(found ?? {})) genreCache.set(Number(id), genre);
+        // Quem não veio na resposta não tem gênero: guarda vazio para não pedir de novo.
+        for (const id of block) if (!genreCache.has(id)) genreCache.set(id, "");
+        setGenres(new Map(genreCache));
+      }
+    } catch (e) {
+      toastRef.current(tr("Could not load the genres: {{error}}", { error: String(e) }));
+    } finally {
+      genreFetching.current = false;
+      setGenreLoading(false);
+    }
+  }
+
+  const chartRows = chartsMode ? chart.rows : [];
+  const focusedRow = chartsMode && focusKey ? chartRows.find((row) => row.key === focusKey) ?? null : null;
+  const baseSections: GameSection[] = chartsMode
+    ? (focusedRow ? [focusedRow] : chartRows).map((row) => ({ key: row.key, title: row.title, games: row.games }))
+    : sections;
+  const busy = chartsMode ? chart.loading : loading;
+  const genreSourceRef = useRef(baseSections);
+  genreSourceRef.current = baseSections;
+
+  const allGames = baseSections.flatMap((section) => section.games.filter((g) => !hidden.has(g.placeId)));
+  const genreChips = genreOpen ? genreCounts(allGames, genres) : [];
+  const genreMatches = (game: GameEntry) =>
+    !genreFilter || genres.get(game.universeId ?? 0) === genreFilter;
+
+  const shown = baseSections
+    .map((section) => ({
+      ...section,
+      games: section.games.filter((g) => !hidden.has(g.placeId) && genreMatches(g)),
+    }))
     .filter((section) => section.games.length > 0);
   const hiddenHere = new Set<number>();
-  for (const section of sections) for (const game of section.games) if (hidden.has(game.placeId)) hiddenHere.add(game.placeId);
-  const asShelves = shown.length > 1 || shown.some((section) => section.title !== null);
+  for (const section of baseSections) for (const game of section.games) if (hidden.has(game.placeId)) hiddenHere.add(game.placeId);
+  const asShelves = !focusedRow && view !== "grid" && (shown.length > 1 || shown.some((section) => section.title !== null));
+  const gridGames: GameEntry[] = [];
+  {
+    const seenGames = new Set<string>();
+    for (const section of shown) {
+      for (const game of section.games) {
+        const identity = game.universeId ? `u${game.universeId}` : `p${game.placeId}`;
+        if (seenGames.has(identity)) continue;
+        seenGames.add(identity);
+        gridGames.push(game);
+      }
+    }
+  }
 
   function actionsFor(game: GameEntry): GameRowAction[] {
     const actions: GameRowAction[] = [
@@ -299,6 +429,7 @@ export function GamesTab({
               <span title={t("{{percent}}% rating", { percent: game.likeRatio })}>{game.likeRatio}%</span>
             )}
             <span title={`${game.playerCount.toLocaleString()} ${t("playing")}`}>{compactNumber(game.playerCount)}</span>
+            {genreOpen && genres.get(game.universeId ?? 0) && <span>{genres.get(game.universeId ?? 0)}</span>}
           </>
         }
         onOpen={() => onSelectGame(game.placeId, game.name, game.iconUrl)}
@@ -311,8 +442,60 @@ export function GamesTab({
     );
   }
 
+  const { ensureIcons, loadRow } = chart;
+  // A grade de uma fileira: pede o conteúdo se ela veio vazia e os ícones dos primeiros.
+  useEffect(() => {
+    if (!focusedRow) return;
+    if (focusedRow.needsContent) loadRow(focusedRow.key);
+    ensureIcons(focusedRow.games.slice(0, FOCUSED_ICONS));
+  }, [focusedRow, ensureIcons, loadRow]);
+  // Grade de tudo (botão Grid): os ícones dos primeiros jogos já carregados.
+  const gridHead = chartsMode && !focusedRow && view === "grid" ? gridGames.slice(0, FOCUSED_ICONS) : null;
+  const gridHeadKey = gridHead ? gridHead.map((g) => g.placeId).join(",") : "";
+  const gridHeadRef = useRef(gridHead);
+  gridHeadRef.current = gridHead;
+  useEffect(() => {
+    if (gridHeadRef.current) ensureIcons(gridHeadRef.current);
+  }, [gridHeadKey, ensureIcons]);
+
   let body: ReactNode;
-  if (shown.length === 0 && loading && hiddenHere.size === 0) {
+  if (chartsMode && chart.error && chartRows.length === 0) {
+    body = (
+      <div className="gl-chart-error" role="alert">
+        <span className="min-w-0 truncate" title={chart.error}>
+          {t("Could not load the charts: {{error}}", { error: chart.error })}
+        </span>
+        <button type="button" className="gl-text-btn" onClick={chart.reload}>
+          {t("Retry")}
+        </button>
+      </div>
+    );
+  } else if (chartsMode && !focusedRow && view !== "grid" && chartRows.length > 0) {
+    body = (
+      <div className="gl-section gl-shelf">
+        {chartRows.map((row) => {
+          const games = row.games.filter((g) => !hidden.has(g.placeId) && genreMatches(g));
+          // Com filtro de gênero, fileira sem nenhum jogo daquele gênero some.
+          if (genreFilter && games.length === 0 && !row.needsContent) return null;
+          return (
+            <DiscoverChartRow
+              key={row.key}
+              row={row}
+              cards={games.slice(0, CHART_ROW_CARDS).map((game) => card(game, "rail"))}
+              loading={chart.rowLoading.has(row.key)}
+              error={chart.rowErrors.get(row.key) ?? null}
+              onVisible={() => {
+                if (row.needsContent) chart.loadRow(row.key);
+                chart.ensureIcons(row.games.slice(0, CHART_ROW_ICONS));
+              }}
+              onOpen={() => setFocusKey(row.key)}
+              onRetry={() => chart.loadRow(row.key)}
+            />
+          );
+        })}
+      </div>
+    );
+  } else if (shown.length === 0 && busy && hiddenHere.size === 0) {
     body = (
       <div className={GAME_CARD_GRID} aria-busy="true">
         {Array.from({ length: SKELETON_COUNT }, (_, i) => (
@@ -321,7 +504,7 @@ export function GamesTab({
       </div>
     );
   } else if (shown.length === 0) {
-    body = loading ? null : <p className="gl-empty-text">{t("No game matches")}</p>;
+    body = busy ? null : <p className="gl-empty-text">{t("No game matches")}</p>;
   } else if (asShelves) {
     body = (
       <div className="gl-section gl-shelf">
@@ -333,7 +516,7 @@ export function GamesTab({
       </div>
     );
   } else {
-    body = <div className={GAME_CARD_GRID}>{shown[0].games.map((game) => card(game, "grid"))}</div>;
+    body = <div className={GAME_CARD_GRID}>{gridGames.map((game) => card(game, "grid"))}</div>;
   }
 
   return (
@@ -344,18 +527,78 @@ export function GamesTab({
           <input
             type="text"
             value={keyword}
-            onChange={(e) => setKeyword(e.target.value)}
+            onChange={(e) => {
+              setKeyword(e.target.value);
+              setFocusKey(null);
+            }}
             placeholder={t("Search games...")}
             aria-label={t("Search games...")}
             className="ui-field gl-search-field"
             spellCheck={false}
           />
         </label>
-        {loading && shown.length > 0 && (
+        {((!chartsMode && loading) || (chartsMode && chart.updating)) && shown.length > 0 && (
           <span data-testid="games-updating" className="gl-updating" role="status">
             {t("Updating...")}
           </span>
         )}
+        {chartsMode && (
+          <>
+            <Select
+              className="gl-chart-filter"
+              ariaLabel={t("Device")}
+              value={chartFilters.device}
+              options={(chart.options?.devices.length ? chart.options.devices : [...CHART_DEVICES]).map((id) => ({
+                value: id,
+                label: deviceLabel(id, t),
+              }))}
+              onChange={(device) => pickChartFilters({ ...chartFilters, device })}
+            />
+            <Select
+              className="gl-chart-filter"
+              ariaLabel={t("Country")}
+              value={chartFilters.country}
+              options={countryChoices(chart.options?.countries, chartFilters.country)
+                .map((c) => ({
+                  value: c.id,
+                  label: c.id === "all" ? t("All locations") : countryLabel(c.id, c.name, language),
+                }))
+                // "Todos" primeiro; o resto em ordem alfabética no idioma da tela.
+                .sort((a, b) =>
+                  a.value === "all" ? -1 : b.value === "all" ? 1 : a.label.localeCompare(b.label, language)
+                )}
+              onChange={(country) => pickChartFilters({ ...chartFilters, country })}
+            />
+          </>
+        )}
+        <button
+          type="button"
+          className="gl-text-btn"
+          aria-pressed={view === "grid"}
+          title={view === "grid" ? t("Show as shelves") : t("Show as a grid")}
+          onClick={() => {
+            const next: GamesView = view === "grid" ? "shelves" : "grid";
+            setView(next);
+            saveGenreView(next);
+          }}
+        >
+          {view === "grid" ? (
+            <Rows3 size={13} strokeWidth={1.8} aria-hidden="true" />
+          ) : (
+            <LayoutGrid size={13} strokeWidth={1.8} aria-hidden="true" />
+          )}
+          {view === "grid" ? t("Shelves") : t("Grid")}
+        </button>
+        <button
+          type="button"
+          className="gl-text-btn"
+          aria-pressed={genreOpen}
+          title={t("Filter these games by genre")}
+          onClick={() => void openGenres()}
+        >
+          <Tag size={13} strokeWidth={1.8} aria-hidden="true" />
+          {t("Genre")}
+        </button>
         {hiddenHere.size > 0 && (
           <button
             type="button"
@@ -369,9 +612,76 @@ export function GamesTab({
         )}
       </div>
 
+      {genreOpen && (
+        <div className="gl-toolbar" role="group" aria-label={t("Genre")}>
+          {genreLoading && <span className="gl-updating">{t("Loading genres...")}</span>}
+          {!genreLoading && genreChips.length === 0 && (
+            <span className="gl-empty-text">{t("No genre information for these games")}</span>
+          )}
+          {genreChips.map((chip) => (
+            <button
+              key={chip.genre}
+              type="button"
+              className="gl-text-btn"
+              aria-pressed={genreFilter === chip.genre}
+              onClick={() => setGenreFilter(genreFilter === chip.genre ? null : chip.genre)}
+            >
+              {chip.genre} ({chip.count})
+            </button>
+          ))}
+        </div>
+      )}
+
       <div className="gl-scroll">
-        {renderTop?.(keyword)}
+        {!focusedRow && renderTop?.(keyword)}
+        {focusedRow && (
+          <div className="gl-chart-focus">
+            <button type="button" className="gl-text-btn" onClick={() => setFocusKey(null)}>
+              <ArrowLeft size={13} strokeWidth={1.8} aria-hidden="true" />
+              {t("Back to Discover")}
+            </button>
+            <h3 className="gl-chart-focus-title" title={focusedRow.info ?? undefined}>
+              {focusedRow.title}
+            </h3>
+            {focusedRow.subtitle && <span className="gl-chart-subtitle">{focusedRow.subtitle}</span>}
+          </div>
+        )}
+        {focusedRow && chart.rowErrors.get(focusedRow.key) && (
+          <div className="gl-chart-error" role="alert">
+            <span className="min-w-0 truncate">
+              {t("Could not load this row: {{error}}", { error: chart.rowErrors.get(focusedRow.key) ?? "" })}
+            </span>
+            <button
+              type="button"
+              className="gl-text-btn"
+              onClick={() => chart.loadRow(focusedRow.key, !focusedRow.needsContent)}
+            >
+              {t("Retry")}
+            </button>
+          </div>
+        )}
         {body}
+        {focusedRow?.nextPageToken && (
+          <div className="gl-chart-more">
+            <button
+              type="button"
+              className="gl-text-btn"
+              disabled={chart.rowLoading.has(focusedRow.key)}
+              onClick={() => chart.loadRow(focusedRow.key, true)}
+            >
+              {chart.rowLoading.has(focusedRow.key) ? t("Loading...") : t("Load more")}
+            </button>
+          </div>
+        )}
+        {chartsMode && !focusedRow && (chart.hasMore || chart.moreLoading || chart.moreError) && (
+          <DiscoverChartsMore
+            enabled={chart.hasMore}
+            loading={chart.moreLoading}
+            error={chart.moreError}
+            onVisible={chart.loadMore}
+            onRetry={chart.loadMore}
+          />
+        )}
       </div>
 
       {menu && (
@@ -393,4 +703,36 @@ export function GamesTab({
       )}
     </div>
   );
+}
+
+/** Os nomes dos aparelhos do filtro da Charts, na língua da tela. */
+function deviceLabel(id: string, t: (text: string) => string): string {
+  switch (id) {
+    case "all":
+      return t("All devices");
+    case "computer":
+      return t("Computer");
+    case "high_end_phone":
+      return t("Standard phone");
+    case "low_end_phone":
+      return t("Entry-level phone");
+    case "high_end_tablet":
+      return t("Standard tablet");
+    case "low_end_tablet":
+      return t("Entry-level tablet");
+    case "console":
+      return t("Console");
+    case "vr":
+      return "VR";
+    default:
+      return id;
+  }
+}
+
+/** Os países que o Roblox ofereceu; antes de a lista chegar, "todos" e o escolhido. */
+function countryChoices(fromApi: { id: string; name: string }[] | undefined, current: string): { id: string; name: string }[] {
+  if (fromApi && fromApi.length > 0) return fromApi;
+  const choices = [{ id: "all", name: "All locations" }];
+  if (current !== "all") choices.push({ id: current, name: current.toUpperCase() });
+  return choices;
 }

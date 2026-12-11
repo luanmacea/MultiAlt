@@ -181,6 +181,27 @@ fn emit_progress(app: &tauri::AppHandle, stage: &str, message: &str, so_far: &Is
 
 // ── quem está aberto ─────────────────────────────────────────────────────────
 
+/// Quantos clientes do jogo e quantos launchers/instaladores do Roblox estão
+/// abertos agora: `(clients, launchers)`. É a leitura que decide o pulo do
+/// isolamento e o portão das ferramentas de limpeza (`commands/cleanup.rs`).
+/// O `apply_pre_launch` segue com a contagem inline: os testes de contrato o
+/// leem como texto, e o caminho do launch não muda por causa da limpeza.
+pub fn roblox_open_counts() -> (usize, usize) {
+    let clients = get_roblox_pids().len();
+    let mut launcher_pids = find_pids_for_exes(&["RobloxPlayerLauncher.exe"]);
+    launcher_pids.extend(find_roblox_installers().into_iter().map(|(pid, _)| pid));
+    launcher_pids.sort_unstable();
+    launcher_pids.dedup();
+    (clients, launcher_pids.len())
+}
+
+/// Por que o isolamento não roda agora (com o Roblox aberto agora), ou `None`
+/// se pode rodar. Mesma regra do passo do launch, aberta para as ferramentas de limpeza.
+pub fn current_isolation_skip_reason() -> Option<String> {
+    let (clients, launchers) = roblox_open_counts();
+    isolation_skip_reason(clients, launchers)
+}
+
 /// Por que o isolamento não roda agora, ou `None` se pode rodar. `clients` são
 /// janelas do jogo; `launchers` são o launcher e o instalador do Roblox.
 fn isolation_skip_reason(clients: usize, launchers: usize) -> Option<String> {
@@ -343,6 +364,7 @@ fn wipe_full_versions(include_studio: bool, report: &mut IsolationReport, mut li
             version_roots.push((home.join("Versions"), false));
         }
     }
+    let mut doomed: Vec<std::path::PathBuf> = Vec::new();
     for (root, guard_app_versions) in version_roots {
         let Ok(entries) = std::fs::read_dir(&root) else {
             continue;
@@ -358,8 +380,19 @@ fn wipe_full_versions(include_studio: bool, report: &mut IsolationReport, mut li
             if studio && !include_studio {
                 continue;
             }
-            wipe_path(&build, report, listing.as_deref_mut());
+            doomed.push(build);
         }
+    }
+    // A build que o Play do site abre sai só depois de o handler ir para uma
+    // que fica (as do app); sem nenhuma, ela fica (protocol_handler.rs).
+    let allowed = if listing.is_some() {
+        let kept = roblox_builds_kept_by_handler_preview(&doomed);
+        doomed.iter().filter(|b| !kept.contains(b)).cloned().collect()
+    } else {
+        roblox_builds_safe_to_delete(&doomed)
+    };
+    for build in allowed {
+        wipe_path(&build, report, listing.as_deref_mut());
     }
 }
 

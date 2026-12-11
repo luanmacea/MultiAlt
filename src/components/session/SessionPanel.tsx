@@ -1,38 +1,44 @@
 import { useState, useRef, useMemo, useEffect } from "react";
+import { GROUP_DEFAULTS_KEY, memoryDefaultFor, reconnectDefaultFor } from "../../utils/groupDefaults";
+import { groupLabel } from "../../types";
 import {
   AppWindow,
   Check,
+  KeyboardOff,
   Coffee,
   Gamepad2,
   Globe,
+  Hourglass,
   Loader2,
   Pause,
   Play,
   PowerOff,
   RotateCw,
+  ShieldAlert,
   SquareStop,
   UserCheck,
   UserX,
+  WifiOff,
   X,
 } from "lucide-react";
-import { useConfirm } from "../../hooks/usePrompt";
+import { useConfirmCloseClients } from "./useConfirmCloseClients";
 import { useListSelection } from "../../hooks/useListSelection";
 import { useTr } from "../../i18n/text";
 import { accountLabel } from "../../utils/accountName";
 import { useStore } from "../../store";
-import { ClientHealthNote, WrongAccountNote } from "./ClientHealthNote";
-import { ClosedClientsSection } from "./ClosedClientsSection";
+import { LeftGameSection } from "./LeftGameSection";
 import { ModeratedNotice } from "./ModeratedNotice";
 import { ReconnectBulkChip, ReconnectChip } from "./ReconnectChip";
-import { RowActionsMenu } from "./RowActionsMenu";
+import { RowActionsMenu, type RowMenuItem } from "./RowActionsMenu";
+import { OptimizationsBadge } from "./OptimizationsBadge";
 import { TruncatedName } from "./TruncatedName";
-type MemoryBulkChip = any; const MemoryBulkChip: any = undefined; type MemoryChip = any; const MemoryChip: any = undefined; type MemoryLimitValue = any; declare const MemoryLimitValue: any;
-// Controle de CPU: PRO. O módulo (chips e gravação) só é desenhado com
-// `IS_PRO_BUILD` e sai inteiro do pacote grátis.
-type CpuBulkChip = any; const CpuBulkChip: any = undefined; type CpuChip = any; const CpuChip: any = undefined;
+import { MemoryBulkChip, MemoryChip, type MemoryLimitValue } from "./MemoryLimitControl";
+// Controle de CPU: grátis nas duas builds desde 05/12/2026.
+import { CpuBulkChip, CpuChip } from "./CpuControl";
 import { MEMORY_LIMIT_SETTING, fieldsWithMemoryLimit, memoryLimitChoice } from "../../utils/memoryLimit";
 import {
   autoReconnectLabel,
+  autoReconnectTag,
   fieldsWithReconnect,
   reconnectChoice,
   reconnectErrorText,
@@ -47,14 +53,17 @@ type BatchRunPanels = any; const BatchRunPanels: any = undefined;
 import { FriendLinkPanel } from "./FriendLinkPanel";
 import { useCurrentSessions } from "../../hooks/useCurrentSessions";
 import { isWindowsPlatform as runsOnWindows } from "../../utils/platform";
-import { CurrentSessionLine, SessionClock } from "./CurrentSessionLine";
+import { SessionClock } from "./CurrentSessionLine";
+import { RowAvatar, RowCpu, RowRam, RowTag, RowWhere, ramBarReference } from "./SessionRowParts";
+import { SessionUsageStrip } from "./SessionUsageStrip";
 import { SessionStats, type SessionCounts, type SessionFilter } from "./SessionStats";
 import { AttentionGroupHeader, GameGroupHeader, NoGameGroupHeader, SelectBox, ServerHeader } from "./InGameGroups";
 import { groupRunning, needsAttention, runningStatus, type RunningStatus } from "../../utils/sessionGroups";
-import { clientHealthLabel } from "../../utils/clientHealth";
+import { clientHealthLabel, clientHealthTag, wrongAccountTag } from "../../utils/clientHealth";
 import { activeReconnectIds } from "../../utils/accountLiveState";
 import { useGameIdentity } from "../../hooks/useGameIdentity";
 import { LowMemoryWaitBanner } from "../LowMemoryLaunchDialog";
+import { afkCoverage } from "../layout/titlebar/quickActions";
 import type {
   AutoReconnectEntry,
   ClientHealth,
@@ -142,6 +151,7 @@ function QueueEntryGame({ placeId, userId }: { placeId: number; userId: number }
   );
 }
 
+/** "CPU x% · RAM y" do cliente; sem leitura ainda, vazio. */
 /** Estados em que a conta ainda pode sair da fila. */
 function isPending(entry: LaunchQueueEntry): boolean {
   return entry.state === "queued" || entry.state === "launching";
@@ -205,12 +215,29 @@ interface SessionPanelProps {
    * de rolagem dentro dela escondia contas.
    */
   contained?: boolean;
+  /**
+   * Esconde só a lista "In game" (a Sessão em modo Detalhada/Compacta mostra as
+   * contas na grade do preview); fila, atenção e fechados continuam.
+   */
+  hideInGameList?: boolean;
+  /**
+   * Session › Simplificada (06/12/2026): a faixa de CPU/RAM e contagens em
+   * cima (SessionUsageStrip), que leva o filtro das contagens no lugar da
+   * faixa de números do cabeçalho do "In game".
+   */
+  dashboard?: boolean;
 }
 
-export function SessionPanel({ className = "", showStats = false, contained = true }: SessionPanelProps) {
+export function SessionPanel({
+  className = "",
+  showStats = false,
+  contained = true,
+  hideInGameList = false,
+  dashboard = false,
+}: SessionPanelProps) {
   const [error, setError] = useState<null | string>(null);
   const t = useTr();
-  const confirm = useConfirm();
+  const askClose = useConfirmCloseClients();
   const store = useStore();
   const [busy, setBusy] = useState(false);
   const [checked, setChecked] = useState<Set<number>>(new Set());
@@ -255,7 +282,11 @@ export function SessionPanel({ className = "", showStats = false, contained = tr
   // vermelhas e viram um aviso só, com o botão que abre a conta no navegador.
   const isModeratedFailure = (entry: LaunchQueueEntry) =>
     entry.state === "failed" && !!entry.error && isAccountModeratedError(entry.error);
-  const moderatedEntries = entries.filter(isModeratedFailure);
+  // O mesmo 403 vem da trava "confirme que é humano": com o estado lido do
+  // Roblox dizendo `locked`, a conta vai para o aviso "não é ban".
+  const isLocked = (entry: LaunchQueueEntry) => store.moderationByUserId.get(entry.userId)?.state === "locked";
+  const moderatedEntries = entries.filter((entry) => isModeratedFailure(entry) && !isLocked(entry));
+  const lockedEntries = entries.filter((entry) => isModeratedFailure(entry) && isLocked(entry));
   const listEntries = entries.filter((entry) => !isModeratedFailure(entry));
   // Fila com mais de um jogo: cada linha diz o seu.
   const queueMixesGames = new Set(entries.map((entry) => entry.placeId).filter((id) => !!id)).size > 1;
@@ -306,18 +337,18 @@ export function SessionPanel({ className = "", showStats = false, contained = tr
   const reconnectingIds = activeReconnectIds(store.autoReconnect);
   const [reconnectSaving, setReconnectSaving] = useState(false);
 
-  // Teto de memória (commands/memory_ceiling.rs): PRO (13/11/2026), só com a
-  // feature `memory-trim` no binário, e só nos clientes que o app abriu. O
-  // campo `MemoryLimit` da conta manda; sem ele, `Optimization.MemoryLimit`.
-  // Na build grátis não há chip nem menu (o campo gravado fica na conta).
-  const memoryTrim = IS_PRO_BUILD && isWindows && store.platformCapabilities?.supportsMemoryTrim === true;
+  // Teto de memória (commands/memory_ceiling.rs): grátis desde 05/12/2026, só
+  // com a feature `memory-trim` no binário, e só nos clientes que o app abriu.
+  // O campo `MemoryLimit` da conta manda; sem ele, `Optimization.MemoryLimit`.
+  const memoryTrim = isWindows && store.platformCapabilities?.supportsMemoryTrim === true;
   const memoryDefaultRaw = store.settings?.[MEMORY_LIMIT_SETTING.section]?.[MEMORY_LIMIT_SETTING.key];
   const memoryDefaultMb = memoryLimitChoice(undefined, memoryDefaultRaw).defaultMb;
+  const groupDefaultsRaw = store.settings?.General?.[GROUP_DEFAULTS_KEY];
   const [memorySaving, setMemorySaving] = useState(false);
   const memoryBulkIds = selected.filter((id) => !store.adoptedClients.has(id));
-  // Controle de CPU (commands/cpu_control.rs): PRO, Windows, só clientes que o
-  // app abriu — o do site nunca recebe chip nem é tocado.
-  const cpuControl = IS_PRO_BUILD && isWindows;
+  // Controle de CPU (commands/cpu_control.rs): Windows, só clientes que o app
+  // abriu — o do site nunca recebe chip nem é tocado.
+  const cpuControl = isWindows;
 
   /**
    * Grava o limite (`null` = volta ao padrão) no `Fields.MemoryLimit` de cada
@@ -349,7 +380,9 @@ export function SessionPanel({ className = "", showStats = false, contained = tr
     const account = store.accounts.find((a) => a.UserID === userId);
     if (!account) return null;
     const nexusForced = nexusRelaunch.has((account.Username ?? "").toLowerCase());
-    return reconnectChoice(account.Fields, reconnectDefault, nexusForced);
+    // O padrão da conta é o do grupo dela, se tiver (padrões por grupo).
+    const grouped = reconnectDefaultFor(store.settings?.General?.[GROUP_DEFAULTS_KEY], account.Group, reconnectDefault);
+    return reconnectChoice(account.Fields, grouped.value, nexusForced);
   }
 
   /**
@@ -496,7 +529,8 @@ export function SessionPanel({ className = "", showStats = false, contained = tr
    * ligado.
    */
   function handleOpenAfkMode() {
-    const alvo = selected.length > 0 ? selected : runningIds;
+    // Só as marcadas (barra das marcadas); todas em jogo é o botão da linha do resumo.
+    const alvo = selected;
     if (alvo.length === 0) return;
     const onlyRejoinActive = !!store.bottingStatus?.active && !store.afkStatus?.active;
     store.openAfkMode({
@@ -534,27 +568,7 @@ export function SessionPanel({ className = "", showStats = false, contained = tr
   async function confirmAndClose(userIds: number[]) {
     if (userIds.length === 0) return;
     setError(null);
-    const lines = userIds.map((id) =>
-      store.adoptedClients.has(id)
-        ? t("{{name}} (opened from the website)", { name: nameFor(id) })
-        : nameFor(id)
-    );
-    const details =
-      lines.length > 5 ? [...lines.slice(0, 5), t("and {{count}} more", { count: lines.length - 5 })] : lines;
-    const website = userIds.filter((id) => store.adoptedClients.has(id)).length;
-    const note =
-      website === 0
-        ? undefined
-        : website === 1
-          ? t("Includes 1 client opened from the Roblox website.")
-          : t("Includes {{count}} clients opened from the Roblox website.", { count: website });
-    const ok = await confirm(t("Close the Roblox client of these accounts?"), true, {
-      confirmLabel:
-        userIds.length === 1 ? t("Close 1 client") : t("Close {{count}} clients", { count: userIds.length }),
-      details,
-      note,
-    });
-    if (ok) await closeNow(userIds);
+    if (await askClose(userIds)) await closeNow(userIds);
   }
 
   /**
@@ -589,7 +603,10 @@ export function SessionPanel({ className = "", showStats = false, contained = tr
   // Lista larga (página Session num monitor grande): as linhas do "Em jogo"
   // viram colunas pela largura da própria lista (`@container/ingame`), não da
   // janela — no painel estreito e na janela padrão continua uma coluna só.
-  const rowGrid = "grid grid-cols-1 gap-x-3 @6xl/ingame:grid-cols-2 @min-[110rem]/ingame:grid-cols-3";
+  // Desde 06/12/2026 cada conta é uma linha inteira, com as colunas alinhadas
+  // entre todos os grupos (`.sx-list`/`.sx-row` no index.css, pela largura da
+  // própria lista, `@container ingame`). Antes eram 2–3 colunas soltas.
+  const rowGrid = "sx-list";
   // Reconexão: quem ainda tem cliente aberto mostra a tentativa na própria
   // linha do "Em jogo" (uma conta, um lugar); a seção "Reconnecting" fica só
   // com quem não tem cliente aberto (fechou, desistiu). Antes as duas listas
@@ -599,7 +616,6 @@ export function SessionPanel({ className = "", showStats = false, contained = tr
   // no mesmo servidor, então vale a primeira que já sabe.
   const serverInfoOf = (ids: number[]) =>
     ids.map((id) => store.clientHealth?.get(id)?.server).find((info) => info != null) ?? null;
-  const wrongAccountIds = runningIds.filter((id) => store.clientHealth?.get(id)?.wrongAccountUserId != null);
   const reconnectInRow = new Map(
     reconnecting.filter((entry) => runningSet.has(entry.userId)).map((entry) => [entry.userId, entry] as const)
   );
@@ -686,79 +702,115 @@ export function SessionPanel({ className = "", showStats = false, contained = tr
   }
 
   /**
-   * A tentativa de reconexão dentro da linha da conta: o que está acontecendo
-   * (contagem regressiva como `timer`), a causa e os botões pequenos de tentar
-   * agora / parar / dispensar. Mesmas ações da seção "Reconnecting".
+   * A reconexão de uma conta com cliente aberto: a linha mostra só a etiqueta
+   * (07/12/2026); Try now / Try again, Stop e dispensar vão para o topo do
+   * menu "⋯" da linha. Mesmas ações da seção "Left the game".
    */
-  function renderReconnectLine(entry: AutoReconnectEntry) {
+  function reconnectMenuItems(entry: AutoReconnectEntry): RowMenuItem[] {
     const info = autoReconnectLabel(entry, now, t);
-    const name = nameFor(entry.userId);
-    const pending = info.tone === "pending";
     const lineBusy = reconnectBusy.has(entry.userId);
-    const turnedOff = choiceFor(entry.userId)?.effective === false;
-    const small =
-      "inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11.5px] text-[var(--panel-fg)] hover:bg-[var(--row-hover)] disabled:opacity-50 disabled:cursor-default";
-    return (
-      <span
-        data-testid={`session-reconnect-${entry.userId}`}
-        data-phase={entry.phase}
-        aria-busy={lineBusy || undefined}
-        className="flex flex-wrap items-center gap-x-2 text-[11.5px]"
-      >
-        <span role={entry.phase === "waiting" ? "timer" : undefined} className={pending ? "text-amber-400" : "text-red-400"}>
-          {info.label}
-        </span>
-        {info.detail && (
-          <span data-testid={`session-reconnect-detail-${entry.userId}`} className="theme-muted">
-            {info.detail}
-          </span>
-        )}
-        {pending && turnedOff && <span className="theme-muted">{t("Turned off: it stops after the attempt in progress.")}</span>}
-        <span className="inline-flex items-center gap-0.5">
-          {(info.canTryNow || info.canTryAgain) && (
-            <button
-              type="button"
-              onClick={() => void handleReconnectAction(entry, "retry")}
-              disabled={lineBusy}
-              title={t("Reopen this account now, in the same game")}
-              className={small}
-            >
-              <RotateCw size={11} strokeWidth={1.75} aria-hidden="true" className={lineBusy ? "animate-spin" : undefined} />
-              {info.canTryNow ? t("Try now") : t("Try again")}
-            </button>
-          )}
-          {pending ? (
-            <button
-              type="button"
-              onClick={() => void handleReconnectAction(entry, "stop")}
-              disabled={lineBusy}
-              title={t("Stop reconnecting this account (does not close any client)")}
-              className={small}
-            >
-              <SquareStop size={11} strokeWidth={1.75} aria-hidden="true" />
-              {t("Stop")}
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => void handleReconnectAction(entry, "dismiss")}
-              disabled={lineBusy}
-              aria-label={t("Dismiss {{name}}", { name })}
-              title={t("Hide this line")}
-              className="inline-flex w-6 h-6 items-center justify-center rounded-md theme-muted hover:text-[var(--panel-fg)] hover:bg-[var(--row-hover)] disabled:opacity-50"
-            >
-              <X size={12} strokeWidth={2} aria-hidden="true" />
-            </button>
-          )}
-        </span>
-      </span>
-    );
+    const items: RowMenuItem[] = [];
+    if (info.canTryNow || info.canTryAgain) {
+      items.push({
+        key: "retry",
+        label: info.canTryNow ? t("Try now") : t("Try again"),
+        icon: <RotateCw size={13} strokeWidth={1.5} aria-hidden="true" className="shrink-0 theme-muted" />,
+        title: t("Reopen this account now, in the same game"),
+        disabled: lineBusy,
+        onSelect: () => void handleReconnectAction(entry, "retry"),
+      });
+    }
+    if (info.tone === "pending") {
+      items.push({
+        key: "stop",
+        label: t("Stop"),
+        icon: <SquareStop size={13} strokeWidth={1.5} aria-hidden="true" className="shrink-0 theme-muted" />,
+        title: t("Stop reconnecting this account (does not close any client)"),
+        disabled: lineBusy,
+        onSelect: () => void handleReconnectAction(entry, "stop"),
+      });
+    } else {
+      items.push({
+        key: "dismiss",
+        label: t("Dismiss"),
+        ariaLabel: t("Dismiss {{name}}", { name: nameFor(entry.userId) }),
+        icon: <X size={13} strokeWidth={1.75} aria-hidden="true" className="shrink-0 theme-muted" />,
+        title: t("Hide this line"),
+        disabled: lineBusy,
+        onSelect: () => void handleReconnectAction(entry, "dismiss"),
+      });
+    }
+    return items;
   }
 
   /**
-   * Uma conta da lista "Em jogo". `context` "game": a linha está dentro do
-   * grupo do jogo e do servidor, então só leva o tempo em jogo; "full": fora
-   * deles (atenção, sem jogo, lista simples), leva jogo · servidor · tempo.
+   * O estado da linha numa etiqueta só, na ordem de `runningStatus`:
+   * reconexão > janela travada / queda / verificação > outra conta > jogando.
+   * A frase inteira fica no tooltip e no texto do leitor de tela.
+   */
+  function renderState(userId: number, session: CurrentSession | undefined, health: ClientHealth | undefined) {
+    const entry = reconnectInRow.get(userId);
+    if (entry) {
+      const tag = autoReconnectTag(entry, now, t, choiceFor(userId)?.effective === false);
+      return (
+        <RowTag
+          label={tag.label}
+          full={tag.full}
+          tone={tag.tone}
+          attempt={tag.attempt}
+          timer={entry.phase === "waiting"}
+          icon={<RotateCw size={11} strokeWidth={1.75} aria-hidden="true" />}
+          testId="session-row-tag"
+        />
+      );
+    }
+    const healthTag = clientHealthTag(health, t);
+    if (healthTag) {
+      const Icon = health?.drop ? WifiOff : health?.challenge ? ShieldAlert : Hourglass;
+      return (
+        <RowTag
+          label={healthTag.label}
+          full={healthTag.full}
+          tone={healthTag.tone}
+          icon={<Icon size={11} strokeWidth={1.75} aria-hidden="true" />}
+          testId="session-row-tag"
+        />
+      );
+    }
+    const wrong = wrongAccountTag(health, t);
+    if (wrong) {
+      return (
+        <RowTag
+          label={wrong.label}
+          full={wrong.full}
+          tone={wrong.tone}
+          icon={<UserX size={11} strokeWidth={1.75} aria-hidden="true" />}
+          testId="session-row-tag"
+        />
+      );
+    }
+    return <RunningState session={session} health={health} reconnecting={reconnectingIds.has(userId)} />;
+  }
+
+  // Barras de CPU e RAM das linhas: contra a conta mais pesada da lista (a
+  // RAM, contra o limite quando há teto de memória), como o relatório da barra.
+  const maxCpu = Math.max(0, ...runningIds.map((id) => store.clientUsage?.get(id)?.cpuPercent ?? 0));
+  const maxRam = Math.max(0, ...runningIds.map((id) => store.clientUsage?.get(id)?.ramMb ?? 0));
+  // Anti-AFK ligado sem cobrir todas: as que ficaram de fora levam um chip
+  // (06/12/2026, o mesmo dado da chave da barra do topo, `afkStatus.accounts`).
+  // Com o Anti-AFK desligado nenhuma linha leva o chip: seria em todas.
+  const afkUncovered = new Set(afkCoverage(store.afkStatus, runningIds).uncovered);
+
+  /**
+   * Uma conta da lista "Em jogo", uma linha só e todas da mesma altura
+   * (redesenho de 06/12/2026, limpo em 07/12/2026 a pedido do dono): foto e
+   * nome (com a etiqueta "External" para cliente do site), o estado numa
+   * etiqueta curta, o jogo só fora do grupo do jogo, tempo em jogo, CPU e RAM
+   * (barra de largura fixa com o número colado; a RAM abre o menu do teto), os
+   * ícones do que foge do padrão (Anti-AFK que não cobre, CPU, reconexão) e o
+   * "⋯". Nada de segunda linha: as frases longas ficam nos tooltips e as ações
+   * do estado no "⋯". `context` "game": a linha está no grupo do jogo e do
+   * servidor, cujos cabeçalhos já dizem onde ela está.
    */
   function renderRow(userId: number, context: "game" | "full") {
     const session = sessions.get(userId);
@@ -766,90 +818,113 @@ export function SessionPanel({ className = "", showStats = false, contained = tr
     const name = nameFor(userId);
     const choice = isWindows ? choiceFor(userId) : null;
     const account = store.accounts.find((a) => a.UserID === userId);
+    const adopted = store.adoptedClients.has(userId);
+    const usage = store.clientUsage?.get(userId);
     const memoryChoice =
-      memoryTrim && account && !store.adoptedClients.has(userId)
-        ? memoryLimitChoice(account.Fields, memoryDefaultRaw)
+      memoryTrim && account && !adopted
+        ? memoryLimitChoice(account.Fields, memoryDefaultFor(groupDefaultsRaw, account.Group, memoryDefaultRaw).raw)
         : null;
-    const showMemory = IS_PRO_BUILD && !!memoryChoice;
-    const showCpu = IS_PRO_BUILD && cpuControl && !!account && !store.adoptedClients.has(userId);
-    const hasChips = showMemory || showCpu || !!choice;
+    // Nome do grupo quando o padrão desta conta vem dele (os chips dizem de onde vem).
+    const memoryGroup =
+      account && memoryDefaultFor(groupDefaultsRaw, account.Group, memoryDefaultRaw).fromGroup
+        ? groupLabel(account.Group, t)
+        : undefined;
+    const reconnectGroup =
+      account && reconnectDefaultFor(groupDefaultsRaw, account.Group, reconnectDefault).fromGroup
+        ? groupLabel(account.Group, t)
+        : undefined;
+    const showCpu = cpuControl && !!account && !adopted;
+    const noAfk = afkUncovered.has(userId);
+    const reconnectEntry = reconnectInRow.get(userId);
     return (
       <li
         key={userId}
         {...selection.rowProps(userId)}
         data-testid={`session-running-${userId}`}
-        className={`@container/row px-3 py-1.5 text-[12px] ${
-          checked.has(userId) ? "session-row-selected" : "hover:bg-[var(--row-hover)]"
-        }`}
+        data-status={statusOf(userId)}
+        className={`sx-row sx-row-line ${checked.has(userId) ? "session-row-selected" : ""}`}
       >
-        {/* A linha é o próprio contêiner (`@container/row`): larga, tudo numa
-            linha (nome · estado · tempo · chips · ⋯); estreita, os chips caem
-            para uma segunda linha sob o nome. A largura que decide é a da
-            linha, não a da janela (a lista vira 2–3 colunas em tela grande). */}
-        <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-2 gap-y-1 @min-[46rem]/row:grid-cols-[auto_minmax(0,1fr)_auto_auto]">
-        <span className="pt-0.5">
+        <span className="sx-c-sel">
           <SelectBox
             label={t("Select {{name}}", { name })}
             checked={checked.has(userId)}
             onChange={(event) => selection.toggle(userId, event)}
           />
         </span>
-        {/* O nome fica com o espaço que sobra (mínimo de ~16 caracteres) e o
-            estado tem a coluna dele, que nada cobre. Em cima: conta, estado e
-            tempo; embaixo, quando há, o motivo da queda (quebra linha) e, fora
-            do grupo do jogo, jogo · servidor · tempo. */}
-        <span className="min-w-0 flex flex-col gap-0.5 pt-[3px]">
-          <span className="flex items-center gap-2 min-w-0">
-            <TruncatedName text={name} className="text-[var(--panel-fg)] flex-1 min-w-[16ch]" />
-            <span className="shrink-0 whitespace-nowrap @min-[26rem]/row:min-w-[6.5rem]" data-testid="session-row-state">
-              <RunningState session={session} health={health} reconnecting={reconnectingIds.has(userId)} />
+        <span className="sx-c-who">
+          <RowAvatar account={account} />
+          <TruncatedName text={name} className="sx-name" />
+          {adopted && (
+            <span
+              className="sx-tag"
+              data-tone="muted"
+              data-testid={`session-row-external-${userId}`}
+              title={t("Opened from the Roblox website and recognized by the Roblox log")}
+            >
+              <Globe size={10} strokeWidth={1.75} className="shrink-0" aria-hidden="true" />
+              <span className="sx-tag-text">{t("External")}</span>
             </span>
-            {session && context === "game" && (
-              <span className="shrink-0 text-[11.5px] theme-muted">
-                <SessionClock userId={userId} sinceMs={session.sinceMs} />
-              </span>
-            )}
-            {store.adoptedClients.has(userId) && (
-              <span
-                className="min-w-0 flex items-center gap-1 theme-muted"
-                title={t("Opened from the Roblox website and recognized by the Roblox log")}
-              >
-                <Globe size={11} strokeWidth={1.5} className="shrink-0" aria-hidden="true" />
-                <span className="truncate">{t("Opened outside the app")}</span>
-              </span>
-            )}
-          </span>
-          {health?.wrongAccountUserId != null && <WrongAccountNote health={health} />}
-          {(health?.drop || health?.notResponding || health?.challenge) && <ClientHealthNote health={health} wrap />}
-          {reconnectInRow.has(userId) && renderReconnectLine(reconnectInRow.get(userId)!)}
-          {session && context === "full" && <CurrentSessionLine session={session} server={health?.server} />}
+          )}
         </span>
-        {hasChips && (
-          <span
-            data-testid="session-row-chips"
-            className="session-chips col-span-2 col-start-2 row-start-2 flex min-w-0 flex-wrap items-center gap-1 @min-[46rem]/row:col-span-1 @min-[46rem]/row:col-start-3 @min-[46rem]/row:row-start-1"
-          >
-            {showMemory && (
-              <MemoryChip
-                name={name}
-                choice={memoryChoice!}
-                memory={store.clientMemory?.get(userId)}
-                disabled={memorySaving}
-                onChange={(value: any) => void saveMemoryLimit([userId], value)}
-              />
-            )}
-            {showCpu && <CpuChip userId={userId} name={name} cpu={store.clientCpu?.get(userId)} />}
-            {choice && (
-              <ReconnectChip
-                name={name}
-                choice={choice}
-                disabled={reconnectSaving}
-                onChange={(value) => void saveReconnect([userId], value)}
-              />
-            )}
-          </span>
-        )}
-        <span className="col-start-3 row-start-1 @min-[46rem]/row:col-start-4">
+        <span className="sx-c-state shrink-0" data-testid="session-row-state">
+          {renderState(userId, session, health)}
+        </span>
+        <span className="sx-c-where">
+          <RowWhere session={session} server={health?.server} showGame={context === "full"} />
+        </span>
+        <span className="sx-c-time">
+          {session ? <SessionClock userId={userId} sinceMs={session.sinceMs} /> : <span className="sx-dim" aria-hidden="true">—</span>}
+        </span>
+        <span className="sx-c-cpu">
+          {isWindows ? (
+            <RowCpu userId={userId} usage={usage} maxCpu={maxCpu}>
+              <OptimizationsBadge userId={userId} />
+            </RowCpu>
+          ) : null}
+        </span>
+        <span className="sx-c-ram">
+          {memoryChoice ? (
+            <MemoryChip
+              name={name}
+              choice={memoryChoice}
+              memory={store.clientMemory?.get(userId)}
+              defaultGroup={memoryGroup}
+              disabled={memorySaving}
+              onChange={(value) => void saveMemoryLimit([userId], value)}
+              variant="meter"
+              fallbackMaxMb={ramBarReference(maxRam)}
+            />
+          ) : isWindows ? (
+            <RowRam usage={usage} maxRam={maxRam} />
+          ) : null}
+        </span>
+        {/* Só o que foge do padrão, em ícones; no padrão a célula fica vazia
+            (a conta muda CPU e reconexão pela barra de lote ao marcar a linha). */}
+        <span data-testid="session-row-chips" className="sx-c-chips">
+          {noAfk && (
+            <span
+              className="sx-flag"
+              data-tone="warn"
+              data-testid={`session-row-no-afk-${userId}`}
+              title={t("Anti-AFK is on, but not for this account.")}
+            >
+              <KeyboardOff size={12} strokeWidth={1.75} aria-hidden="true" />
+              <span className="sr-only">{t("No Anti-AFK")}</span>
+            </span>
+          )}
+          {showCpu && <CpuChip userId={userId} name={name} cpu={store.clientCpu?.get(userId)} compact />}
+          {choice && (
+            <ReconnectChip
+              name={name}
+              choice={choice}
+              defaultGroup={reconnectGroup}
+              disabled={reconnectSaving}
+              onChange={(value) => void saveReconnect([userId], value)}
+              compact
+            />
+          )}
+        </span>
+        <span className="sx-c-menu">
           <RowActionsMenu
             name={name}
             closeArmed={armedClose === userId}
@@ -858,13 +933,12 @@ export function SessionPanel({ className = "", showStats = false, contained = tr
             onArmClose={() => armClose(userId)}
             onConfirmClose={() => void closeNow([userId])}
             onDismiss={() => setArmedClose((current) => (current === userId ? null : current))}
+            extraItems={reconnectEntry ? reconnectMenuItems(reconnectEntry) : undefined}
           />
         </span>
-        </div>
       </li>
     );
   }
-
   return (
     <div className={`flex flex-col gap-3 min-h-0 ${className}`} data-testid="session-panel">
       <div data-testid="session-live" aria-live="polite" aria-atomic="true" className="sr-only">
@@ -901,6 +975,15 @@ export function SessionPanel({ className = "", showStats = false, contained = tr
                 : t("Starting the launch...")}
           </span>
         </div>
+      )}
+
+      {dashboard && !hideInGameList && (
+        <SessionUsageStrip
+          counts={counts}
+          attention={runningIds.filter((id) => needsAttention(statusOf(id))).length}
+          filter={activeFilter}
+          onFilter={setFilter}
+        />
       )}
 
       {/* Windows sem memória: a fila espera (commands/launch_memory.rs). */}
@@ -946,6 +1029,18 @@ export function SessionPanel({ className = "", showStats = false, contained = tr
             </button>
           </header>
 
+          {lockedEntries.length > 0 && (
+            <ModeratedNotice
+              locked
+              accounts={lockedEntries.map((entry) => ({
+                userId: entry.userId,
+                name: nameFor(entry.userId),
+                error: entry.error ?? "",
+              }))}
+              onOpenBrowser={(userId) => void store.openAccountRestriction(userId)}
+              onDismiss={pending.length === 0 ? () => setDismissedKey(batchKey) : undefined}
+            />
+          )}
           {moderatedEntries.length > 0 && (
             <ModeratedNotice
               accounts={moderatedEntries.map((entry) => ({
@@ -976,7 +1071,11 @@ export function SessionPanel({ className = "", showStats = false, contained = tr
                     <QueueEntryGame placeId={entry.placeId} userId={entry.userId} />
                   ) : null}
                   {error && (
-                    <span className="text-red-400 truncate" title={error}>
+                    // Na fila (o 429 do Roblox) é aviso de espera, não falha.
+                    <span
+                      className={`${entry.state === "queued" ? "theme-muted" : "text-red-400"} truncate`}
+                      title={error}
+                    >
                       {error}
                     </span>
                   )}
@@ -1016,112 +1115,22 @@ export function SessionPanel({ className = "", showStats = false, contained = tr
         <FriendLinkPanel contained={contained} nameFor={nameFor} />
       )}
 
-      {/* ── Reconectando ───────────────────────────────────────────────── */}
-      {reconnectApart.length > 0 && (
-        <section data-testid="auto-reconnect-panel" className="session-box">
-          <header className="sess-head">
-            <h2 className="sess-title">
-              <RotateCw size={13} strokeWidth={1.75} aria-hidden="true" />
-              {t("Reconnecting")}
-            </h2>
-            <span className="sess-count">{reconnectApart.length}</span>
-            <span className="sess-head-note">
-              {t("Accounts that dropped go back to the same game on their own")}
-            </span>
-          </header>
-          <ul className={`${contained ? "max-h-48 overflow-y-auto " : ""}py-1`}>
-            {reconnectApart.map((entry) => {
-              const info = autoReconnectLabel(entry, now, t);
-              const name = nameFor(entry.userId);
-              const pending = info.tone === "pending";
-              const busy = reconnectBusy.has(entry.userId);
-              const turnedOff = choiceFor(entry.userId)?.effective === false;
-              return (
-                <li
-                  key={entry.userId}
-                  data-testid={`session-reconnect-${entry.userId}`}
-                  data-phase={entry.phase}
-                  aria-busy={busy || undefined}
-                  className="flex items-center gap-2 px-3 py-1.5 text-[12px]"
-                >
-                  <span
-                    className={`shrink-0 w-1.5 h-1.5 rounded-full ${pending ? "bg-amber-400 animate-pulse" : "bg-red-500"}`}
-                  />
-                  <span className="text-[var(--panel-fg)] truncate shrink-0 max-w-[40%]">{name}</span>
-                  {/* A causa (erro da última tentativa) fica à vista, embaixo. */}
-                  <span className="min-w-0 flex flex-col">
-                    {/* Contagem regressiva: `timer` (não fala a cada segundo). */}
-                    <span
-                      role={entry.phase === "waiting" ? "timer" : undefined}
-                      className={`truncate ${pending ? "text-amber-400" : "text-red-400"}`}
-                      title={info.label}
-                    >
-                      {info.label}
-                    </span>
-                    {info.detail && (
-                      <span
-                        data-testid={`session-reconnect-detail-${entry.userId}`}
-                        className="truncate text-[11px] theme-muted"
-                        title={info.detail}
-                      >
-                        {info.detail}
-                      </span>
-                    )}
-                    {/* Desligada com a tentativa em andamento: o backend só a solta depois dela. */}
-                    {pending && turnedOff && (
-                      <span className="truncate text-[11px] theme-muted">
-                        {t("Turned off: it stops after the attempt in progress.")}
-                      </span>
-                    )}
-                  </span>
-                  <span className="ms-auto flex items-center gap-1.5 shrink-0">
-                    {(info.canTryNow || info.canTryAgain) && (
-                      <button
-                        onClick={() => void handleReconnectAction(entry, "retry")}
-                        disabled={busy}
-                        className="sidebar-btn-sm flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-default"
-                        title={t("Reopen this account now, in the same game")}
-                      >
-                        <RotateCw size={12} strokeWidth={1.5} className={busy ? "animate-spin" : undefined} />
-                        {info.canTryNow ? t("Try now") : t("Try again")}
-                      </button>
-                    )}
-                    {pending ? (
-                      <button
-                        onClick={() => void handleReconnectAction(entry, "stop")}
-                        disabled={busy}
-                        className="sidebar-btn-sm flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-default"
-                        title={t("Stop reconnecting this account (does not close any client)")}
-                      >
-                        <SquareStop size={12} strokeWidth={1.5} />
-                        {t("Stop")}
-                      </button>
-                    ) : (
-                      <button
-                        onClick={() => void handleReconnectAction(entry, "dismiss")}
-                        disabled={busy}
-                        aria-label={t("Dismiss {{name}}", { name })}
-                        title={t("Hide this line")}
-                        className="inline-flex w-6 h-6 items-center justify-center rounded-md theme-muted hover:text-[var(--panel-fg)] hover:bg-[var(--row-hover)] transition-colors disabled:opacity-50"
-                      >
-                        <X size={13} strokeWidth={2} />
-                      </button>
-                    )}
-                  </span>
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-      )}
-
-      {/* ── Fechou (cliente que fechou no meio do jogo) ───────────────── */}
-      <ClosedClientsSection
-        hiddenIds={new Set([...runningIds, ...reconnecting.map((entry) => entry.userId)])}
+      {/* ── Saíram do jogo: reconexão sem cliente aberto e cliente que fechou ── */}
+      {/* Uma seção só desde 07/12/2026 (antes "Reconnecting" e "Closed", cada
+          uma uma caixa com duas frases por conta). */}
+      <LeftGameSection
+        reconnecting={reconnectApart}
+        closedHidden={new Set([...runningIds, ...reconnecting.map((entry) => entry.userId)])}
+        now={now}
+        busyIds={reconnectBusy}
+        turnedOff={(userId) => choiceFor(userId)?.effective === false}
+        onReconnectAction={(entry, action) => void handleReconnectAction(entry, action)}
         contained={contained}
       />
 
+      {/* hideInGameList: a página Session em modo preview mostra as contas na grade. */}
       {/* ── Em jogo ────────────────────────────────────────────────────── */}
+      {!hideInGameList && (
       <section
         data-tour="session-in-game"
         data-testid="session-in-game"
@@ -1144,45 +1153,15 @@ export function SessionPanel({ className = "", showStats = false, contained = tr
               <span aria-hidden="true">{runningIds.length}</span>
               <span className="sr-only">{t("{{count}} running", { count: runningIds.length })}</span>
             </span>
-            {showStats && <SessionStats counts={counts} filter={activeFilter} onFilter={setFilter} total={runningIds.length} />}
+            {showStats && !dashboard && <SessionStats counts={counts} filter={activeFilter} onFilter={setFilter} total={runningIds.length} />}
             {unidentified.length > 0 && (
               <span className="sess-live" style={{ ["--live" as never]: "var(--status-launching-ink)" }}>
                 {t("{{count}} unidentified", { count: unidentified.length })}
               </span>
             )}
           </div>
-          {/* Alvo do tutorial só com botões: vazio, ele cairia num ponto sem nada. */}
-          <div
-            data-tour={runningIds.length > 0 ? "session-in-game-actions" : undefined}
-            className="flex items-center gap-1.5 shrink-0"
-          >
-            {runningIds.length > 0 && (
-              <>
-                <button
-                  onClick={handleOpenAfkMode}
-                  title={t(
-                    "Opens AFK Mode with these accounts: Auto Rejoin keeps them in the cycle without closing the clients that are already open."
-                  )}
-                  className="sidebar-btn-sm flex items-center gap-1.5 shrink-0"
-                >
-                  <Coffee size={13} strokeWidth={1.5} />
-                  {t("AFK Mode")}
-                </button>
-                {/* Sempre todas as da lista, com confirmação; as marcadas
-                    fecham pela barra de lote ("Close selected"). */}
-                <button
-                  onClick={() => void confirmAndClose(runningIds)}
-                  disabled={busy}
-                  title={t("Closes the Roblox client of every account in this list")}
-                  className="sidebar-btn-sm flex items-center gap-1.5 shrink-0 !text-red-400 disabled:opacity-40 disabled:cursor-not-allowed"
-                >
-                  <PowerOff size={13} strokeWidth={1.5} aria-hidden="true" />
-                  {t("Close all clients ({{count}})", { count: runningIds.length })}
-                </button>
-              </>
-            )}
-          </div>
-          {/* Onde a dúvida aparece: perto do "Close all". */}
+          {/* "AFK Mode" e "Close all clients" moram na linha do resumo, acima
+              (`SessionNowActions`, nas três visões; dono, 07/12/2026). */}
           {runningIds.length > 0 && (
             <p className="basis-full text-[11.5px] leading-snug theme-muted">
               {t("Closing MultiAlt leaves every Roblox client running.")}
@@ -1190,28 +1169,10 @@ export function SessionPanel({ className = "", showStats = false, contained = tr
           )}
         </header>
 
-        {/* Cliente que entrou como outra conta: aviso no topo, além da linha
-            da conta (commands/client_health.rs). O app não o fecha. */}
-        {wrongAccountIds.length > 0 && (
-          <div
-            role="alert"
-            data-testid="session-wrong-account"
-            className="mx-3 mt-2 flex items-start gap-2 rounded-md border border-red-400/40 bg-red-400/10 px-2.5 py-2 text-[12px] text-red-400"
-          >
-            <UserX size={13} strokeWidth={1.75} aria-hidden="true" className="shrink-0 mt-[2px]" />
-            <span className="min-w-0 flex flex-col gap-0.5">
-              {wrongAccountIds.map((id) => (
-                <span key={id}>
-                  {t("{{name}} opened as a different Roblox account (user {{id}}).", {
-                    name: nameFor(id),
-                    id: store.clientHealth?.get(id)?.wrongAccountUserId ?? "",
-                  })}
-                </span>
-              ))}
-              <span className="theme-muted">{t("The client stays open. Check which account is logged in to it.")}</span>
-            </span>
-          </div>
-        )}
+        {/* Cliente que entrou como outra conta: só a etiqueta "Other account"
+            na linha (07/12/2026; antes também uma faixa vermelha no topo, o
+            mesmo aviso duas vezes). O toast do evento já avisa na hora
+            (store, `wrongAccountToast`). O app não fecha o cliente. */}
         {runningIds.length === 0 && unidentified.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-2 px-3 py-6 theme-muted">
             <Gamepad2 size={20} strokeWidth={1.5} aria-hidden="true" />
@@ -1233,7 +1194,22 @@ export function SessionPanel({ className = "", showStats = false, contained = tr
             </button>
           </div>
         ) : (
-          <div className={`${listBox} py-1`}>
+          <div className={`${listBox} sx-board py-1`}>
+            {/* Os nomes das colunas, no mesmo gabarito das linhas; some na lista
+                estreita, onde as colunas descem em linhas. */}
+            {runningIds.length > 0 && (
+              <div className="sx-row sx-head" aria-hidden="true" data-testid="session-row-head">
+                <span className="sx-c-sel" />
+                <span className="sx-c-who">{t("Account")}</span>
+                <span className="sx-c-state">{t("Status")}</span>
+                <span className="sx-c-where">{t("Game")}</span>
+                <span className="sx-c-time" title={t("Time in game")}>{t("Time")}</span>
+                <span className="sx-c-cpu">{isWindows ? t("CPU") : null}</span>
+                <span className="sx-c-ram">{isWindows ? t("RAM") : null}</span>
+                <span className="sx-c-chips" />
+                <span className="sx-c-menu" />
+              </div>
+            )}
             {grouped ? (
               <>
                 {groups.attention.length > 0 && (
@@ -1419,15 +1395,26 @@ export function SessionPanel({ className = "", showStats = false, contained = tr
                   onChange={(value) => void saveReconnect(selected, value)}
                 />
               )}
-              {IS_PRO_BUILD && memoryTrim && memoryBulkIds.length > 0 && (
+              {memoryTrim && memoryBulkIds.length > 0 && (
                 <MemoryBulkChip
                   count={memoryBulkIds.length}
                   defaultMb={memoryDefaultMb}
                   disabled={memorySaving}
-                  onChange={(value: any) => void saveMemoryLimit(memoryBulkIds, value)}
+                  onChange={(value) => void saveMemoryLimit(memoryBulkIds, value)}
                 />
               )}
-              {IS_PRO_BUILD && cpuControl && memoryBulkIds.length > 0 && <CpuBulkChip userIds={memoryBulkIds} />}
+              {cpuControl && memoryBulkIds.length > 0 && <CpuBulkChip userIds={memoryBulkIds} />}
+              <button
+                type="button"
+                onClick={handleOpenAfkMode}
+                title={t(
+                  "Opens AFK Mode with these accounts: Auto Rejoin keeps them in the cycle without closing the clients that are already open."
+                )}
+                className="sidebar-btn-sm !px-2 h-6 !py-0 ms-1 flex items-center gap-1"
+              >
+                <Coffee size={12} strokeWidth={1.5} aria-hidden="true" />
+                {t("AFK Mode")}
+              </button>
               <button
                 type="button"
                 onClick={() => void confirmAndClose(selected)}
@@ -1441,6 +1428,7 @@ export function SessionPanel({ className = "", showStats = false, contained = tr
           </div>
         )}
       </section>
+      )}
     </div>
   );
 }
