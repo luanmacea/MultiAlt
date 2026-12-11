@@ -39,9 +39,11 @@ describe("data-dir-guard: a test never opens MultiAlt on the profile data folder
     const os = await import("node:os");
     const path = await import("node:path");
     const base = fs.mkdtempSync(path.join(os.tmpdir(), "ddg-"));
-    const profileRoot = path.join(base, "Local");
+    fs.mkdirSync(path.join(base, "Local", "Roblox Account Manager"), { recursive: true });
+    // O caminho real (o runner do Windows devolve o temp em 8.3, RUNNER~1, e o real vem por extenso): a pasta do
+    // perfil do `env` precisa estar escrita do mesmo jeito que o realpath devolve.
+    const profileRoot = fs.realpathSync.native(path.join(base, "Local"));
     const profile = path.join(profileRoot, "Roblox Account Manager");
-    fs.mkdirSync(profile, { recursive: true });
     const link = path.join(base, "looks-isolated");
     try {
       fs.symlinkSync(profile, link, "junction");
