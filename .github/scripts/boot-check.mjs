@@ -19,7 +19,7 @@
 // Sem dependências: Node 22 (fetch e WebSocket nativos).
 import { assertIsolatedDataDir, assertNotGameMode } from "./data-dir-guard.mjs";
 import { spawnMinimized } from "./spawn-minimized.mjs";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -202,8 +202,17 @@ function printDiagnostics(pid, port) {
   for (const line of `${r.stdout ?? ""}`.split(/\r?\n/).filter(Boolean)) console.error(`boot-check: ${line}`);
 }
 
+/** Minimizado só no PC de uma pessoa: o runner do GitHub não tem ninguém para atrapalhar, e lá a janela minimizada nunca
+ * mostrou título (release 3.2.0). */
+export function shouldOpenMinimized(env) {
+  return env.GITHUB_ACTIONS !== "true";
+}
+
 export function spawnApp({ exe, port, dataDir }) {
   assertNotGameMode();
+  if (!shouldOpenMinimized(process.env)) {
+    return spawn(exe, [], { env: bootEnv(process.env, { dataDir, port }), stdio: "ignore", windowsHide: false });
+  }
   // Sempre minimizado e sem foco (regra do dono, 10/12/2026): spawn-minimized.mjs cai para o spawn de antes fora do
   // Windows ou se o CreateProcess falhar.
   return spawnMinimized(exe, { env: bootEnv(process.env, { dataDir, port }), stdio: "ignore", windowsHide: true });
