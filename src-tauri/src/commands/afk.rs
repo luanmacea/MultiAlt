@@ -24,7 +24,7 @@
 /// nome fora dele — é o `None` de `afk_key_taps` que impede tecla desconhecida de
 /// chegar ao `SendInput`.
 ///
-/// Letras, números, F1–F12 e o teclado numérico entram por `afk_base_keys`; aqui
+/// Letras, números, F1–F13 e o teclado numérico entram por `afk_base_keys`; aqui
 /// ficam as com nome próprio. As de navegação e as setas são estendidas (sem a
 /// marca, o scan code seria o do teclado numérico). Esc **nunca**: é o "cancelar"
 /// da captura e o menu do Roblox (Esc + L sai do jogo). Teclas de pontuação
@@ -114,13 +114,15 @@ impl AfkKeyRefusal {
 }
 
 /// O vocabulário inteiro, na ordem que `get_afk_keys` entrega: Espaço, letras,
-/// números, as de nome próprio, F1–F12, teclado numérico e os modificadores.
+/// números, as de nome próprio, F1–F13, teclado numérico e os modificadores.
 fn afk_base_keys() -> Vec<(String, u16, bool)> {
     let mut keys = vec![("Space".to_string(), 0x20u16, false)];
     keys.extend((b'A'..=b'Z').map(|c| ((c as char).to_string(), u16::from(c), false)));
     keys.extend((b'0'..=b'9').map(|c| ((c as char).to_string(), u16::from(c), false)));
     keys.extend(AFK_NAMED_KEYS.iter().map(|(name, vk, ext)| (name.to_string(), *vk, *ext)));
-    keys.extend((1..=12u16).map(|n| (format!("F{n}"), 0x6F + n, false)));
+    // F13 (0x7C, item 12 da referência): o Windows a conhece, teclado comum não tem e
+    // o Roblox não usa — conta como atividade sem mexer no personagem.
+    keys.extend((1..=13u16).map(|n| (format!("F{n}"), 0x6F + n, false)));
     keys.extend((0..=9u16).map(|n| (format!("Numpad{n}"), 0x60 + n, false)));
     keys.extend(AFK_MODIFIERS.iter().map(|(name, vk)| (name.to_string(), *vk, false)));
     keys
@@ -395,6 +397,65 @@ enum AfkMouseStep {
     Release,
 }
 
+/// Como terminou um `MoveTo` da receita do clique.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfkMoveOutcome {
+    /// O movimento saiu como entrada (o jogo o lê pela entrada crua).
+    Injected,
+    /// O Windows recusou o movimento injetado e o cursor foi posto no ponto
+    /// pelo módulo de entrada: o botão desce no lugar certo do mesmo jeito.
+    Placed,
+    /// Nem um nem outro: o clique para.
+    Refused,
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+impl AfkMoveOutcome {
+    /// O cursor chegou ao ponto (por entrada ou posto lá)?
+    fn reached_the_point(self) -> bool {
+        !matches!(self, AfkMoveOutcome::Refused)
+    }
+}
+
+/// O `MoveTo` vale para a receita? No clique, chegar ao ponto basta (o botão
+/// é entrada de verdade). Na de só mover (resgate do ponto coberto), o cursor
+/// posto no ponto não chega ao jogo e nenhum botão desce: só o injetado conta,
+/// senão o resgate se dava por feito sem nada ter chegado no jogo.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn afk_move_counts(outcome: AfkMoveOutcome, move_only: bool) -> bool {
+    if move_only {
+        outcome == AfkMoveOutcome::Injected
+    } else {
+        outcome.reached_the_point()
+    }
+}
+
+/// Um `MoveTo`: primeiro o movimento injetado; recusado, o cursor é posto no
+/// ponto. Medido em 04/12/2026 num PC com driver de anti-cheat (Riot Vanguard):
+/// o Windows recusava todo movimento de mouse injetado (absoluto e relativo,
+/// `ERROR_INVALID_PARAMETER`) e aceitava botão e tecla; com o cursor posto no
+/// ponto o clique saiu em 4 de 4 visitas. Puro (os dois passos vêm de fora).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn afk_move_to_point(inject: impl FnOnce() -> bool, place: impl FnOnce() -> bool) -> AfkMoveOutcome {
+    if inject() {
+        AfkMoveOutcome::Injected
+    } else if place() {
+        AfkMoveOutcome::Placed
+    } else {
+        AfkMoveOutcome::Refused
+    }
+}
+
+/// A entrada que faz deste processo o da última entrada (o Windows só aceita
+/// o `SetForegroundWindow` de quem a gerou): o movimento de zero pixel e, se
+/// ele for recusado (o mesmo PC acima), a soltura de uma tecla que nenhum
+/// teclado tem (F24), que não aperta nada em lugar nenhum. Puro.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn afk_focus_nudge(mouse: impl FnOnce() -> bool, key_release: impl FnOnce() -> bool) -> bool {
+    mouse() || key_release()
+}
+
 /// Tamanho do tremor, em pixels.
 const AFK_CLICK_JITTER_PX: i32 = 2;
 /// Espera depois de chegar ao ponto, para o jogo assentar o mouse lá.
@@ -474,6 +535,22 @@ fn afk_click_plan_with(
     Some(steps)
 }
 
+/// A receita do clique **sem botão**: chega ao ponto e treme do mesmo jeito
+/// (o Roblox lê esse movimento pela entrada crua e conta como atividade), mas
+/// nada desce. É o resgate do ponto coberto do AFK (`afk_rescue_covered_click`):
+/// um clique num lugar que a pessoa não escolheu podia cair no "Buy" de um
+/// prompt de compra, que o Roblox abre no meio da tela. `None` para janela sem
+/// área.
+fn afk_move_plan(rect: AfkClientRect, point: AfkPoint) -> Option<Vec<AfkMouseStep>> {
+    let steps = afk_click_plan_with(rect, point, 0, false)?;
+    Some(
+        steps
+            .into_iter()
+            .filter(|step| !matches!(step, AfkMouseStep::Press | AfkMouseStep::Release))
+            .collect(),
+    )
+}
+
 /// Pixel de tela na escala do envio absoluto (0..65535 sobre a área de trabalho
 /// virtual, todos os monitores). Fora da área é travado.
 fn afk_absolute_input(x: i32, y: i32, desktop: AfkClientRect) -> (i32, i32) {
@@ -489,7 +566,12 @@ fn afk_absolute_input(x: i32, y: i32, desktop: AfkClientRect) -> (i32, i32) {
 #[derive(Debug, Clone)]
 enum AfkCycleAction {
     Key(String),
-    Click(HashMap<i64, AfkPoint>),
+    /// O ponto de cada conta e a tecla do resgate quando o ponto está coberto
+    /// (`afk_click_fallback_key`: só a que a pessoa escolheu).
+    Click {
+        points: HashMap<i64, AfkPoint>,
+        fallback_key: Option<String>,
+    },
 }
 
 /// Por que um start não pode acontecer. No modo tecla, sem tecla escolhida o
@@ -520,6 +602,9 @@ enum AfkSendError {
     KeyRefused,
     /// O clique foi recusado (ou o "solta o botão" não passou).
     ClickRefused,
+    /// Outra janela (outro programa, um overlay) estava por cima do ponto do
+    /// clique: o botão **não** desceu — cairia nela.
+    PointCovered,
     /// Modo gravação: a conta não tem gravação (nem a própria, nem a de todas).
     /// A janela nem vem para frente.
     NoRecording,
@@ -539,11 +624,19 @@ impl AfkSendError {
             AfkSendError::FocusDenied => "focusDenied",
             AfkSendError::KeyRefused => "keyRefused",
             AfkSendError::ClickRefused => "clickRefused",
+            AfkSendError::PointCovered => "pointCovered",
             AfkSendError::NoRecording => "noRecording",
             AfkSendError::FocusLost => "focusLost",
             AfkSendError::Stopped => "stopped",
             AfkSendError::Internal(_) => "internal",
         }
+    }
+
+    /// A visita pode passar se tentada de novo daqui a pouco? Foco negado ou
+    /// perdido e entrada recusada, sim (o usuário mexia em outra janela). Sem
+    /// janela, sem gravação ou parada, não: não há o que tentar.
+    fn is_retryable(&self) -> bool {
+        !matches!(self, AfkSendError::NoWindow | AfkSendError::NoRecording | AfkSendError::Stopped)
     }
 
     fn message(&self) -> String {
@@ -555,6 +648,7 @@ impl AfkSendError {
             }
             AfkSendError::KeyRefused => "Windows refused the synthetic key".into(),
             AfkSendError::ClickRefused => "Windows refused the synthetic click".into(),
+            AfkSendError::PointCovered => "Another window covers the click point, so nothing was clicked".into(),
             AfkSendError::NoRecording => "This account has no recording to play".into(),
             AfkSendError::FocusLost => {
                 "Another window came to the front, so the rest of the recording was not played".into()
@@ -564,7 +658,7 @@ impl AfkSendError {
         }
     }
 
-    #[cfg(test)]
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     /// A mesma frase de `message()` para o Console, traduzível (a de falha
     /// inesperada é texto de fora e vai como veio).
     /// `afk_send_error_log_tests` confere que as duas não se separam.
@@ -576,6 +670,7 @@ impl AfkSendError {
             ),
             AfkSendError::KeyRefused => log_msg!("Windows refused the synthetic key"),
             AfkSendError::ClickRefused => log_msg!("Windows refused the synthetic click"),
+            AfkSendError::PointCovered => log_msg!("Another window covers the click point, so nothing was clicked"),
             AfkSendError::NoRecording => log_msg!("This account has no recording to play"),
             AfkSendError::FocusLost => {
                 log_msg!("Another window came to the front, so the rest of the recording was not played")
@@ -597,6 +692,7 @@ mod afk_send_error_log_tests {
             AfkSendError::FocusDenied,
             AfkSendError::KeyRefused,
             AfkSendError::ClickRefused,
+            AfkSendError::PointCovered,
             AfkSendError::NoRecording,
             AfkSendError::FocusLost,
             AfkSendError::Stopped,
@@ -622,6 +718,13 @@ struct AfkAccountRuntime {
     jitter_ms: i64,
     /// Teto do sorteio acima do mínimo, em ms (`0` = intervalo fixo).
     spread_ms: i64,
+    /// Último envio que **passou** (ou a entrada no modo). É daqui que sai a
+    /// guarda do kick de 20 min (`next_due_ms`).
+    last_success_at_ms: i64,
+    /// Visitas seguidas que falharam por um motivo que pode passar na próxima
+    /// (`AfkSendError::is_retryable`). Zera com um envio que passou ou com uma
+    /// visita que não tem o que tentar de novo (sem janela, sem gravação).
+    failures: u32,
 }
 
 impl AfkAccountRuntime {
@@ -635,6 +738,8 @@ impl AfkAccountRuntime {
             last_error: None,
             jitter_ms: 0,
             spread_ms: 0,
+            last_success_at_ms: at_ms,
+            failures: 0,
         }
     }
 
@@ -655,16 +760,299 @@ impl AfkAccountRuntime {
     fn interval_ms(&self, base_interval_ms: i64) -> i64 {
         base_interval_ms.saturating_add(self.jitter_ms)
     }
+
+    /// Quando esta conta vence de novo. Todo mundo que pergunta "quando é o
+    /// próximo envio?" (o laço, a tela cheia, o bipe, a contagem da tela) passa
+    /// por aqui.
+    ///
+    /// - Visita que passou (ou sem o que tentar de novo): o fim dela mais o
+    ///   intervalo, como sempre.
+    /// - Visita recusada (foco negado, janela que saiu da frente, entrada
+    ///   recusada, ponto coberto): tenta de novo em `AFK_RETRY_DELAY_MS`, até
+    ///   `AFK_QUICK_RETRIES` vezes seguidas — o intervalo inteiro depois de uma
+    ///   recusa levava a conta para perto do kick.
+    /// - Esgotadas as rápidas, mais uma tentativa em `AFK_KICK_GUARD_MS` depois
+    ///   do último envio bom, se isso vier antes do intervalo normal. Depois
+    ///   dela, o intervalo normal: nada de martelar.
+    ///
+    /// Nunca mais tarde que o intervalo normal. A guarda só vale para conta que
+    /// está falhando: quem escolheu um intervalo longo e está recebendo continua
+    /// com o intervalo dele.
+    fn next_due_ms(&self, base_interval_ms: i64) -> i64 {
+        let normal = afk_next_send_at_ms(self.last_send_at_ms, self.interval_ms(base_interval_ms));
+        if self.failures == 0 {
+            return normal;
+        }
+        let soonest = self.last_send_at_ms.saturating_add(AFK_RETRY_DELAY_MS);
+        if self.failures <= AFK_QUICK_RETRIES {
+            return normal.min(soonest);
+        }
+        let guard = self.last_success_at_ms.saturating_add(AFK_KICK_GUARD_MS);
+        if guard > self.last_send_at_ms {
+            normal.min(guard.max(soonest))
+        } else {
+            normal
+        }
+    }
+
+    /// Anota o resultado de uma visita que terminou em `at_ms`.
+    fn record_visit(&mut self, error: Option<AfkSendError>, at_ms: i64) {
+        self.last_send_at_ms = at_ms;
+        self.roll_jitter();
+        match &error {
+            None => {
+                self.sends += 1;
+                self.last_success_at_ms = at_ms;
+                self.failures = 0;
+            }
+            Some(error) if error.is_retryable() => self.failures = self.failures.saturating_add(1),
+            Some(_) => self.failures = 0,
+        }
+        self.last_error = error;
+    }
 }
+
+/// O botão do clique pode descer no ponto? Só se a janela de topo embaixo dele
+/// (`root_window_at`) é a janela do alvo. Com outra por cima — outro programa,
+/// um overlay "sempre no topo" — o clique cairia nela. Handles em número; `0`
+/// nunca é o alvo. (A janela escondida do `Afk.HideWindows` fica com alfa 1 no
+/// clique justamente para o teste de acerto do Windows ainda achá-la:
+/// `afk_hidden_alpha`.)
+fn afk_press_lands_on_target(window_at_point: isize, target_root: isize) -> bool {
+    target_root != 0 && window_at_point == target_root
+}
+
+/// As linhas do Console de um ciclo: uma por conta cuja visita falhou por um
+/// motivo que vai ser tentado de novo, com quando. Sem janela, sem gravação ou
+/// parada ficam só no status da tela (não há nova tentativa rápida a contar).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn afk_failure_log_lines(
+    outcome: &[(i64, Option<AfkSendError>)],
+    accounts: &HashMap<i64, AfkAccountRuntime>,
+    interval_ms: i64,
+    now_ms: i64,
+) -> Vec<(i64, LogMsg)> {
+    outcome
+        .iter()
+        .filter_map(|(user_id, error)| {
+            let error = error.as_ref().filter(|e| e.is_retryable())?;
+            let entry = accounts.get(user_id)?;
+            let seconds = ((entry.next_due_ms(interval_ms) - now_ms).max(0) + 999) / 1_000;
+            Some((
+                *user_id,
+                log_msg!(
+                    "AFK send failed: {{reason}}. Next try in {{seconds}} s",
+                    reason = error.log_msg(),
+                    seconds = seconds
+                ),
+            ))
+        })
+        .collect()
+}
+
+/// A tecla do resgate do modo clique: a tecla do AFK que a pessoa escolheu
+/// (`Afk.Key`), só se o vocabulário a aceita. Sem tecla escolhida, nenhuma —
+/// inventar uma mexeria no personagem sem a pessoa pedir (`validate_afk_start`).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn afk_click_fallback_key(key: &str) -> Option<String> {
+    afk_key_taps(key).map(|_| key.to_string())
+}
+
+/// Os pontos por onde o mouse passa (sem clicar, `afk_move_plan`) quando o
+/// ponto escolhido está coberto: poucos e no meio do jogo, longe da faixa de
+/// cima (menu e chat do Roblox) e da de baixo (hotbar). O ponto coberto (ou um
+/// quase igual) não entra.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn afk_fallback_points(primary: AfkPoint) -> Vec<AfkPoint> {
+    const SPOTS: [(f64, f64); 4] = [(50.0, 50.0), (30.0, 50.0), (70.0, 50.0), (50.0, 65.0)];
+    const MAX_SPOTS: usize = 3;
+    SPOTS
+        .iter()
+        .map(|&(x, y)| AfkPoint::clamped(x, y))
+        .filter(|spot| (spot.x_pct - primary.x_pct).abs() > 2.0 || (spot.y_pct - primary.y_pct).abs() > 2.0)
+        .take(MAX_SPOTS)
+        .collect()
+}
+
+/// Como terminou uma visita do modo clique cujo ponto estava coberto.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq)]
+enum AfkCoverRescue {
+    /// A tecla do AFK saiu no lugar do clique.
+    Key(String),
+    /// O mouse passou por outro ponto livre do jogo, **sem clicar**.
+    Moved(AfkPoint),
+    /// A janela cobriu o ponto **depois** do primeiro clique, que já desceu no
+    /// jogo: nada mais é enviado (seria entrada em dobro).
+    FirstClickLanded,
+    /// Nem tecla nem outro ponto: a visita fica recusada (`pointCovered`).
+    Nothing,
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+impl AfkCoverRescue {
+    /// O resultado da visita: só `Nothing` é recusa (e tenta de novo em 30 s).
+    fn send_error(&self) -> Option<AfkSendError> {
+        match self {
+            AfkCoverRescue::Nothing => Some(AfkSendError::PointCovered),
+            _ => None,
+        }
+    }
+
+    /// O aviso do Console: qual janela cobre o ponto, o que foi feito e que
+    /// vale mudar o ponto de lugar.
+    fn console_line(&self, window: LogMsg) -> LogMsg {
+        match self {
+            AfkCoverRescue::Key(key) => log_msg!(
+                "The click point is covered by {{window}}, so the AFK key {{key}} was sent instead. Move the click point to a spot no window covers",
+                window = window,
+                key = key.clone()
+            ),
+            AfkCoverRescue::Moved(spot) => log_msg!(
+                "The click point is covered by {{window}}, so the mouse was moved inside the game ({{x}}%, {{y}}%) without clicking. Move the click point to a spot no window covers",
+                window = window,
+                x = spot.x_pct.round() as i64,
+                y = spot.y_pct.round() as i64
+            ),
+            AfkCoverRescue::FirstClickLanded => log_msg!(
+                "{{window}} covered the click point after the first click, so the second click was not sent. Move the click point to a spot no window covers",
+                window = window
+            ),
+            AfkCoverRescue::Nothing => log_msg!(
+                "The click point is covered by {{window}} and no other spot of the game was free, so nothing was sent. Move the click point to a spot no window covers",
+                window = window
+            ),
+        }
+    }
+}
+
+/// O nome da janela que cobre o ponto, para o Console: o **programa** dono dela
+/// (o título de um navegador ou de um chat pode mostrar texto pessoal, então não
+/// entra). Janela do próprio MultiAlt (o overlay, por exemplo) é dita assim.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn afk_cover_window_name(exe: Option<String>, is_own_app: bool) -> LogMsg {
+    if is_own_app {
+        return log_msg!("a MultiAlt window (such as the overlay)");
+    }
+    match exe.map(|name| name.trim().to_string()).filter(|name| !name.is_empty()) {
+        Some(name) => LogMsg::raw(name),
+        None => log_msg!("an unknown window"),
+    }
+}
+
+/// O resgate da visita com o ponto coberto, nesta ordem:
+/// 1. o primeiro clique da receita já desceu no jogo → nada mais;
+/// 2. a tecla do AFK, se a pessoa escolheu uma (`deliver_key` confere que a janela
+///    do alvo ainda está na frente antes de mandar);
+/// 3. o mouse **se move** (sem clicar, `afk_move_plan`) sobre outro ponto do
+///    jogo (`afk_fallback_points`), só se nenhuma janela o cobre (`spot_is_free`).
+///
+/// Nunca clica fora do ponto que a pessoa escolheu: nem na janela que cobre,
+/// nem através dela, nem em outro lugar do jogo (o "Buy" de um prompt de compra
+/// do Roblox abre no meio da tela).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn afk_rescue_covered_click(
+    fallback_key: Option<&str>,
+    first_click_landed: bool,
+    primary: AfkPoint,
+    mut deliver_key: impl FnMut(&str) -> bool,
+    mut spot_is_free: impl FnMut(AfkPoint) -> bool,
+    mut move_pointer: impl FnMut(AfkPoint) -> bool,
+) -> AfkCoverRescue {
+    if first_click_landed {
+        return AfkCoverRescue::FirstClickLanded;
+    }
+    if let Some(key) = fallback_key {
+        if deliver_key(key) {
+            return AfkCoverRescue::Key(key.to_string());
+        }
+    }
+    for spot in afk_fallback_points(primary) {
+        if spot_is_free(spot) && move_pointer(spot) {
+            return AfkCoverRescue::Moved(spot);
+        }
+    }
+    AfkCoverRescue::Nothing
+}
+
+/// Espera até tentar de novo uma conta cuja visita foi recusada.
+const AFK_RETRY_DELAY_MS: i64 = 30_000;
+/// Quantas tentativas rápidas seguidas, no máximo, antes de voltar ao
+/// intervalo (o foco recusado de novo e de novo não pode virar um ciclo a
+/// cada 30 s).
+const AFK_QUICK_RETRIES: u32 = 3;
+/// O Roblox derruba quem fica 20 min sem entrada. A guarda tenta a conta que
+/// está falhando 14 min depois do último envio bom: sobra a espera máxima da
+/// tela cheia (`AFK_FULLSCREEN_MAX_WAIT_MS`, 5 min) e 1 min de folga.
+const AFK_KICK_GUARD_MS: i64 = 14 * 60_000;
 
 /// Está na hora desta conta? Só o tempo decorrido desde o último envio decide.
 /// Relógio do sistema andando para trás dá diferença negativa — e aí não é hora.
+/// (Só os testes: o laço pergunta por `AfkAccountRuntime::next_due_ms`, que
+/// também sabe das tentativas de novo depois de uma recusa.)
+#[cfg(test)]
 fn afk_is_due(last_send_at_ms: i64, interval_ms: i64, now_ms: i64) -> bool {
     interval_ms > 0 && now_ms.saturating_sub(last_send_at_ms) >= interval_ms
 }
 
 fn afk_next_send_at_ms(last_send_at_ms: i64, interval_ms: i64) -> i64 {
     last_send_at_ms.saturating_add(interval_ms)
+}
+
+// ── toque inicial (item 16 da referência) ─────────────────────────────────────────
+//
+// Com intervalo longo, o primeiro envio só saía um intervalo inteiro depois de
+// ligar — e quem liga o modo não sabe se funcionou. Acima de 10 min, todas as
+// contas levam um toque ~30 s depois de ligar, e daí o ciclo normal conta dele.
+// Os 30 s são "sem uso da janela do MultiAlt": a tela avisa cada uso
+// (`afk_note_app_activity`, só eventos do DOM daquela janela) e o toque adia.
+// Nada aqui lê teclado ou mouse do sistema (`afk_input_safety_tests`).
+
+/// Intervalo, em segundos, acima do qual há toque inicial (estritamente maior).
+const AFK_INITIAL_PRESS_MIN_INTERVAL_SECS: u64 = 600;
+/// Quanto tempo sem uso da janela do MultiAlt antes do toque inicial.
+const AFK_INITIAL_PRESS_QUIET_MS: i64 = 30_000;
+
+/// Quando sai o toque inicial de uma sessão que liga agora, ou `None`.
+fn afk_initial_press_at(interval_seconds: u64, started_at_ms: i64) -> Option<i64> {
+    (interval_seconds > AFK_INITIAL_PRESS_MIN_INTERVAL_SECS)
+        .then(|| started_at_ms.saturating_add(AFK_INITIAL_PRESS_QUIET_MS))
+}
+
+/// O toque inicial está na hora?
+fn afk_initial_press_due(initial_at: Option<i64>, now_ms: i64) -> bool {
+    initial_at.is_some_and(|at| now_ms >= at)
+}
+
+/// A pessoa usou a janela do MultiAlt: o toque inicial vai para `agora + 30 s`.
+/// Se isso passar do primeiro envio normal (`started_at + intervalo`), ele sai
+/// de cena (`None`) e o ciclo normal assume. Sem toque pendente, nada muda.
+fn afk_postpone_initial_press(
+    initial_at: Option<i64>,
+    now_ms: i64,
+    started_at_ms: i64,
+    interval_ms: i64,
+) -> Option<i64> {
+    initial_at?;
+    let next = now_ms.saturating_add(AFK_INITIAL_PRESS_QUIET_MS);
+    (next < started_at_ms.saturating_add(interval_ms)).then_some(next)
+}
+
+/// Quem o ciclo visita agora: com o toque inicial na hora, **todas** as contas
+/// da sessão (em ordem de user id, a mesma do ciclo normal); senão, as
+/// vencidas. O `bool` diz se é o toque inicial.
+fn afk_cycle_targets(
+    accounts: &HashMap<i64, AfkAccountRuntime>,
+    interval_ms: i64,
+    now_ms: i64,
+    initial_at: Option<i64>,
+) -> (Vec<i64>, bool) {
+    if afk_initial_press_due(initial_at, now_ms) && !accounts.is_empty() {
+        let mut all: Vec<i64> = accounts.keys().copied().collect();
+        all.sort_unstable();
+        return (all, true);
+    }
+    (afk_due_targets(accounts, interval_ms, now_ms), false)
 }
 
 /// As contas que o ciclo deve visitar agora, em ordem estável de user id.
@@ -678,7 +1066,7 @@ fn afk_due_targets(
 ) -> Vec<i64> {
     let mut due: Vec<i64> = accounts
         .values()
-        .filter(|entry| afk_is_due(entry.last_send_at_ms, entry.interval_ms(interval_ms), now_ms))
+        .filter(|entry| interval_ms > 0 && entry.next_due_ms(interval_ms) <= now_ms)
         .map(|entry| entry.user_id)
         .collect();
     due.sort_unstable();
@@ -702,21 +1090,14 @@ fn afk_record_cycle(
         Ok(outcome) => {
             for (user_id, error) in outcome {
                 if let Some(entry) = accounts.get_mut(user_id) {
-                    entry.last_send_at_ms = finished_at_ms;
-                    entry.roll_jitter();
-                    if error.is_none() {
-                        entry.sends += 1;
-                    }
-                    entry.last_error = error.clone();
+                    entry.record_visit(error.clone(), finished_at_ms);
                 }
             }
         }
         Err(error) => {
             for user_id in targets {
                 if let Some(entry) = accounts.get_mut(user_id) {
-                    entry.last_send_at_ms = finished_at_ms;
-                    entry.roll_jitter();
-                    entry.last_error = Some(AfkSendError::Internal(error.clone()));
+                    entry.record_visit(Some(AfkSendError::Internal(error.clone())), finished_at_ms);
                 }
             }
         }
@@ -997,7 +1378,7 @@ fn afk_due_since(
     targets
         .iter()
         .filter_map(|uid| accounts.get(uid))
-        .map(|entry| afk_next_send_at_ms(entry.last_send_at_ms, entry.interval_ms(interval_ms)))
+        .map(|entry| entry.next_due_ms(interval_ms))
         .min()
         .unwrap_or(now_ms)
 }
@@ -1063,6 +1444,9 @@ struct AfkStatusPayload {
     /// O ciclo está na hora mas espera: há uma janela em tela cheia na frente
     /// (`afk_fullscreen_gate`).
     waiting_fullscreen: bool,
+    /// Quando sai o toque inicial (item 16), em ms, ou `None`: a tela mostra a
+    /// contagem e só escuta o uso da janela enquanto há um pendente.
+    initial_press_at: Option<i64>,
 }
 
 impl Default for AfkStatusPayload {
@@ -1153,6 +1537,12 @@ struct AfkSession {
     accounts: Arc<Mutex<HashMap<i64, AfkAccountRuntime>>>,
     /// Hora de enviar, mas uma janela em tela cheia está na frente.
     waiting_fullscreen: Arc<AtomicBool>,
+    /// Toque inicial pendente (item 16): quando sai, em ms; `None` sem ele.
+    initial_press_at_ms: Arc<Mutex<Option<i64>>>,
+    /// Quando tocou o bipe de aviso do próximo ciclo (`AFK_NO_WARNING`: não
+    /// tocou). É a janela de aviso em que chacoalhar o mouse ainda para tudo
+    /// (`afk_shake_phase`, commands/shake_stop.rs).
+    warned_at_ms: Arc<std::sync::atomic::AtomicI64>,
 }
 
 /// Guarda a sessão do Modo AFK (no máximo uma) e a tarefa do laço dela.
@@ -1257,6 +1647,8 @@ fn new_afk_session(
     user_ids: &[i64],
 ) -> AfkSession {
     let spread_ms = config.spread_ms();
+    // As duas entradas (página e overlay) passam por aqui, via `start_afk_mode`.
+    let initial_press_at = afk_initial_press_at(config.interval_seconds, started_at_ms);
     let accounts: HashMap<i64, AfkAccountRuntime> = user_ids
         .iter()
         .map(|uid| (*uid, AfkAccountRuntime::joined_with_spread(*uid, started_at_ms, spread_ms)))
@@ -1270,6 +1662,8 @@ fn new_afk_session(
         config: Arc::new(Mutex::new(config)),
         accounts: Arc::new(Mutex::new(accounts)),
         waiting_fullscreen: Arc::new(AtomicBool::new(false)),
+        initial_press_at_ms: Arc::new(Mutex::new(initial_press_at)),
+        warned_at_ms: Arc::new(std::sync::atomic::AtomicI64::new(AFK_NO_WARNING)),
     }
 }
 
@@ -1289,7 +1683,7 @@ fn afk_status_from_parts(
         .map(|entry| AfkAccountStatus {
             user_id: entry.user_id,
             last_send_at_ms: entry.last_send_at_ms,
-            next_send_at_ms: afk_next_send_at_ms(entry.last_send_at_ms, entry.interval_ms(interval_ms)),
+            next_send_at_ms: entry.next_due_ms(interval_ms),
             sends: entry.sends,
             last_error: entry.last_error.as_ref().map(|e| e.message()),
             last_error_code: entry.last_error.as_ref().map(|e| e.code().to_string()),
@@ -1308,6 +1702,7 @@ fn afk_status_from_parts(
         click_y: default_point.y_pct,
         accounts: rows,
         waiting_fullscreen: false,
+        initial_press_at: None,
     }
 }
 
@@ -1333,7 +1728,22 @@ fn afk_status_from(session: &AfkSession) -> AfkStatusPayload {
     );
     status.interval_max_seconds = config.interval_max_seconds;
     status.waiting_fullscreen = session.waiting_fullscreen.load(Ordering::Relaxed);
+    status.initial_press_at = session.initial_press_at_ms.lock().map(|at| *at).unwrap_or(None);
+    afk_rows_with_initial_press(&mut status.accounts, status.initial_press_at);
     status
+}
+
+/// Com o toque inicial pendente, a próxima visita de cada conta é ele (0:30
+/// depois de ligar), não o primeiro ciclo normal (dono, 07/12/2026: o cartão e
+/// o "Next" das estatísticas mostravam 14:59 enquanto o toque saía em 0:30).
+/// Depois do toque (`None`), vale o `next_due_ms` de cada conta.
+fn afk_rows_with_initial_press(rows: &mut [AfkAccountStatus], initial_press_at: Option<i64>) {
+    let Some(at) = initial_press_at else {
+        return;
+    };
+    for row in rows {
+        row.next_send_at_ms = row.next_send_at_ms.min(at);
+    }
 }
 
 /// O status de agora: o da sessão ligada, ou o "desligado".
@@ -1357,6 +1767,29 @@ fn emit_afk_status(handle: &tauri::AppHandle) {
     let _delivered = handle.emit("afk-status", current_afk_status());
 }
 
+/// Uma linha de aviso no Console por conta cuja visita falhou e vai ser
+/// tentada de novo (`afk_failure_log_lines`).
+#[cfg(target_os = "windows")]
+fn log_afk_failures(
+    app: &tauri::AppHandle,
+    outcome: &[(i64, Option<AfkSendError>)],
+    accounts: &HashMap<i64, AfkAccountRuntime>,
+    interval_ms: i64,
+    now_ms: i64,
+) {
+    for (user_id, line) in afk_failure_log_lines(outcome, accounts, interval_ms, now_ms) {
+        emit_launch_log(app, user_id, "warn", "afk", line);
+    }
+}
+
+/// Os avisos do ciclo no Console, um por linha, da conta de cada um.
+#[cfg(target_os = "windows")]
+fn log_afk_notes(app: &tauri::AppHandle, notes: &[(i64, LogMsg)]) {
+    for (user_id, line) in notes {
+        emit_launch_log(app, *user_id, "warn", "afk", line.clone());
+    }
+}
+
 /// Ciclo concluído, com quantas contas receberam a tecla. É o gancho do aviso
 /// sonoro opcional da tela: o usuário está usando o PC e o piscar do foco fica
 /// sem explicação se nada avisa que foi o app.
@@ -1373,16 +1806,36 @@ type AfkCycleOutcome = Vec<(i64, Option<AfkSendError>)>;
 /// para a frente, manda a tecla, o clique ou a gravação e devolve o foco a quem
 /// o tinha. Também é o ciclo das gravações avulsas (commands/recordings.rs).
 #[cfg(target_os = "windows")]
+// Só as Gravações (PRO) chamam: o ciclo do AFK usa `run_afk_cycle_noted`.
+#[allow(dead_code)]
 pub(crate) fn run_afk_cycle_blocking(
     action: &AfkCycleAction,
     targets: &[i64],
     stop_flag: &AtomicBool,
     hide_windows: bool,
 ) -> Result<AfkCycleOutcome, String> {
+    run_afk_cycle_noted(action, targets, stop_flag, hide_windows).map(|(outcome, _)| outcome)
+}
+
+/// Avisos de um ciclo para o Console, por conta, além do resultado (hoje: o
+/// ponto do clique coberto, `AfkCoverRescue::console_line`).
+#[cfg(target_os = "windows")]
+type AfkCycleNotes = Vec<(i64, LogMsg)>;
+
+/// O ciclo de `run_afk_cycle_blocking`, devolvendo também os avisos do Console.
+#[cfg(target_os = "windows")]
+fn run_afk_cycle_noted(
+    action: &AfkCycleAction,
+    targets: &[i64],
+    stop_flag: &AtomicBool,
+    hide_windows: bool,
+) -> Result<(AfkCycleOutcome, AfkCycleNotes), String> {
     use platform::windows;
 
     // Um corpo de ciclo por vez, mesmo depois de a task assíncrona ser abortada.
     let _one_body = AFK_CYCLE_SEQ.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Enquanto o ciclo troca de janela e envia, chacoalhar o mouse para a sessão.
+    let _shake_armed = afk_cycle_running();
     // A janela que o usuário usava: é para ela que o foco volta no fim.
     let previous_foreground = platform::windows::get_foreground_hwnd();
 
@@ -1419,6 +1872,7 @@ pub(crate) fn run_afk_cycle_blocking(
     // Como cada janela que o ciclo trouxe volta ao lugar, no fim.
     let mut put_back: Vec<(isize, AfkPutBack)> = Vec::new();
     let mut outcome: Vec<(i64, Option<AfkSendError>)> = Vec::new();
+    let mut notes: AfkCycleNotes = Vec::new();
     // Janelas que o ciclo deixou transparentes: voltam a aparecer só depois
     // de devolvidas ao lugar (minimizadas ou atrás), no fim.
     let mut hidden: Vec<windows::HiddenWindow> = Vec::new();
@@ -1498,11 +1952,41 @@ pub(crate) fn run_afk_cycle_blocking(
                         })
                         .err()
                         .map(|_| AfkSendError::KeyRefused),
-                        AfkCycleAction::Click(points) => {
+                        AfkCycleAction::Click { points, fallback_key } => {
                             let point = points.get(&user_id).copied().unwrap_or(AFK_DEFAULT_POINT);
-                            windows::click_afk_point(hwnd, point, AFK_KEY_HOLD_MS)
-                                .err()
-                                .map(|_| AfkSendError::ClickRefused)
+                            match windows::click_afk_point(hwnd, point, AFK_KEY_HOLD_MS) {
+                                Ok(()) => None,
+                                Err(windows::ClickFailure::Refused(_)) => Some(AfkSendError::ClickRefused),
+                                Err(windows::ClickFailure::Covered { by, pressed }) => {
+                                    // Outra janela cobre o ponto: a tecla do AFK,
+                                    // ou o mouse se move (sem clicar) sobre outro
+                                    // ponto livre do jogo (`afk_rescue_covered_click`).
+                                    let rescue = afk_rescue_covered_click(
+                                        fallback_key.as_deref(),
+                                        pressed,
+                                        point,
+                                        |key| {
+                                            let in_front = || {
+                                                afk_can_send_next_tap(
+                                                    stop_flag.load(Ordering::Relaxed),
+                                                    windows::get_foreground_hwnd() as isize,
+                                                    hwnd as isize,
+                                                )
+                                            };
+                                            in_front() && windows::tap_afk_key(key, AFK_KEY_HOLD_MS, in_front).is_ok()
+                                        },
+                                        |spot| windows::afk_point_is_free(hwnd, spot),
+                                        |spot| windows::move_afk_pointer(hwnd, spot).is_ok(),
+                                    );
+                                    let cover_pid = windows::window_pid(by as windows_sys::Win32::Foundation::HWND);
+                                    let name = afk_cover_window_name(
+                                        cover_pid.and_then(windows::exe_name_of),
+                                        cover_pid == Some(std::process::id()),
+                                    );
+                                    notes.push((user_id, rescue.console_line(name)));
+                                    rescue.send_error()
+                                }
+                            }
                         }
                     }
                 };
@@ -1574,7 +2058,7 @@ pub(crate) fn run_afk_cycle_blocking(
         windows::restore_window_visibility(saved);
     }
 
-    Ok(outcome)
+    Ok((outcome, notes))
 }
 
 /// A ação do ciclo. O ponto próprio de cada conta é lido **agora**, dos campos
@@ -1594,11 +2078,10 @@ fn afk_cycle_action(app: &tauri::AppHandle, config: &AfkConfig, targets: &[i64])
                     afk_point_from_fields(&account.fields).map(|point| (account.user_id, point))
                 })
                 .collect();
-            AfkCycleAction::Click(afk_points_for_targets(
-                targets,
-                config.default_point,
-                &overrides,
-            ))
+            AfkCycleAction::Click {
+                points: afk_points_for_targets(targets, config.default_point, &overrides),
+                fallback_key: afk_click_fallback_key(&config.key),
+            }
         }
     }
 }
@@ -1619,10 +2102,11 @@ async fn run_afk_session(app: AppHandle, session: AfkSession) {
             break;
         };
         let interval_ms = afk_interval_ms(config.interval_seconds);
-        let Ok(targets) = session
+        let initial_at = session.initial_press_at_ms.lock().map(|at| *at).unwrap_or(None);
+        let Ok((targets, initial_press)) = session
             .accounts
             .lock()
-            .map(|map| afk_due_targets(&map, interval_ms, now_ms()))
+            .map(|map| afk_cycle_targets(&map, interval_ms, now_ms(), initial_at))
         else {
             break;
         };
@@ -1640,11 +2124,14 @@ async fn run_afk_session(app: AppHandle, session: AfkSession) {
                     .await
                     .unwrap_or(false);
             let now = now_ms();
-            let due_since = session
-                .accounts
-                .lock()
-                .map(|map| afk_due_since(&map, &targets, interval_ms, now))
-                .unwrap_or(now);
+            let due_since = match (initial_press, initial_at) {
+                (true, Some(at)) => at,
+                _ => session
+                    .accounts
+                    .lock()
+                    .map(|map| afk_due_since(&map, &targets, interval_ms, now))
+                    .unwrap_or(now),
+            };
             afk_fullscreen_gate(enabled, in_front, due_since, now, AFK_FULLSCREEN_MAX_WAIT_MS)
         };
         // Bipe de aviso 3 s antes (a tela toca o som no `afk-cycle-soon`).
@@ -1653,13 +2140,18 @@ async fn run_afk_session(app: AppHandle, session: AfkSession) {
         );
         let next_due = session.accounts.lock().ok().and_then(|map| {
             map.values()
-                .map(|entry| afk_next_send_at_ms(entry.last_send_at_ms, entry.interval_ms(interval_ms)))
+                .map(|entry| entry.next_due_ms(interval_ms))
+                .chain(initial_at)
                 .min()
         });
         let now = now_ms();
         let (warn_now, may_send) = afk_warning_step(warning_enabled, next_due, now, warned_at);
         if warn_now && gate == AfkGate::Send {
             warned_at = Some(now);
+            // Abre a janela de aviso da parada de emergência: daqui até o ciclo
+            // acabar, chacoalhar o mouse para (antes disso, não).
+            session.warned_at_ms.store(now, Ordering::SeqCst);
+            ensure_shake_watch(&app);
             let _ = app.emit("afk-cycle-soon", serde_json::json!({ "inMs": AFK_WARNING_LEAD_MS }));
         }
         let waiting = gate == AfkGate::Wait;
@@ -1677,6 +2169,7 @@ async fn run_afk_session(app: AppHandle, session: AfkSession) {
 
         if !targets.is_empty() && !waiting && may_send {
             warned_at = None;
+            session.warned_at_ms.store(AFK_NO_WARNING, Ordering::SeqCst);
             let result = {
                 // Um ciclo por vez, também contra o "enviar agora" da tela.
                 let _turn = AFK_CYCLE_LOCK.lock().await;
@@ -1684,10 +2177,15 @@ async fn run_afk_session(app: AppHandle, session: AfkSession) {
                 let hide = afk_hide_windows(&app.state::<SettingsStore>().get_string("Afk", "HideWindows"));
                 let stop = session.stop_flag.clone();
                 let visit = targets.clone();
-                tokio::task::spawn_blocking(move || run_afk_cycle_blocking(&action, &visit, &stop, hide))
+                tokio::task::spawn_blocking(move || run_afk_cycle_noted(&action, &visit, &stop, hide))
                     .await
                     .unwrap_or_else(|join| Err(format!("AFK cycle failed: {join}")))
             };
+            // Os avisos do ciclo (ponto do clique coberto) vão para o Console.
+            let result = result.map(|(outcome, notes)| {
+                log_afk_notes(&app, &notes);
+                outcome
+            });
             // Lido **depois** do ciclo: a espera até o próximo envio conta do fim
             // do ciclo, que foi o pedido do dono ("10 segundos depois que um
             // ciclo acabar"). O intervalo efetivo de cada conta fica sendo o
@@ -1702,6 +2200,16 @@ async fn run_afk_session(app: AppHandle, session: AfkSession) {
 
             if let Ok(mut map) = session.accounts.lock() {
                 afk_record_cycle(&mut map, &targets, &result, finished_at);
+                if let Ok(outcome) = &result {
+                    log_afk_failures(&app, outcome, &map, interval_ms, finished_at);
+                }
+            }
+            // O toque inicial saiu: o relógio de cada conta já marca o fim desta
+            // visita (`afk_record_cycle`), e o ciclo normal conta daqui.
+            if initial_press {
+                if let Ok(mut at) = session.initial_press_at_ms.lock() {
+                    *at = None;
+                }
             }
             emit_afk_status(&app);
             if sent > 0 {
@@ -1801,6 +2309,38 @@ async fn stop_afk_mode(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// A pessoa usou a janela do MultiAlt (clique, tecla ou rolagem, vistos pela
+/// tela no DOM — `useAfkQuietReporter`): o toque inicial pendente adia 30 s.
+/// Não lê entrada nenhuma: só recebe o aviso. Grátis.
+#[cfg(target_os = "windows")]
+#[tauri::command]
+fn afk_note_app_activity(app: AppHandle) {
+    let Some(session) = AFK_MANAGER.get_session() else {
+        return;
+    };
+    let interval_ms = session
+        .config
+        .lock()
+        .map(|c| afk_interval_ms(c.interval_seconds))
+        .unwrap_or(0);
+    let changed = {
+        let Ok(mut at) = session.initial_press_at_ms.lock() else {
+            return;
+        };
+        let next = afk_postpone_initial_press(*at, now_ms(), session.started_at_ms, interval_ms);
+        let changed = next != *at;
+        *at = next;
+        changed
+    };
+    if changed {
+        emit_afk_status(&app);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+#[tauri::command]
+fn afk_note_app_activity() {}
+
 /// Liga e desliga contas de uma sessão em andamento. Conta que sai para de
 /// receber tecla; o cliente dela **não** é tocado. Lista vazia para a sessão.
 #[cfg(target_os = "windows")]
@@ -1876,16 +2416,20 @@ async fn afk_trigger_now(app: tauri::AppHandle, user_ids: Vec<i64>) -> Result<u3
     let outcome = {
         // O mesmo "um ciclo por vez" do laço da sessão.
         let _turn = AFK_CYCLE_LOCK.lock().await;
-        tokio::task::spawn_blocking(move || run_afk_cycle_blocking(&action, &visit, &stop, hide))
+        tokio::task::spawn_blocking(move || run_afk_cycle_noted(&action, &visit, &stop, hide))
             .await
             .map_err(|e| format!("AFK cycle failed: {}", e))??
     };
+    let (outcome, notes) = outcome;
+    log_afk_notes(&app, &notes);
 
     let sent = outcome.iter().filter(|(_, error)| error.is_none()).count() as u32;
     // Como no laço: o relógio marca o fim do ciclo.
     let finished_at = now_ms();
+    let interval_ms = afk_interval_ms(config.interval_seconds);
     if let Ok(mut map) = session.accounts.lock() {
-        afk_record_cycle(&mut map, &user_ids, &Ok(outcome), finished_at);
+        afk_record_cycle(&mut map, &user_ids, &Ok(outcome.clone()), finished_at);
+        log_afk_failures(&app, &outcome, &map, interval_ms, finished_at);
     }
     emit_afk_status(&app);
 
@@ -2152,6 +2696,17 @@ mod afk_command_tests {
         assert_eq!(afk_virtual_key("Escape"), None);
     }
 
+    /// F13 (item 12 da referência): tecla que existe para o Windows mas que nenhum
+    /// teclado comum tem, e o Roblox não usa — conta como atividade sem mexer
+    /// no personagem.
+    #[test]
+    fn f13_is_a_base_key_with_vk_0x7c() {
+        assert_eq!(afk_virtual_key("F13"), Some(0x7C));
+        assert_eq!(afk_key_taps("F13"), Some(vec![AfkTap::plain(0x7C, false)]));
+        assert!(validate_afk_start(AfkMode::Key, "F13", &[1]).is_ok());
+        assert_eq!(afk_virtual_key("F14"), None);
+    }
+
     /// Alt+F4 fecha o cliente — e o Modo AFK nunca fecha cliente, com qualquer
     /// modificador a mais.
     #[test]
@@ -2363,7 +2918,7 @@ mod afk_command_tests {
             .expect("run_afk_session existe");
         let session_loop = &body[start..];
         let cycle = session_loop
-            .find("run_afk_cycle_blocking(&action")
+            .find("run_afk_cycle_noted(&action")
             .expect("o laço roda o ciclo");
         let finished = session_loop
             .find("let finished_at = now_ms();")
@@ -2908,6 +3463,7 @@ mod afk_command_tests {
                 last_error_code: None,
             }],
             waiting_fullscreen: false,
+            initial_press_at: None,
         };
         let json = serde_json::to_value(&status).unwrap();
         assert_eq!(json["active"], true);
@@ -3241,6 +3797,151 @@ mod afk_command_tests {
             (1_100..=1_300).contains(&per_account_ms),
             "{per_account_ms} ms por conta no modo clique: atualize o texto do AfkDialog"
         );
+    }
+}
+
+#[cfg(test)]
+mod afk_initial_press_tests {
+    use super::*;
+
+    const START: i64 = 1_000_000;
+
+    fn accounts(ids: &[i64], at: i64) -> HashMap<i64, AfkAccountRuntime> {
+        ids.iter().map(|&id| (id, AfkAccountRuntime::joined(id, at))).collect()
+    }
+
+    #[test]
+    fn long_interval_schedules_an_initial_press_after_30s() {
+        assert_eq!(afk_initial_press_at(15 * 60, START), Some(START + 30_000));
+        assert!(!afk_initial_press_due(afk_initial_press_at(15 * 60, START), START + 29_999));
+        assert!(afk_initial_press_due(afk_initial_press_at(15 * 60, START), START + 30_000));
+        // Na hora, todas as contas vão juntas, em ordem de user id.
+        let map = accounts(&[33, 11, 22], START);
+        let interval = afk_interval_ms(15 * 60);
+        assert_eq!(afk_cycle_targets(&map, interval, START + 30_000, Some(START + 30_000)), (vec![11, 22, 33], true));
+        // Antes da hora, ninguém (o normal só vence em 15 min).
+        assert_eq!(afk_cycle_targets(&map, interval, START + 10_000, Some(START + 30_000)), (vec![], false));
+    }
+
+    #[test]
+    fn ten_minutes_exactly_has_no_initial_press() {
+        assert_eq!(afk_initial_press_at(600, START), None);
+        assert_eq!(afk_initial_press_at(599, START), None);
+        assert_eq!(afk_initial_press_at(20, START), None);
+        assert_eq!(afk_initial_press_at(601, START), Some(START + 30_000));
+    }
+
+    #[test]
+    fn activity_postpones_by_30s() {
+        let interval = afk_interval_ms(15 * 60);
+        let pending = Some(START + 30_000);
+        assert_eq!(afk_postpone_initial_press(pending, START + 20_000, START, interval), Some(START + 50_000));
+        // Sem toque pendente, uso da janela não inventa um.
+        assert_eq!(afk_postpone_initial_press(None, START + 20_000, START, interval), None);
+    }
+
+    #[test]
+    fn postponing_past_the_first_interval_drops_it() {
+        let interval = afk_interval_ms(15 * 60);
+        // A pessoa usou o app até 14 min 40 s depois de ligar: +30 s passa dos 15 min.
+        let late = START + interval - 20_000;
+        assert_eq!(afk_postpone_initial_press(Some(START + 30_000), late, START, interval), None);
+        // Um pouco antes ainda adia.
+        let early = START + interval - 31_000;
+        assert_eq!(afk_postpone_initial_press(Some(START + 30_000), early, START, interval), Some(early + 30_000));
+    }
+
+    #[test]
+    fn after_the_initial_press_the_normal_cycle_counts_from_it() {
+        let interval = afk_interval_ms(15 * 60);
+        let mut map = accounts(&[11, 22], START);
+        let (targets, initial) = afk_cycle_targets(&map, interval, START + 30_000, Some(START + 30_000));
+        assert!(initial);
+        let finished = START + 31_000;
+        let outcome: Vec<(i64, Option<AfkSendError>)> = targets.iter().map(|&id| (id, None)).collect();
+        afk_record_cycle(&mut map, &targets, &Ok(outcome), finished);
+        for entry in map.values() {
+            assert_eq!(entry.last_send_at_ms, finished);
+            assert_eq!(entry.sends, 1);
+            assert_eq!(entry.next_due_ms(interval), finished + interval);
+        }
+        // Com o toque inicial já fora (`None`), só o ciclo normal manda.
+        assert_eq!(afk_cycle_targets(&map, interval, finished + interval - 1, None), (vec![], false));
+        assert_eq!(afk_cycle_targets(&map, interval, finished + interval, None), (vec![11, 22], false));
+    }
+
+    /// O overlay (PRO, `commands/overlay.rs`: fica fora da árvore aberta, por
+    /// isso não é lido aqui) liga o modo pelo mesmo `start_afk_mode` da página,
+    /// e é ele que cria a sessão (`new_afk_session`), onde o toque inicial é
+    /// marcado: as duas entradas ganham o toque.
+    #[test]
+    fn overlay_start_also_schedules_the_initial_press() {
+        let afk = include_str!("afk.rs");
+        let start = &afk[afk.find("async fn start_afk_mode(").expect("start")..];
+        let start = &start[..start.find("\n\u{7d}\n").expect("fim")];
+        assert!(start.contains("new_afk_session("), "start_afk_mode cria a sessão por new_afk_session");
+        let new_session = &afk[afk.find("fn new_afk_session(").expect("new")..];
+        let new_session = &new_session[..new_session.find("\n\u{7d}\n").expect("fim")];
+        assert!(new_session.contains("afk_initial_press_at(config.interval_seconds, started_at_ms)"));
+    }
+
+    /// O aviso de uso é só um aviso: o comando não lê entrada nenhuma (a
+    /// mesma lista proibida do `afk_input_safety_tests`, sem exceção nova).
+    #[test]
+    fn the_activity_note_reads_no_input() {
+        let afk = include_str!("afk.rs");
+        let body = &afk[afk.find("fn afk_note_app_activity(app").expect("command")..];
+        let body = &body[..body.find("\n\u{7d}\n").expect("fim")];
+        for api in super::afk_input_safety_tests::READS_INPUT.iter().chain(["GetLastInputInfo", "GetCursorPos"].iter()) {
+            assert!(!body.contains(api), "afk_note_app_activity cita {api}");
+        }
+    }
+
+    /// Dono, 07/12/2026: com 15 min, o cabeçalho dizia "First press … in 0:30"
+    /// e os cartões "next 14:59". A próxima visita de cada conta é o toque
+    /// inicial enquanto ele está pendente, e o intervalo depois dele.
+    #[test]
+    fn each_account_shows_the_initial_press_as_its_next_visit_then_the_interval() {
+        let interval_seconds = 15 * 60;
+        let interval = afk_interval_ms(interval_seconds);
+        let initial_at = afk_initial_press_at(interval_seconds, START);
+        let mut map = accounts(&[11, 22], START);
+        let status_with = |map: &HashMap<i64, AfkAccountRuntime>, initial: Option<i64>| {
+            let mut status = afk_status_from_parts(Some(START), interval_seconds, "w", AfkMode::parse("key"), AFK_DEFAULT_POINT, map);
+            afk_rows_with_initial_press(&mut status.accounts, initial);
+            status
+        };
+
+        // Primeiro ciclo: 0:30 depois de ligar, em todas as contas.
+        let first = status_with(&map, initial_at);
+        assert_eq!(first.accounts.len(), 2);
+        for row in &first.accounts {
+            assert_eq!(row.next_send_at_ms, START + 30_000, "conta {}", row.user_id);
+        }
+
+        // O toque saiu: daí em diante, o intervalo contado do fim dele.
+        let (targets, initial) = afk_cycle_targets(&map, interval, START + 30_000, initial_at);
+        assert!(initial);
+        let finished = START + 31_000;
+        let outcome: Vec<(i64, Option<AfkSendError>)> = targets.iter().map(|&id| (id, None)).collect();
+        afk_record_cycle(&mut map, &targets, &Ok(outcome), finished);
+        let next = status_with(&map, None);
+        for row in &next.accounts {
+            assert_eq!(row.next_send_at_ms, finished + interval, "conta {}", row.user_id);
+        }
+
+        // Toque adiado pelo uso da janela: o cartão acompanha o novo horário.
+        let postponed = afk_postpone_initial_press(initial_at, START + 20_000, START, interval);
+        let fresh = accounts(&[11], START);
+        assert_eq!(status_with(&fresh, postponed).accounts[0].next_send_at_ms, START + 50_000);
+    }
+
+    #[test]
+    fn the_status_carries_the_pending_press_in_camel_case() {
+        let mut status = AfkStatusPayload::default();
+        assert_eq!(serde_json::to_value(&status).unwrap()["initialPressAt"], serde_json::Value::Null);
+        status.initial_press_at = Some(42);
+        assert_eq!(serde_json::to_value(&status).unwrap()["initialPressAt"], 42);
     }
 }
 
@@ -3959,6 +4660,578 @@ mod afk_random_tests {
             let wait = account.next_send_at_ms - 1_000;
             assert!((600_000..=900_000).contains(&wait), "{wait}");
         }
+    }
+}
+
+/// Visita recusada não custa o intervalo inteiro (achado 4.1 da repassada de
+/// 05/12/2026): com o padrão de 10 min, duas recusas seguidas passavam dos 20
+/// min em que o Roblox derruba a conta parada.
+#[cfg(test)]
+mod afk_retry_tests {
+    use super::*;
+
+    const MIN: i64 = 60_000;
+    /// O Roblox derruba quem fica 20 min sem entrada.
+    const KICK: i64 = 20 * MIN;
+    /// Quanto o ciclo pode esperar uma tela cheia sair (`AFK_FULLSCREEN_MAX_WAIT_MS`).
+    const FULLSCREEN_WAIT: i64 = 5 * MIN;
+
+    fn joined(user_id: i64, at: i64) -> HashMap<i64, AfkAccountRuntime> {
+        let mut map = HashMap::new();
+        map.insert(user_id, AfkAccountRuntime::joined(user_id, at));
+        map
+    }
+
+    fn visit(map: &mut HashMap<i64, AfkAccountRuntime>, error: Option<AfkSendError>, at: i64) {
+        afk_record_cycle(map, &[11], &Ok(vec![(11, error)]), at);
+    }
+
+    fn next_due(map: &HashMap<i64, AfkAccountRuntime>, interval: i64) -> i64 {
+        let status = afk_status_from_parts(Some(0), (interval / 1_000) as u64, "Space", AfkMode::Key, AFK_DEFAULT_POINT, map);
+        status.accounts[0].next_send_at_ms
+    }
+
+    #[test]
+    fn a_refused_visit_is_tried_again_after_a_short_delay() {
+        let interval = 10 * MIN;
+        let mut map = joined(11, 0);
+        let failed_at = 10 * MIN + 400;
+        visit(&mut map, Some(AfkSendError::FocusDenied), failed_at);
+
+        let due = next_due(&map, interval);
+        assert!(
+            (failed_at + 20_000..=failed_at + 60_000).contains(&due),
+            "retry should come 20–60 s after the refusal, came at +{} ms",
+            due - failed_at
+        );
+        assert!(afk_due_targets(&map, interval, failed_at + 19_999).is_empty());
+        assert_eq!(afk_due_targets(&map, interval, due), vec![11]);
+        // A tela cheia e o bipe olham o mesmo prazo.
+        assert_eq!(afk_due_since(&map, &[11], interval, due), due);
+        // O relógio da visita (o "último envio" da tela) continua o fim dela.
+        assert_eq!(map[&11].last_send_at_ms, failed_at);
+        assert_eq!(map[&11].sends, 0);
+    }
+
+    #[test]
+    fn every_failure_that_could_pass_next_time_is_retried() {
+        for error in [
+            AfkSendError::FocusDenied,
+            AfkSendError::FocusLost,
+            AfkSendError::KeyRefused,
+            AfkSendError::ClickRefused,
+            AfkSendError::Internal("boom".into()),
+        ] {
+            let mut map = joined(11, 0);
+            visit(&mut map, Some(error.clone()), 10 * MIN);
+            assert!(next_due(&map, 10 * MIN) <= 10 * MIN + 60_000, "{error:?}");
+        }
+        // O ciclo que falhou inteiro também.
+        let mut map = joined(11, 0);
+        afk_record_cycle(&mut map, &[11], &Err("boom".into()), 10 * MIN);
+        assert!(next_due(&map, 10 * MIN) <= 10 * MIN + 60_000);
+    }
+
+    #[test]
+    fn an_account_without_a_client_or_a_recording_keeps_the_full_interval() {
+        // Sem cliente não há o que tentar de novo (e não há kick): o laço não
+        // gira em cima de uma conta sem janela.
+        for error in [AfkSendError::NoWindow, AfkSendError::NoRecording, AfkSendError::Stopped] {
+            let mut map = joined(11, 0);
+            visit(&mut map, Some(error.clone()), 10 * MIN);
+            assert_eq!(next_due(&map, 10 * MIN), 20 * MIN, "{error:?}");
+        }
+    }
+
+    #[test]
+    fn the_quick_retries_are_capped() {
+        let interval = 10 * MIN;
+        let mut map = joined(11, 0);
+        let mut at = 10 * MIN;
+        let mut quick = 0;
+        // Recusa atrás de recusa, cada uma na hora em que a conta venceu.
+        for _ in 0..12 {
+            visit(&mut map, Some(AfkSendError::FocusDenied), at);
+            let due = next_due(&map, interval);
+            if due - at <= 60_000 {
+                quick += 1;
+            }
+            at = due;
+        }
+        assert!((1..=5).contains(&quick), "{quick} quick retries in a row");
+    }
+
+    #[test]
+    fn near_the_kick_the_account_does_not_wait_the_full_interval() {
+        // Último envio bom em 0. Daí em diante só recusas: a conta tem de ser
+        // tentada de novo antes do kick, com folga para a espera da tela cheia.
+        let interval = 10 * MIN;
+        let mut map = joined(11, 0);
+        visit(&mut map, None, 0);
+        let mut at = interval;
+        let mut attempts = vec![];
+        while at < KICK {
+            visit(&mut map, Some(AfkSendError::FocusDenied), at);
+            attempts.push(at);
+            at = next_due(&map, interval);
+        }
+        let last_before_kick = *attempts.last().unwrap();
+        assert!(
+            last_before_kick + FULLSCREEN_WAIT < KICK,
+            "the last try before the kick was at {} min: too late to absorb a full-screen wait ({attempts:?})",
+            last_before_kick as f64 / MIN as f64
+        );
+        assert!(
+            attempts.iter().any(|t| (12 * MIN..KICK - FULLSCREEN_WAIT).contains(t)),
+            "no try between the quick retries and the kick ({attempts:?})"
+        );
+        // E não fica martelando: poucas tentativas até o kick.
+        assert!(attempts.len() <= 6, "{attempts:?}");
+    }
+
+    #[test]
+    fn a_success_clears_the_retries() {
+        let interval = 10 * MIN;
+        let mut map = joined(11, 0);
+        visit(&mut map, Some(AfkSendError::FocusDenied), 10 * MIN);
+        let retry = next_due(&map, interval);
+        visit(&mut map, None, retry);
+        assert_eq!(next_due(&map, interval), retry + interval);
+        assert_eq!(map[&11].sends, 1);
+        // A próxima recusa ganha as tentativas rápidas de novo.
+        let mut at = retry + interval;
+        for _ in 0..8 {
+            visit(&mut map, Some(AfkSendError::FocusDenied), at);
+            at = next_due(&map, interval);
+        }
+        visit(&mut map, None, at);
+        visit(&mut map, Some(AfkSendError::FocusDenied), at + interval);
+        assert!(next_due(&map, interval) <= at + interval + 60_000);
+    }
+
+    #[test]
+    fn a_long_interval_the_user_chose_is_kept_while_sends_go_through() {
+        // Quem escolheu 30 min (jogo sem kick) continua com 30 min.
+        let interval = 30 * MIN;
+        let mut map = joined(11, 0);
+        visit(&mut map, None, interval);
+        assert_eq!(next_due(&map, interval), 2 * interval);
+    }
+
+    #[test]
+    fn a_retry_never_comes_after_the_normal_interval() {
+        // Intervalo de 10 s: a tentativa normal já vem antes da rápida.
+        let interval = 10_000;
+        let mut map = joined(11, 0);
+        visit(&mut map, Some(AfkSendError::FocusDenied), 50_000);
+        assert_eq!(next_due(&map, interval), 60_000);
+    }
+}
+
+/// Clique com outra janela por cima do ponto (achado 4.2 da repassada de
+/// 05/12/2026): o clique descia em quem estivesse ali — outro programa, o
+/// overlay —, e a visita contava como feita. Agora a janela de topo no ponto é
+/// conferida antes de cada vez que o botão desce.
+#[cfg(test)]
+mod afk_click_cover_tests {
+    use super::*;
+
+    fn input_rs() -> String {
+        std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/platform/windows/input.rs"),
+        )
+        .expect("input.rs")
+    }
+
+    /// O corpo de `click_point_with_plan`, até a próxima função.
+    fn click_executor() -> String {
+        let src = input_rs();
+        let start = src.find("fn click_point_with_plan(").expect("o executor do clique");
+        let rest = &src[start..];
+        let end = rest[1..].find("
+fn ").or_else(|| rest[1..].find("
+#[cfg(test)]")).map_or(rest.len(), |i| i + 1);
+        rest[..end].to_string()
+    }
+
+    #[test]
+    fn the_click_executor_checks_the_window_under_the_point_before_pressing() {
+        let body = click_executor();
+        assert!(body.contains("root_window_at("), "the executor never asks which window is under the point");
+        assert!(body.contains("afk_press_lands_on_target("), "the executor never checks the window under the point");
+        // Dentro do braço do Press, antes do botão descer (cada um dos cliques).
+        let press_arm = body.find("AfkMouseStep::Press =>").expect("press arm");
+        let down = body[press_arm..].find("down_flag").expect("button down") + press_arm;
+        let in_press = body[press_arm..down].contains("covered_by(") || body[press_arm..down].contains("afk_press_lands_on_target(");
+        assert!(in_press, "every press must check the point first");
+    }
+
+    #[test]
+    fn a_covered_point_is_its_own_error_and_is_retried() {
+        let error = AfkSendError::PointCovered;
+        assert_eq!(error.code(), "pointCovered");
+        assert_eq!(error.message(), "Another window covers the click point, so nothing was clicked");
+        assert!(error.is_retryable());
+    }
+
+    #[test]
+    fn the_press_lands_only_on_the_target_window() {
+        assert!(afk_press_lands_on_target(0x100, 0x100));
+        assert!(!afk_press_lands_on_target(0x200, 0x100), "another window on top");
+        assert!(!afk_press_lands_on_target(0, 0x100), "nothing under the point");
+        assert!(!afk_press_lands_on_target(0, 0), "no target");
+    }
+
+    #[test]
+    fn a_failed_visit_leaves_a_console_line_with_the_next_try() {
+        let mut map = HashMap::new();
+        map.insert(11, AfkAccountRuntime::joined(11, 0));
+        map.insert(22, AfkAccountRuntime::joined(22, 0));
+        let outcome = vec![(11, Some(AfkSendError::PointCovered)), (22, None)];
+        afk_record_cycle(&mut map, &[11, 22], &Ok(outcome.clone()), 600_000);
+        let lines = afk_failure_log_lines(&outcome, &map, 600_000, 600_000);
+        assert_eq!(lines.len(), 1, "only the failed account gets a line");
+        assert_eq!(lines[0].0, 11);
+        assert_eq!(
+            lines[0].1.render(),
+            "AFK send failed: Another window covers the click point, so nothing was clicked. Next try in 30 s"
+        );
+        // Sem janela não tem nova tentativa rápida: a tela já diz, o Console não repete.
+        let quiet = vec![(22, Some(AfkSendError::NoWindow))];
+        assert!(afk_failure_log_lines(&quiet, &map, 600_000, 600_000).is_empty());
+    }
+}
+
+/// Ponto do clique coberto em **toda** visita (auditoria de 04/12/2026): uma
+/// janela "sempre no topo" de verdade em cima do ponto fazia cada visita ser
+/// recusada, e a conta levava o kick de 20 min. Agora a visita tenta a tecla
+/// do AFK (só a que a pessoa escolheu), depois move o mouse (sem clicar) sobre
+/// outro ponto livre do jogo, e só então fica recusada — e o Console diz qual janela cobre o ponto.
+#[cfg(test)]
+mod afk_cover_rescue_tests {
+    use super::*;
+
+    fn p(x: f64, y: f64) -> AfkPoint {
+        AfkPoint::clamped(x, y)
+    }
+
+    #[test]
+    fn the_fallback_key_is_only_a_key_the_person_picked() {
+        assert_eq!(afk_click_fallback_key("Space"), Some("Space".to_string()));
+        assert_eq!(afk_click_fallback_key(""), None, "no key picked: never invent one");
+        assert_eq!(afk_click_fallback_key("Alt+F4"), None, "a refused key is never sent");
+        assert_eq!(afk_click_fallback_key("NotAKey"), None);
+    }
+
+    #[test]
+    fn the_other_spots_are_few_central_and_never_the_covered_one() {
+        let spots = afk_fallback_points(p(50.0, 50.0));
+        assert!(!spots.is_empty() && spots.len() <= 3, "a small set: {spots:?}");
+        for spot in &spots {
+            assert!(
+                (spot.x_pct - 50.0).abs() > 2.0 || (spot.y_pct - 50.0).abs() > 2.0,
+                "the covered point itself is not retried: {spot:?}"
+            );
+            // Longe da faixa de cima (menu e chat do Roblox) e da de baixo (hotbar).
+            assert!(spot.y_pct >= 30.0 && spot.y_pct <= 70.0, "{spot:?}");
+            assert!(spot.x_pct >= 20.0 && spot.x_pct <= 80.0, "{spot:?}");
+        }
+        // Ponto longe do meio: o meio é a primeira alternativa.
+        let spots = afk_fallback_points(p(90.0, 10.0));
+        assert_eq!(spots.first().copied(), Some(p(50.0, 50.0)));
+    }
+
+    #[test]
+    fn a_covered_point_sends_the_key_when_the_window_is_still_in_front() {
+        let mut clicks = Vec::new();
+        let rescue = afk_rescue_covered_click(
+            Some("Space"),
+            false,
+            p(50.0, 50.0),
+            |key| {
+                assert_eq!(key, "Space");
+                true
+            },
+            |_| true,
+            |spot| {
+                clicks.push(spot);
+                true
+            },
+        );
+        assert_eq!(rescue, AfkCoverRescue::Key("Space".into()));
+        assert!(clicks.is_empty(), "with the key delivered, nothing else is clicked");
+    }
+
+    #[test]
+    fn without_a_key_the_mouse_moves_over_another_free_spot() {
+        let primary = p(50.0, 50.0);
+        let spots = afk_fallback_points(primary);
+        let mut checked = Vec::new();
+        let rescue = afk_rescue_covered_click(
+            None,
+            false,
+            primary,
+            |_| panic!("no key to send"),
+            |spot| {
+                checked.push(spot);
+                // Só a segunda alternativa está livre.
+                checked.len() == 2
+            },
+            |_| true,
+        );
+        assert_eq!(rescue, AfkCoverRescue::Moved(spots[1]));
+    }
+
+    #[test]
+    fn a_refused_key_falls_back_to_another_spot() {
+        let primary = p(40.0, 40.0);
+        let rescue = afk_rescue_covered_click(Some("W"), false, primary, |_| false, |_| true, |_| true);
+        assert_eq!(rescue, AfkCoverRescue::Moved(afk_fallback_points(primary)[0]));
+    }
+
+    #[test]
+    fn a_covered_spot_is_never_clicked_and_with_none_free_the_visit_stays_refused() {
+        let mut clicks = 0;
+        let rescue = afk_rescue_covered_click(
+            Some("W"),
+            false,
+            p(50.0, 50.0),
+            |_| false,
+            |_| false,
+            |_| {
+                clicks += 1;
+                true
+            },
+        );
+        assert_eq!(rescue, AfkCoverRescue::Nothing);
+        assert_eq!(clicks, 0, "a covered spot is never clicked");
+    }
+
+    #[test]
+    fn a_click_that_already_landed_gets_no_second_input() {
+        let rescue = afk_rescue_covered_click(
+            Some("W"),
+            true,
+            p(50.0, 50.0),
+            |_| panic!("the first click already landed: no key on top"),
+            |_| panic!("no other spot either"),
+            |_| panic!("no other click"),
+        );
+        assert_eq!(rescue, AfkCoverRescue::FirstClickLanded);
+    }
+
+    #[test]
+    fn a_rescued_visit_counts_as_a_send_and_resets_the_retries() {
+        assert_eq!(AfkCoverRescue::Key("W".into()).send_error(), None);
+        assert_eq!(AfkCoverRescue::Moved(p(50.0, 50.0)).send_error(), None);
+        assert_eq!(AfkCoverRescue::FirstClickLanded.send_error(), None);
+        assert_eq!(AfkCoverRescue::Nothing.send_error(), Some(AfkSendError::PointCovered));
+
+        let mut map = HashMap::new();
+        map.insert(11, AfkAccountRuntime::joined(11, 0));
+        map.get_mut(&11).unwrap().failures = 2;
+        let outcome = vec![(11, AfkCoverRescue::Key("W".into()).send_error())];
+        afk_record_cycle(&mut map, &[11], &Ok(outcome.clone()), 600_000);
+        assert_eq!(map[&11].sends, 1);
+        assert_eq!(map[&11].failures, 0);
+        // Visita que passou não ganha a linha de falha...
+        assert!(afk_failure_log_lines(&outcome, &map, 600_000, 600_000).is_empty());
+    }
+
+    #[test]
+    fn the_console_line_names_the_covering_window_and_says_to_move_the_point() {
+        let name = afk_cover_window_name(Some("Discord.exe".into()), false);
+        // ... mas a do ponto coberto, sim: uma por visita.
+        let line = AfkCoverRescue::Key("W".into()).console_line(name.clone());
+        assert_eq!(
+            line.render(),
+            "The click point is covered by Discord.exe, so the AFK key W was sent instead. Move the click point to a spot no window covers"
+        );
+        let line = AfkCoverRescue::Moved(p(50.0, 50.0)).console_line(name.clone());
+        assert_eq!(
+            line.render(),
+            "The click point is covered by Discord.exe, so the mouse was moved inside the game (50%, 50%) without clicking. Move the click point to a spot no window covers"
+        );
+        let line = AfkCoverRescue::FirstClickLanded.console_line(name.clone());
+        assert_eq!(
+            line.render(),
+            "Discord.exe covered the click point after the first click, so the second click was not sent. Move the click point to a spot no window covers"
+        );
+        let line = AfkCoverRescue::Nothing.console_line(name);
+        assert_eq!(
+            line.render(),
+            "The click point is covered by Discord.exe and no other spot of the game was free, so nothing was sent. Move the click point to a spot no window covers"
+        );
+    }
+
+    #[test]
+    fn the_covering_window_is_named_by_its_program_never_its_title() {
+        assert_eq!(afk_cover_window_name(Some("Discord.exe".into()), false).render(), "Discord.exe");
+        assert_eq!(
+            afk_cover_window_name(Some("roblox-account-manager.exe".into()), true).render(),
+            "a MultiAlt window (such as the overlay)"
+        );
+        assert_eq!(afk_cover_window_name(None, false).render(), "an unknown window");
+        assert_eq!(afk_cover_window_name(Some("  ".into()), false).render(), "an unknown window");
+    }
+
+    /// O resgate nunca clica num lugar que a pessoa não escolheu (auditoria e
+    /// coordenação, 04/12/2026): o prompt de compra do Roblox (Robux, game pass,
+    /// dev product) abre no meio da tela com o "Buy" perto do centro, e um clique
+    /// ali podia abrir a loja e, no ciclo seguinte, confirmar a compra. A
+    /// alternativa só **move** o mouse dentro do jogo — o mesmo movimento por
+    /// entrada crua da receita do clique, que o Roblox lê —, sem botão.
+    #[test]
+    fn the_rescue_move_never_presses_a_button() {
+        let rect = AfkClientRect { left: 100, top: 100, width: 800, height: 600 };
+        let spot = p(50.0, 50.0);
+        let plan = afk_move_plan(rect, spot).expect("a window with an area gets a plan");
+        assert!(
+            !plan.iter().any(|step| matches!(step, AfkMouseStep::Press | AfkMouseStep::Release)),
+            "the rescue only moves the mouse: {plan:?}"
+        );
+        let (x, y) = afk_point_to_pixel(rect, spot).expect("pixel");
+        assert!(plan.contains(&AfkMouseStep::MoveTo(x, y)), "it moves over the free spot: {plan:?}");
+        assert!(
+            plan.iter().any(|step| matches!(*step, AfkMouseStep::Nudge(dx, _) if dx != 0)),
+            "with the same small wiggle the click recipe uses: {plan:?}"
+        );
+        let empty = AfkClientRect { left: 0, top: 0, width: 0, height: 0 };
+        assert_eq!(afk_move_plan(empty, spot), None, "a window with no area gets no plan");
+    }
+
+    /// No ciclo, o resgate do ponto coberto chama o movimento, nunca o clique, e
+    /// o movimento do módulo de entrada usa a receita sem botão.
+    #[test]
+    fn the_cycle_rescue_moves_the_mouse_and_never_clicks() {
+        let source = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/commands/afk.rs"),
+        )
+        .expect("commands/afk.rs");
+        let body = super::afk_input_safety_tests::production_only(&source);
+        let rescue = &body[body.find("let rescue = afk_rescue_covered_click(").expect("the rescue call")..];
+        let rescue = &rescue[..rescue.find("rescue.console_line(").expect("end of the rescue")];
+        assert!(!rescue.contains("click_afk_point("), "the rescue never clicks");
+        assert!(rescue.contains("windows::move_afk_pointer("), "the rescue moves the mouse");
+
+        let input = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/platform/windows/input.rs"),
+        )
+        .expect("input.rs");
+        let mover = &input[input.find("pub fn move_afk_pointer(").expect("the move door")..];
+        let mover = &mover[..mover.find("\n}\n").expect("end of move_afk_pointer")];
+        assert!(mover.contains("MousePlan::MoveOnly"), "the move door runs the plan with no button");
+        assert!(
+            input.contains("MousePlan::MoveOnly => crate::afk_move_plan("),
+            "the move-only plan is the one with no button (afk_move_plan)"
+        );
+    }
+
+    /// O resgate fica no braço do clique do ciclo do AFK, não no executor: as
+    /// Gravações e o `click` do Python continuam parando no ponto coberto.
+    #[test]
+    fn the_rescue_lives_in_the_afk_cycle_not_in_the_shared_click_executor() {
+        let source = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/commands/afk.rs"),
+        )
+        .expect("commands/afk.rs");
+        let body = super::afk_input_safety_tests::production_only(&source);
+        let cycle = &body[body.find("fn run_afk_cycle_noted(").expect("o ciclo com notas")..];
+        let cycle = &cycle[..cycle.find("fn afk_cycle_action(").expect("fim do ciclo")];
+        assert!(cycle.contains("afk_rescue_covered_click("), "the AFK click arm rescues a covered point");
+        let input = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/platform/windows/input.rs"),
+        )
+        .expect("input.rs");
+        assert!(!input.contains("afk_rescue_covered_click("), "the shared executor never rescues");
+    }
+}
+
+/// 04/12/2026: num PC com driver de anti-cheat carregado (Riot Vanguard), o
+/// Windows recusava **todo** movimento de mouse injetado (absoluto e relativo,
+/// `ERROR_INVALID_PARAMETER`), mas aceitava botão e tecla. A receita parava no
+/// primeiro `MoveTo` e o AFK nunca clicava ("Windows refused the synthetic
+/// click"), nem na build antiga. Medido com a build de diagnóstico: com o
+/// cursor posto no ponto o botão desce e sobe, 4 envios de 4.
+#[cfg(test)]
+mod afk_blocked_moves_tests {
+    use super::*;
+
+    #[test]
+    fn an_injected_move_that_works_is_used() {
+        let mut placed = false;
+        assert_eq!(afk_move_to_point(|| true, || { placed = true; true }), AfkMoveOutcome::Injected);
+        assert!(!placed, "the cursor is only placed when the injected move is refused");
+    }
+
+    #[test]
+    fn a_refused_injected_move_places_the_cursor_and_the_click_goes_on() {
+        assert_eq!(afk_move_to_point(|| false, || true), AfkMoveOutcome::Placed);
+        assert!(AfkMoveOutcome::Placed.reached_the_point());
+        assert!(AfkMoveOutcome::Injected.reached_the_point());
+    }
+
+    #[test]
+    fn only_when_both_fail_the_move_is_refused() {
+        assert_eq!(afk_move_to_point(|| false, || false), AfkMoveOutcome::Refused);
+        assert!(!AfkMoveOutcome::Refused.reached_the_point());
+    }
+
+    /// Auditoria de 05/12/2026: no resgate do ponto coberto (só mover, sem
+    /// botão), o cursor posto no ponto não é entrada que o jogo leia e nenhum
+    /// botão desce: contar como "movido" dizia no Console que o mouse mexeu no
+    /// jogo sem nada ter chegado nele. Só o movimento injetado conta ali.
+    #[test]
+    fn moving_only_needs_a_real_injected_move() {
+        assert!(afk_move_counts(AfkMoveOutcome::Injected, true));
+        assert!(!afk_move_counts(AfkMoveOutcome::Placed, true), "placed cursor is not a move the game sees");
+        assert!(!afk_move_counts(AfkMoveOutcome::Refused, true));
+        assert!(afk_move_counts(AfkMoveOutcome::Placed, false), "a click still goes on: the button is real input");
+        assert!(afk_move_counts(AfkMoveOutcome::Injected, false));
+        assert!(!afk_move_counts(AfkMoveOutcome::Refused, false));
+        let src = input_rs();
+        assert!(
+            src.contains("crate::afk_move_counts(moved, matches!(plan, MousePlan::MoveOnly))"),
+            "the executor decides with afk_move_counts"
+        );
+    }
+
+    #[test]
+    fn the_focus_nudge_falls_back_to_a_key_release_when_the_mouse_is_blocked() {
+        let mut key = false;
+        assert!(afk_focus_nudge(|| true, || { key = true; true }));
+        assert!(!key, "the zero-pixel move is tried first");
+        assert!(afk_focus_nudge(|| false, || true));
+        assert!(!afk_focus_nudge(|| false, || false));
+    }
+
+    fn input_rs() -> String {
+        std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/platform/windows/input.rs"))
+            .expect("input.rs")
+    }
+
+    /// O executor: `MoveTo` passa por `afk_move_to_point` (cai para o
+    /// cursor posto no ponto), e o tremor (`Nudge`) recusado não para o clique.
+    #[test]
+    fn the_click_executor_survives_blocked_mouse_moves() {
+        let input = input_rs();
+        let exec = &input[input.find("fn click_point_with_plan(").expect("executor")..];
+        let exec = &exec[..exec.find("\n}\n").expect("end of executor")];
+        let move_arm = &exec[exec.find("crate::AfkMouseStep::MoveTo(").expect("MoveTo arm")..];
+        let move_arm = &move_arm[..move_arm.find("crate::AfkMouseStep::Nudge(").expect("Nudge arm")];
+        assert!(move_arm.contains("crate::afk_move_to_point("), "MoveTo falls back to placing the cursor");
+        assert!(move_arm.contains("place_cursor("), "the fallback places the cursor");
+        let nudge_arm = &exec[exec.find("crate::AfkMouseStep::Nudge(").expect("Nudge arm")..];
+        let nudge_arm = &nudge_arm[..nudge_arm.find("crate::AfkMouseStep::Wait(").expect("Wait arm")];
+        assert!(!nudge_arm.contains("return Err("), "a refused jitter never stops the click");
+    }
+
+    #[test]
+    fn the_focus_back_nudge_has_the_key_fallback() {
+        let input = input_rs();
+        let nudge = &input[input.find("pub fn nudge_for_focus_back(").expect("nudge")..];
+        let nudge = &nudge[..nudge.find("\n}\n").expect("end of nudge")];
+        assert!(nudge.contains("crate::afk_focus_nudge("), "the focus nudge falls back to a key release");
     }
 }
 

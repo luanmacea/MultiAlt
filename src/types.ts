@@ -575,7 +575,11 @@ export type LaunchQueueState = "queued" | "launching" | "done" | "failed" | "can
 export interface LaunchQueueEntry {
   userId: number;
   state: LaunchQueueState;
-  /** Mensagem de erro quando `state === "failed"`; `null` nos demais estados. */
+  /**
+   * Mensagem de erro quando `state === "failed"`. Em `queued` pode trazer a nota
+   * do 429 do Roblox (a conta espera a vez de novo, commands/launch_rate_limit.rs);
+   * `null` nos demais estados.
+   */
   error: string | null;
   updatedAtMs: number;
   /**
@@ -721,6 +725,35 @@ export interface ClientCpu {
   pending: boolean;
   /** O Windows recusou (o Console diz o motivo). */
   failed: boolean;
+  /** Modo de eficiência (EcoQoS) do controle ligado agora. Ausente em build antiga. */
+  eco?: boolean;
+  /** Núcleos em que o controle o pôs (`efficiency`/`performance`); `null` = todos. */
+  cores?: string | null;
+  /** "Só no fundo": é o cliente em uso, e roda sem os limites. */
+  lifted?: boolean;
+}
+
+/**
+ * Uso de um cliente aberto (`ProcessUsage`, commands/process_usage.rs): vem no
+ * campo `usage` de cada linha do `get_running_instances`. Só leitura.
+ */
+export interface ProcessUsage {
+  /** CPU do processo em % do PC inteiro (0–100); `null` na primeira leitura. */
+  cpuPercent: number | null;
+  /** Memória em MB, a coluna "Memória" do Gerenciador de Tarefas. */
+  ramMb: number;
+  /** Segundos desde que o processo abriu. */
+  uptimeSecs: number;
+}
+
+/** CPU e RAM do PC inteiro (`get_system_usage`; `null` fora do Windows). */
+export interface SystemUsage {
+  /** CPU do PC em % (0–100); `null` na primeira leitura. */
+  cpuPercent: number | null;
+  /** RAM física em uso, em MB. */
+  ramUsedMb: number | null;
+  /** RAM física total, em MB. */
+  ramTotalMb: number | null;
 }
 
 export interface ClientHealth {
@@ -768,6 +801,7 @@ export type AutoReconnectPhase =
   | "waiting"
   | "waitingForInternet"
   | "waitingForMemory"
+  | "waitingForLaunchQueue"
   | "launching"
   | "checking"
   | "gaveUp"
@@ -776,6 +810,7 @@ export type AutoReconnectStopReason =
   | "joinedElsewhere"
   | "closedByUser"
   | "banned"
+  | "locked"
   | "sessionExpired"
   | "noDestination"
   | "openedOutsideApp"
@@ -876,8 +911,11 @@ export interface FollowUserState {
  *
  * Todas menos `none` resolvem UM servidor para o lote inteiro antes de lançar,
  * para as contas caírem juntas — ver `pick_server` no backend.
+ *
+ * `lowestping` e `pingemptiest` usam o ping que a lista de servidores traz;
+ * sem ping nenhum, o backend escolhe como o `bestfit` (nunca falha).
  */
-export type ServerPreference = "bestfit" | "random" | "emptiest" | "fullest" | "none";
+export type ServerPreference = "bestfit" | "random" | "emptiest" | "fullest" | "lowestping" | "pingemptiest" | "none";
 
 /** Geolocalização do IP da máquina que hospeda o servidor. */
 export interface IpRegion {
@@ -1001,11 +1039,28 @@ export interface SignupStatus {
   current: number;
   total: number;
   created: number;
-  /** `idle` | `opening` | `filling` | `waiting-user` | `saving` | `stopping` | `done` | `error` */
+  /** `idle` | `opening` | `cooldown` | `filling` | `waiting-user` | `saving` | `stopping` | `done` | `error` */
   phase: string;
   identity: SignupIdentity | null;
   lastError: string | null;
   createdUsernames: string[];
+  /** Na fase `cooldown` (opção de menos trava): quando o próximo formulário abre (Unix ms). */
+  nextAtMs?: number | null;
+  /**
+   * Um aviso do Roblox no navegador que só a pessoa pode responder (termos,
+   * idade/consentimento, verificação, CAPTCHA, cookies, outro). O app nunca o
+   * aceita; mostra em destaque e traz a janela para a frente.
+   */
+  attention?: SignupPrompt | null;
+  /** O último aviso bobo (só um X ou "Agora não") que o app fechou. */
+  lastDismissed?: string | null;
+}
+
+/** `kind`: `terms` | `age-consent` | `verification` | `captcha` | `cookies` | `other`. */
+export interface SignupPrompt {
+  kind: string;
+  /** O texto do aviso, como o Roblox mostrou. */
+  text: string;
 }
 
 /**
@@ -1064,6 +1119,22 @@ export interface VaultKeyWarning {
  * `src-tauri/src/data/accounts/commands.rs`), e um teste confere os dois lados.
  */
 export const VAULT_KEY_WARNING_EVENT = "vault-key-warning-changed";
+
+/**
+ * A última gravação do `AccountData.json` falhou (RAM+ item B). A faixa vermelha
+ * (`AccountSaveBanner`) fica até a próxima gravação boa; o backend tenta de novo
+ * sozinho (`retry_save_if_due`) e grava o pendente ao fechar o app.
+ */
+export interface AccountSaveFailure {
+  code: "diskFull" | "noPermission" | "fileBusy" | "verifyFailed" | "writeFailed";
+  path: string;
+  /** Detalhe do sistema, para reportar. Nunca contém cookie nem senha. */
+  detail?: string;
+}
+
+/** Evento com cada mudança da falha acima (`null` = voltou a gravar). Mesmo nome que
+ * `ACCOUNT_SAVE_FAILURE_EVENT` em `src-tauri/src/data/accounts/commands.rs`. */
+export const ACCOUNT_SAVE_FAILURE_EVENT = "account-save-failure-changed";
 
 /**
  * Uma página da varredura de servidores (evento `server-scan`).
@@ -1167,6 +1238,14 @@ function overrideScreen(raw: string | undefined): string {
 function overrideBool(raw: string | undefined): string {
   const v = (raw ?? "").trim().toLowerCase();
   return v === "true" || v === "false" ? v : "";
+}
+
+/** Campo livre que marca a conta principal (só o backend o muda: `set_main_account`). */
+export const MAIN_ACCOUNT_FIELD = "MainAccount";
+
+/** Esta é a conta principal? (no máximo uma por lista) */
+export function isMainAccount(account: Pick<Account, "Fields">): boolean {
+  return account.Fields?.[MAIN_ACCOUNT_FIELD] === "1";
 }
 
 export function readAccountLaunchOverrides(

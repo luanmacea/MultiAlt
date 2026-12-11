@@ -97,3 +97,67 @@ export function wrongAccountToast(name: string, loggedUserId: number, queueStopp
       })
     : t("{{name}} opened as a different Roblox account (user {{id}}).", { name, id: loggedUserId });
 }
+
+/**
+ * A etiqueta curta do estado, para a linha da Session › Simplificada
+ * (07/12/2026, pedido do dono: "em vez de mensagens grandes, só uma tag
+ * pequena"). `label` cabe numa etiqueta; `full` é a frase inteira (com o
+ * código do Roblox), para o tooltip e o leitor de tela. Mesma ordem de
+ * `clientHealthLabel`: a queda vence a janela travada.
+ */
+export interface StatusTag {
+  label: string;
+  full: string;
+  /** `bad` vermelho, `warn` âmbar, `muted` neutro. */
+  tone: "bad" | "warn" | "muted";
+}
+
+/** Recado de kick que fala de AFK/idle (o texto vem do jogo, em inglês quase sempre). */
+const AFK_KICK = /\b(afk|idle|inactiv\w*)\b/i;
+
+export function clientHealthTag(health: ClientHealth | null | undefined, t: Translate): StatusTag | null {
+  const info = clientHealthLabel(health, t);
+  if (!info) return null;
+  const full = info.detail ? `${info.label} (${info.detail})` : info.label;
+  if (info.tone === "hung") return { label: t("Not responding"), full, tone: "warn" };
+  if (info.tone === "challenge") return { label: t("Human check"), full, tone: "warn" };
+  const drop = health!.drop!;
+  let label: string;
+  switch (drop.kind) {
+    case "disconnected":
+      label =
+        drop.reason === "connectionLost"
+          ? t("Lost connection")
+          : drop.reason === "joinedElsewhere"
+            ? t("Elsewhere")
+            : drop.reason === "idle"
+              ? t("Kicked AFK")
+              : drop.reason === "noAccess"
+                ? t("No access")
+                : t("Disconnected");
+      break;
+    case "kicked":
+      label = drop.message && AFK_KICK.test(drop.message) ? t("Kicked AFK") : t("Kicked");
+      break;
+    case "serverShutdown":
+      label = t("Shutdown");
+      break;
+    case "crashed":
+      label = t("Crashed");
+      break;
+    default:
+      label = t("Disconnected");
+  }
+  return { label, full, tone: "bad" };
+}
+
+/** O cliente entrou como outra conta: a etiqueta e a frase inteira. */
+export function wrongAccountTag(health: ClientHealth | null | undefined, t: Translate): StatusTag | null {
+  const label = wrongAccountLabel(health, t);
+  if (!label) return null;
+  return {
+    label: t("Other account"),
+    full: `${label}. ${t("The client stays open. Check which account is logged in to it.")}`,
+    tone: "bad",
+  };
+}

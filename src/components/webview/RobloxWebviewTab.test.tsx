@@ -18,6 +18,7 @@ import {
   ZOOM_KEY,
   clampZoom,
   clipRect,
+  isPlainPlay,
   launchCall,
   loadExpanded,
   loadZoom,
@@ -209,6 +210,21 @@ describe("Choose Game › Webview", () => {
       1001,
       expect.objectContaining({ placeId: "606849621", jobId: "abc-123" })
     );
+    expect(store.launchMultiple).not.toHaveBeenCalled();
+  });
+
+  it("opens our game page for a plain Play instead of joining (item 1)", async () => {
+    const store = await openWebviewTab();
+    notice({
+      kind: "launch",
+      userId: 1001,
+      target: { placeId: 606849621, jobId: "", privateCode: "", followUserId: null, launchData: "" },
+    });
+    await waitFor(() => expect(store.setPlaceId).toHaveBeenCalledWith("606849621"));
+    // Saiu da aba Webview para a nossa página do jogo (aba Servers), sem lançar nada.
+    await waitFor(() => expect(calls("roblox_web_leave")).toHaveLength(1));
+    expect(screen.queryByTestId("roblox-webview-viewport")).toBeNull();
+    expect(store.joinServer).not.toHaveBeenCalled();
     expect(store.launchMultiple).not.toHaveBeenCalled();
   });
 
@@ -621,6 +637,17 @@ describe("robloxWeb helpers", () => {
       extras: { launchData: "x", joinVip: true, linkCode: "CODE", followUserId: undefined },
     });
     expect(launchCall({ placeId: 0, jobId: "job", privateCode: "", followUserId: 7, launchData: "" }).jobId).toBe("");
+  });
+
+  it("treats only a bare place as a plain Play; server, private, follow and launch data join directly", () => {
+    const base = { placeId: 5, jobId: "", privateCode: "", followUserId: null, launchData: "" };
+    expect(isPlainPlay(base)).toBe(true);
+    expect(isPlainPlay({ ...base, jobId: " " })).toBe(true);
+    expect(isPlainPlay({ ...base, jobId: "job" })).toBe(false);
+    expect(isPlainPlay({ ...base, privateCode: "CODE" })).toBe(false);
+    expect(isPlainPlay({ ...base, followUserId: 7 })).toBe(false);
+    expect(isPlainPlay({ ...base, launchData: "x" })).toBe(false);
+    expect(isPlainPlay({ ...base, placeId: 0 })).toBe(false);
   });
 
   it("has a sentence for every refusal and block, and none for page updates", () => {

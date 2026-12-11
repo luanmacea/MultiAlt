@@ -23,21 +23,11 @@ pub fn roblox_tray_process_count() -> Option<usize> {
     if get_roblox_pids().is_empty() {
         return Some(0);
     }
-    let output = std::process::Command::new("powershell")
-        .creation_flags(CREATE_NO_WINDOW)
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "Get-CimInstance Win32_Process -Filter \"Name='RobloxPlayerBeta.exe'\" | ForEach-Object { $_.CommandLine }",
-        ])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
-    Some(count_tray_command_lines(text.lines()))
+    // A mesma leitura WMI do "Stuck Roblox processes" (cleanup_scan.rs).
+    let lines = read_player_command_lines()?;
+    Some(count_tray_command_lines(
+        lines.by_pid.values().filter_map(|p| p.command_line.as_deref()),
+    ))
 }
 
 /// Quantas linhas de comando são do processo da bandeja.

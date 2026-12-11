@@ -10,6 +10,7 @@
 //   theme.rs    `ThemeData`, `ThemeStore` (RAMTheme.ini) e o degradê PRO
 //   presets.rs  RAMThemePresets.json, exportar/importar `.ram-theme.*`
 //   commands.rs comandos Tauri e os arquivos de fonte (RAMThemeFonts)
+//   share_code.rs código de configurações (Settings › Home, share_keys.json)
 //
 // Comportamento: docs/gpl-rewrite/specs/B13-settings-theme.md.
 
@@ -30,6 +31,7 @@ include!("settings/reset.rs");
 include!("settings/theme.rs");
 include!("settings/presets.rs");
 include!("settings/commands.rs");
+include!("settings/share_code.rs");
 
 #[cfg(test)]
 #[path = "settings/__contract__/settings_contract_tests.rs"]

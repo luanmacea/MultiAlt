@@ -4,6 +4,7 @@ import {
   AppWindow,
   ArrowDownAZ,
   Copy,
+  Crown,
   Eye,
   FileText,
   Folder,
@@ -11,6 +12,8 @@ import {
   KeyRound,
   LogIn,
   Pencil,
+  Pin,
+  PinOff,
   Repeat,
   RotateCw,
   Smartphone,
@@ -27,8 +30,10 @@ import { useCopyCredentialWarning } from "../../hooks/useCopyCredentialWarning";
 import { canRenameGroup, useRenameGroup } from "../../hooks/useRenameGroup";
 import { copyAccountSecret, type SecretKind } from "../../utils/copySecret";
 import { accountLabel, maskAccountName } from "../../utils/accountName";
-import { groupLabel, MAX_ALIAS_LENGTH, type Account } from "../../types";
+import { groupLabel, isMainAccount, MAX_ALIAS_LENGTH, type Account } from "../../types";
 import { MenuItemView, type MenuItem } from "./MenuItemView";
+import { lockedGroupIn } from "../../utils/accountListPrefs";
+import { useAccountGuards } from "../accounts/useAccountGuards";
 
 /**
  * Menu de botão direito da lista de contas. Montado uma vez no App; abre quando
@@ -39,6 +44,8 @@ import { MenuItemView, type MenuItem } from "./MenuItemView";
 const EDGE = 8;
 const FALLBACK_WIDTH = 220;
 const FALLBACK_HEIGHT = 360;
+/** Teto do menu inteiro: a janela menos as margens (a mínima é 450 px, o menu passa disso). */
+const MENU_MAX_HEIGHT = `calc(100vh - ${2 * EDGE}px)`;
 
 const icon = (Glyph: LucideIcon): ReactNode => <Glyph size={15} strokeWidth={1.8} />;
 const SEPARATOR: MenuItem = { label: "", separator: true };
@@ -58,6 +65,7 @@ function AccountMenu({ x, y }: { x: number; y: number }) {
   const confirm = useConfirm();
   const warnBeforeCopy = useCopyCredentialWarning();
   const renameGroup = useRenameGroup();
+  const guards = useAccountGuards();
   const menuRef = useRef<HTMLDivElement>(null);
   const [spot, setSpot] = useState({ left: x, top: y });
 
@@ -198,14 +206,33 @@ function AccountMenu({ x, y }: { x: number; y: number }) {
   };
 
   const removeSelection = async () => {
-    const question = single ? t("Remove {{name}}?", { name: nameOf(single) }) : t("Delete these {{count}} accounts?", { count: userIds.length });
+    if (!guards.allowRemoveFromLockedGroups(userIds)) return;
+    const base = single ? t("Remove {{name}}?", { name: nameOf(single) }) : t("Delete these {{count}} accounts?", { count: userIds.length });
+    // A conta principal entre as removidas: dito na mesma pergunta.
+    const note = single ? "" : guards.mainAccountRemoveNote(userIds);
+    const question = single && isMainAccount(single) ? t("Remove your main account, {{name}}?", { name: nameOf(single) }) : note ? `${base} ${note}` : base;
     if (await confirm(question, true)) await store.removeAccounts(userIds, report);
+  };
+
+  /** Mover para um grupo pela lista: grupo trancado (de origem ou destino) recusa, com o motivo. */
+  const moveTo = (group: string) => {
+    const locked = lockedGroupIn(store.accounts, userIds, store.lockedGroups ?? new Set(), group);
+    if (locked) {
+      store.addToast(t("{{group}} is locked. Unlock it in its header to move accounts.", { group: groupLabel(locked, t) }));
+      return;
+    }
+    return store.moveToGroup(userIds, group, report);
   };
 
   const moveToNewGroup = async () => {
     const answer = await prompt(t("Group name:"));
     const name = answer?.trim();
-    if (name) await store.moveToGroup(userIds, name, report);
+    if (name) await moveTo(name);
+  };
+
+  const restartLaunched = async () => {
+    if (!(await guards.confirmMainAccount(launched, "restart"))) return;
+    await store.restartRobloxClients(launched, { report: launched.length > 1 });
   };
 
   const showDetails = () => {
@@ -321,7 +348,7 @@ function AccountMenu({ x, y }: { x: number; y: number }) {
     if (!groups.includes(group)) groups.push(group);
   }
   const groupMenu: MenuItem[] = [
-    ...groups.map((group) => ({ label: groupLabel(group, t), action: () => store.moveToGroup(userIds, group, report) })),
+    ...groups.map((group) => ({ label: groupLabel(group, t), action: () => moveTo(group) })),
     SEPARATOR,
     { label: "New Group...", action: moveToNewGroup },
   ];
@@ -334,11 +361,31 @@ function AccountMenu({ x, y }: { x: number; y: number }) {
         : t("Auto Rejoin already has this account");
 
   const singleGroup = single ? single.Group || "Default" : null;
+  const singleGroupLocked = singleGroup !== null && (store.lockedGroups?.has(singleGroup) ?? false);
+  const singleIsMain = single ? isMainAccount(single) : false;
+  const singlePinned = single ? (store.pinnedAccounts?.has(single.UserID) ?? false) : false;
+  /** Conta principal e fixar no topo: de uma conta só (lote RAM+, onda 1). */
+  const accountMarks: MenuItem[] = single
+    ? [
+        {
+          label: singleIsMain ? "Unset main account" : "Set as main account",
+          icon: icon(Crown),
+          action: () => store.setMainAccount(singleIsMain ? null : single.UserID),
+        },
+        {
+          label: singlePinned ? "Unpin from top" : "Pin to top",
+          icon: icon(singlePinned ? PinOff : Pin),
+          action: () => store.setAccountPinned(single.UserID, !singlePinned),
+        },
+        SEPARATOR,
+      ]
+    : [];
 
   const entries: MenuItem[] = [
     { label: "Set Alias", icon: icon(Tag), action: setAlias },
     { label: "Set Description", icon: icon(FileText), action: setDescription },
     SEPARATOR,
+    ...accountMarks,
     { label: "Copy", icon: icon(Copy), submenu: copyMenu.filter((item) => !item.devOnly || store.devMode) },
     { label: "Sign in again", icon: icon(LogIn), action: signInAgain },
     SEPARATOR,
@@ -349,7 +396,7 @@ function AccountMenu({ x, y }: { x: number; y: number }) {
           {
             label: launched.length <= 1 ? t("Restart client") : t("Reopen clients ({{count}})", { count: launched.length }),
             icon: icon(RotateCw),
-            action: () => store.restartRobloxClients(launched, { report: launched.length > 1 }),
+            action: restartLaunched,
           },
           SEPARATOR,
         ]
@@ -394,10 +441,15 @@ function AccountMenu({ x, y }: { x: number; y: number }) {
       label: "Sort Alphabetically",
       icon: icon(ArrowDownAZ),
       action: () => {
-        if (singleGroup) store.sortGroupAlphabetically(singleGroup);
+        if (!singleGroup) return;
+        if (singleGroupLocked) {
+          store.addToast(t("{{group}} is locked. Unlock it in its header to move accounts.", { group: groupLabel(singleGroup, t) }));
+          return;
+        }
+        store.sortGroupAlphabetically(singleGroup);
       },
     },
-    ...(single && canRenameGroup(singleGroup)
+    ...(single && !singleGroupLocked && canRenameGroup(singleGroup)
       ? [{ label: "Rename Group...", icon: icon(Pencil), action: () => renameGroup(single.Group) }]
       : []),
     { label: "Show or hide the group", icon: icon(Eye), action: () => store.setShowGroups(!store.showGroups) },
@@ -413,13 +465,16 @@ function AccountMenu({ x, y }: { x: number; y: number }) {
       ref={menuRef}
       role="menu"
       aria-label={single ? nameOf(single) : t("{{count}} accounts", { count: userIds.length })}
-      className="ui-menu ui-menu-floating fixed z-50 animate-scale-in"
-      style={{ left: spot.left, top: spot.top }}
+      className="ui-menu ui-menu-floating ui-menu-capped fixed z-50 animate-scale-in"
+      style={{ left: spot.left, top: spot.top, maxHeight: MENU_MAX_HEIGHT }}
       onContextMenu={(event) => event.preventDefault()}
     >
-      {visible.map((item, index) => (
-        <MenuItemView key={`${index}-${item.label}`} item={item} close={close} />
-      ))}
+      {/* A lista rola por dentro numa janela baixa; os submenus saem dela (ver MenuItemView). */}
+      <div role="none" className="ui-menu-scroll">
+        {visible.map((item, index) => (
+          <MenuItemView key={`${index}-${item.label}`} item={item} close={close} />
+        ))}
+      </div>
     </div>
   );
 }

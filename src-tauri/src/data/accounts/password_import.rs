@@ -341,8 +341,7 @@ impl AccountStore {
         let wanted: HashSet<i64> = confirmed.iter().copied().collect();
         let skipped = wanted.len().saturating_sub(saved);
         if saved > 0 {
-            self.save_locked(&next)?;
-            *accounts = next;
+            self.commit_locked(&mut accounts, next)?;
         }
         Ok(PasswordImportSummary { saved, skipped })
     }

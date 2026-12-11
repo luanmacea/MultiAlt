@@ -159,6 +159,14 @@ pub const ACCOUNT_FILES: &[&str] = &[
     "AccountData.key.tmp",
     "AccountData.key.probe",
     "AccountData.unsaved-accounts.txt",
+    // Cópias em rodízio do cofre (RAM+ item B, `save_safety.rs`): cifradas, mas
+    // abrem com a mesma senha/chave; "Delete my accounts" tem que levá-las.
+    "AccountData.json.1",
+    "AccountData.json.2",
+    "AccountData.json.3",
+    "AccountData.json.4",
+    "AccountData.json.5",
+    "AccountData.json.copy.tmp",
     "RAMUnlock.bin",
     "AccountControlData.json",
 ];
@@ -168,7 +176,14 @@ pub const ACCOUNT_FILES: &[&str] = &[
 pub const ACCOUNT_DIRS: &[(&str, Item)] = &[("backups", Item::AccountBackups), ("exports", Item::AccountExports)];
 
 /// Perfis de navegador com o login do Roblox, dentro de `%LOCALAPPDATA%\<identificador>`.
+/// `RobloxWeb/profiles/<userId>`: o perfil guardado do site de cada conta (aba
+/// Webview, cookie incluído, desde 06/12/2026).
 pub const BROWSER_PROFILE_DIRS: &[&str] = &["chromium-profiles", "RobloxWeb"];
+
+/// Numa pasta de dados forçada (`RAM_DATA_DIR`), o WebView2 da cópia de teste
+/// fica em `<pasta>/webview` (`forced_webview_base`), e os perfis do site
+/// dentro dele: saem com as contas.
+pub const FORCED_WEBVIEW_DIR: &str = "webview";
 
 /// Cópias antigas das contas ao lado do exe (a migração copia, nunca move).
 pub const LEGACY_ACCOUNT_FILES: &[&str] = &["AccountData.json", "AccountData.key", "AccountData.json.bak"];
@@ -183,6 +198,9 @@ pub const OTHER_DATA_NAMES: &[&str] = &[
     "RAMDiscordStats.json.tmp",
     "RAMReconnect.json",
     "RAMReconnect.json.tmp",
+    // Última configuração do Auto Rejoin (a que o celular reaproveita).
+    "RAMAutoRejoin.json",
+    "RAMAutoRejoin.json.tmp",
     "RAMUsage.json",
     "RAMUsage.json.tmp",
     "RAMUpdateInstall.log",
@@ -192,10 +210,14 @@ pub const OTHER_DATA_NAMES: &[&str] = &[
     "ClientOverrideLedger.json",
     "edition-switch.attempts",
     "webview.safemode",
+    // WebView2 de uma cópia de teste (`RAM_DATA_DIR`): o do app e os perfis do site.
+    FORCED_WEBVIEW_DIR,
     "RAMLaunchPresets.json.bak",
     "logs",
     // Relatar um problema: o relatório e o zip dos logs do Roblox (29/11/2026).
     "problem-reports",
+    // Modpacks da pessoa (commands/mods.rs, 06/12/2026).
+    "Mods",
     SETTINGS_RESTORE_JOURNAL,
     SETTINGS_RESTORE_BACKUP,
 ];
@@ -252,6 +274,17 @@ pub fn uninstall_plan(choice: UninstallChoice, paths: &UninstallPaths, guard: &G
             for name in LEGACY_ACCOUNT_FILES {
                 named(&mut plan, Item::LegacyAccountFile, exe, name);
             }
+        }
+    } else {
+        // Cópia de teste: os logins do Roblox nos navegadores moram dentro da
+        // pasta forçada.
+        for name in BROWSER_PROFILE_DIRS {
+            plan.push(Target::Path {
+                item: Item::BrowserProfiles,
+                root: data.clone(),
+                path: data.join(FORCED_WEBVIEW_DIR).join(name),
+                keep: Vec::new(),
+            });
         }
     }
 
@@ -749,7 +782,10 @@ mod uninstall_plan_tests {
         let m = Machine::new("accounts");
         let plan = uninstall_plan(UninstallChoice::Accounts, &m.paths(), &m.guard());
         let paths = paths_of(&plan);
-        for name in ["AccountData.json", "AccountData.key", "AccountData.json.bak", "RAMUnlock.bin", "backups", "exports"] {
+        for name in [
+            "AccountData.json", "AccountData.key", "AccountData.json.bak", "RAMUnlock.bin", "backups", "exports",
+            "AccountData.json.1", "AccountData.json.5", "AccountData.json.copy.tmp",
+        ] {
             assert!(paths.contains(&m.data().join(name)), "{name} missing from the plan");
         }
         assert!(paths.contains(&m.local().join(IDENT).join("chromium-profiles")));
@@ -835,6 +871,51 @@ mod uninstall_plan_tests {
         assert!(m.data().join(SETTINGS_RESTORE_JOURNAL).exists());
         assert!(m.data().join(SETTINGS_RESTORE_BACKUP).join("a.xml").exists());
         assert!(!m.data().join("RAMSettings.ini").exists());
+    }
+
+    /// O perfil guardado do site de cada conta (aba Webview, com o cookie,
+    /// desde 06/12/2026) sai nas duas escolhas que apagam.
+    #[test]
+    fn the_site_profiles_of_every_account_go_with_accounts_and_with_everything() {
+        for choice in [UninstallChoice::Accounts, UninstallChoice::Everything] {
+            let m = Machine::new("site-profiles");
+            let profiles = m.local().join(IDENT).join("RobloxWeb").join("profiles");
+            for id in ["1001", "1002"] {
+                m.write(&profiles.join(id).join("EBWebView").join("Default").join("Cookies"), b"FAKE");
+            }
+            m.write(&profiles.join("pending-delete.txt"), b"1003\n");
+            let plan = uninstall_plan(choice, &m.paths(), &m.guard());
+            let report = execute_plan(&plan, &m.guard(), &NoRegistry);
+            assert!(report.iter().all(|r| r.outcome != Outcome::Failed && r.outcome != Outcome::Refused), "{report:#?}");
+            assert!(!profiles.join("1001").exists() && !profiles.join("1002").exists(), "{choice:?}");
+            assert!(!profiles.exists(), "{choice:?}");
+        }
+    }
+
+    /// Cópia de teste (`RAM_DATA_DIR`): os perfis do site ficam em
+    /// `<pasta>/webview/RobloxWeb` e saem nas duas escolhas; o WebView2 da
+    /// própria cópia só sai em "Delete everything".
+    #[test]
+    fn a_forced_data_folder_loses_its_site_profiles_with_accounts_and_with_everything() {
+        for choice in [UninstallChoice::Accounts, UninstallChoice::Everything] {
+            let m = Machine::new("forced-site");
+            let forced = m.base.join("Desktop").join("test-data");
+            let profile = forced.join("webview").join("RobloxWeb").join("profiles").join("1001");
+            m.write(&profile.join("EBWebView").join("Default").join("Cookies"), b"FAKE");
+            m.write(&forced.join("webview").join("EBWebView").join("x"), b"w");
+            let real = m.local().join(IDENT).join("RobloxWeb").join("profiles").join("1001").join("Cookies");
+            m.write(&real, b"REAL");
+            let mut paths = m.paths();
+            paths.data_dir = forced.clone();
+            paths.data_dir_forced = true;
+            let plan = uninstall_plan(choice, &paths, &m.guard());
+            assert!(plan.iter().all(|t| t.path().is_some_and(|p| p.starts_with(&forced))), "{plan:#?}");
+            let report = execute_plan(&plan, &m.guard(), &NoRegistry);
+            assert!(report.iter().all(|r| r.outcome != Outcome::Failed && r.outcome != Outcome::Refused), "{report:#?}");
+            assert!(!profile.exists(), "{choice:?}");
+            assert_eq!(forced.join("webview").join("EBWebView").exists(), choice == UninstallChoice::Accounts, "{choice:?}");
+            assert!(real.exists(), "the real install is never touched in test mode");
+        }
     }
 
     #[test]

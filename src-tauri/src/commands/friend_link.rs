@@ -26,9 +26,14 @@ fn try_begin_friend_link() -> Result<FriendLinkRunGuard, String> {
     Ok(FriendLinkRunGuard)
 }
 
+/// Most pairs a mesh may send (10 accounts). The mesh grows n², and new
+/// accounts sending dozens of requests get locked (investigação das contas
+/// trancadas, 06/12/2026). Star is unchanged.
+const MAX_MESH_PAIRS: usize = 45;
+
 /// The unordered pairs to link.
 ///
-/// - `mesh`: every combination of the selected accounts.
+/// - `mesh`: every combination of the selected accounts, up to `MAX_MESH_PAIRS`.
 /// - `star`: every account paired only with `main_user_id`.
 fn build_friend_pairs(
     ids: &[i64],
@@ -42,6 +47,14 @@ fn build_friend_pairs(
                 for j in (i + 1)..ids.len() {
                     out.push((ids[i], ids[j]));
                 }
+            }
+            if out.len() > MAX_MESH_PAIRS {
+                return Err(format!(
+                    "Mesh with {} accounts makes {} pairs; the most is {} (10 accounts). Pick fewer accounts or use Star.",
+                    ids.len(),
+                    out.len(),
+                    MAX_MESH_PAIRS
+                ));
             }
             Ok(out)
         }
@@ -505,6 +518,20 @@ mod friend_link_tests {
             let pairs = build_friend_pairs(&ids, "mesh", None).unwrap();
             assert_eq!(pairs.len(), n * (n - 1) / 2, "n = {n}");
         }
+    }
+
+    /// Investigação das contas trancadas (06/12/2026): a malha cresce n² e
+    /// conta nova mandando dezenas de pedidos tranca. Teto de pares.
+    #[test]
+    fn build_friend_pairs_mesh_refuses_more_pairs_than_the_cap() {
+        assert_eq!(MAX_MESH_PAIRS, 45);
+        let ten: Vec<i64> = (1..=10).collect();
+        assert_eq!(build_friend_pairs(&ten, "mesh", None).unwrap().len(), 45);
+        let eleven: Vec<i64> = (1..=11).collect();
+        let err = build_friend_pairs(&eleven, "mesh", None).unwrap_err();
+        assert!(err.contains("55") && err.contains("45"), "{err}");
+        let star = build_friend_pairs(&eleven, "star", Some(1)).unwrap();
+        assert_eq!(star.len(), 10, "star stays as it is");
     }
 
     #[test]

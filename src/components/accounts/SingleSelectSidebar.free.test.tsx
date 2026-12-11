@@ -1,14 +1,13 @@
 import "@testing-library/jest-dom/vitest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 
 vi.mock("../../store", async () => (await import("../../test-utils/renderWithStore")).storeModuleMock());
 vi.mock("@tauri-apps/api/core", async () => (await import("../../test-utils/tauriMocks")).tauriCoreMock());
 vi.mock("@tauri-apps/api/event", async () => (await import("../../test-utils/tauriMocks")).tauriEventMock());
 vi.mock("../../hooks/usePrompt", async () => (await import("../../test-utils/promptMocks")).promptModuleMock());
-// A build grátis: o relatório "Check account" funciona (grátis desde 03/12/2026);
-// as exceções de launch continuam travadas.
+// A build grátis: o relatório "Check account" funciona (grátis desde 03/12/2026)
+// e as exceções de launch também (grátis desde 05/12/2026).
 vi.mock("../../pro/edition", () => ({ IS_PRO_BUILD: false }));
 vi.mock("../../pro/upgradeDialogState", () => ({ openUpgradeDialog: vi.fn() }));
 
@@ -17,6 +16,7 @@ import { defaultSettings, makeAccount, setStore } from "../../test-utils/renderW
 import { invokeMock, resetTauriMocks, setInvokeHandler } from "../../test-utils/tauriMocks";
 import { resetPromptMocks } from "../../test-utils/promptMocks";
 import { openUpgradeDialog } from "../../pro/upgradeDialogState";
+import { SETTINGS_NOTICE_KEYS } from "../../utils/launchSettingsNotice";
 
 const A = makeAccount({ UserID: 1, Username: "ann" });
 
@@ -47,11 +47,10 @@ describe("Account panel in the free build", () => {
   });
 
   /**
-   * Exceções de launch por conta são PRO (13/11/2026): na grátis valem só as
-   * configurações globais. A seção mostra a linha travada, sem o editor, e os
-   * campos `ClientOverride*` já gravados na conta nunca são escritos nem apagados.
+   * Exceções de launch por conta: grátis desde 05/12/2026 (foram PRO de 13/11 a
+   * 05/12). O editor aparece sem selo, com as exceções gravadas na época do PRO.
    */
-  it("locks the launch exceptions and never touches the account's saved exceptions", async () => {
+  it("shows the launch exceptions editor with the saved exceptions, and no PRO badge", async () => {
     const fields = {
       ClientOverridesEnabled: "true",
       ClientOverrideMaxFPS: "240",
@@ -59,50 +58,55 @@ describe("Account panel in the free build", () => {
       ClientOverrideFullscreen: "true",
     };
     const B = makeAccount({ UserID: 2, Username: "bob", Fields: { ...fields } });
-    const updateAccount = vi.fn(async () => {});
-    setStore({
-      accounts: [B],
-      selectedIds: new Set([2]),
-      selectedAccounts: [B],
-      settings: defaultSettings(),
-      updateAccount,
-    });
+    setStore({ accounts: [B], selectedIds: new Set([2]), selectedAccounts: [B], settings: defaultSettings() });
     render(<DetailSidebar />);
 
-    const row = screen.getByTestId("pro-locked-row-account_overrides");
-    expect(row).toHaveTextContent("Per-account settings");
-    expect(screen.queryByRole("checkbox", { name: /Use exceptions for this account/ })).toBeNull();
-    expect(screen.queryByLabelText("FPS")).toBeNull();
-    expect(screen.queryByLabelText("Volume")).toBeNull();
-
-    await userEvent.click(within(row).getByRole("button", { name: "Unlock with PRO" }));
-    expect(openUpgradeDialog).toHaveBeenCalledWith("account_overrides");
-
-    expect(updateAccount).not.toHaveBeenCalled();
-    expect(B.Fields).toEqual(fields);
+    expect(screen.queryByTestId("pro-locked-row-account_overrides")).toBeNull();
+    expect(screen.getByRole("checkbox", { name: /Use exceptions for this account/ })).toBeChecked();
+    expect(screen.getByLabelText("FPS")).toHaveValue("240");
+    const section = screen.getByText("Launch Exceptions").closest("section") ?? document.body;
+    expect(within(section as HTMLElement).queryByTestId("pro-badge")).toBeNull();
+    expect(openUpgradeDialog).not.toHaveBeenCalled();
   });
 
-  /**
-   * Redesign do painel (13/11/2026): a linha travada fica empilhada (nome,
-   * descrição, botão) em vez do botão espremendo o texto, e continua travada
-   * em qualquer largura do painel. O "Account status" saiu daqui (grátis).
-   */
-  it("keeps the launch exceptions row locked at any panel width", async () => {
+  it("keeps the launch exceptions editor at any panel width", async () => {
     window.localStorage.clear();
     setStore({ accounts: [A], selectedIds: new Set([1]), selectedAccounts: [A], settings: defaultSettings() });
     render(<DetailSidebar />);
-
     const handle = screen.getByRole("separator", { name: "Resize the account panel" });
     for (const key of ["Home", "End"]) {
       fireEvent.keyDown(handle, { key });
-      const overrides = screen.getByTestId("pro-locked-row-account_overrides");
-      expect(overrides).toHaveClass("pro-locked-stacked");
-      expect(within(overrides).getByTestId("pro-badge")).toBeInTheDocument();
-      expect(screen.queryByTestId("pro-locked-row-account_status")).toBeNull();
+      expect(screen.queryByTestId("pro-locked-row-account_overrides")).toBeNull();
+      expect(screen.getByRole("checkbox", { name: /Use exceptions for this account/ })).toBeInTheDocument();
     }
-    expect(screen.queryByRole("checkbox", { name: /Use exceptions for this account/ })).toBeNull();
+  });
 
-    await userEvent.click(within(screen.getByTestId("pro-locked-row-account_overrides")).getByRole("button", { name: "Unlock with PRO" }));
-    expect(openUpgradeDialog).toHaveBeenLastCalledWith("account_overrides");
+  /**
+   * O launch que não pôde gravar os gráficos (arquivo do Roblox ainda não
+   * existe) ou abriu pelo `roblox-player:` avisa a conta no painel, nas duas
+   * edições, sem a pessoa precisar abrir o Console.
+   */
+  it("shows a notice on the account when the last launch could not apply its settings", () => {
+    const log = (step: string, level: "info" | "warn", key?: string) => ({
+      id: Math.random(), userId: 1, step, level, message: key ?? step, ts: 1, ...(key ? { key, params: {} } : {}),
+    });
+    setStore({
+      accounts: [A], selectedIds: new Set([1]), selectedAccounts: [A], settings: defaultSettings(),
+      launchLogs: [
+        log("start", "info"),
+        log("settings", "warn", SETTINGS_NOTICE_KEYS[0]),
+        log("settings", "warn", SETTINGS_NOTICE_KEYS[1]),
+      ],
+    });
+    render(<DetailSidebar />);
+    const notice = screen.getByTestId("launch-settings-notice");
+    expect(notice).toHaveTextContent("GlobalBasicSettings_13.xml not found");
+    expect(notice).toHaveTextContent("Roblox opened through its own handler");
+  });
+
+  it("shows no settings notice for a clean launch", () => {
+    setStore({ accounts: [A], selectedIds: new Set([1]), selectedAccounts: [A], settings: defaultSettings(), launchLogs: [] });
+    render(<DetailSidebar />);
+    expect(screen.queryByTestId("launch-settings-notice")).toBeNull();
   });
 });

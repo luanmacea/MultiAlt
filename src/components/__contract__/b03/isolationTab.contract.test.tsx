@@ -153,11 +153,17 @@ describe("IsolationTab contract — switches", () => {
     await expectSaved("Isolation", "IncludeStudio", "true");
   });
 
+  // 06/12/2026 (dono): a descrição diz para que serve e o risco de trava, e
+  // continua nomeando o valor do HKLM que a troca grava.
   it("names the HKLM value the GUID rotation writes", async () => {
     renderTab();
-    expect(
-      await screen.findByText("Writes a fresh GUID to HKLM\\SOFTWARE\\Microsoft\\Cryptography\\MachineGuid")
-    ).toBeInTheDocument();
+    expect(await screen.findByText(/HKLM\\SOFTWARE\\Microsoft\\Cryptography\\MachineGuid/)).toBeInTheDocument();
+  });
+
+  it("says what the rotation is for and that each launch can look like a new device", async () => {
+    renderTab();
+    expect(await screen.findAllByText(/does not inherit this PC's previous identity/)).toHaveLength(2);
+    expect(screen.getAllByText(/look like a new device to Roblox and raise the chance of a lock/)).toHaveLength(2);
   });
 });
 

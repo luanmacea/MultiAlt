@@ -17,11 +17,13 @@ import { MONO_GOOGLE_PRESETS, SANS_GOOGLE_PRESETS, googlePresetToSpec, type Font
 import type { ThemeData, ThemeFontSpec } from "../../types";
 import { IS_PRO_BUILD } from "../../pro/edition";
 import { GradientLockedRow } from "../../pro/gradient/GradientLockedRow";
+import { BackgroundLockedRow } from "../../pro/background/BackgroundLockedRow";
 import { Button } from "../ui/Button";
 import { ColorRow } from "../ui/ColorRow";
 import { Select } from "../ui/Select";
 import { ToggleRow } from "../ui/ToggleRow";
 import { PageShell } from "./PageShell";
+import { MotionSection } from "./theme/MotionSection";
 
 /*
  * Theme page: every color, the accent, the fonts and the gallery at once, with
@@ -34,6 +36,10 @@ import { PageShell } from "./PageShell";
 // at compile time and the import disappears from the bundle.
 const ProGradientSection = IS_PRO_BUILD
   ? lazy(() => Promise.resolve({} as Record<string, import("react").ComponentType<any> & ((...args: any[]) => any) & Record<string, any>>).then((m) => ({ default: m.GradientThemeSection })))
+  : null;
+
+const ProBackgroundSection = IS_PRO_BUILD
+  ? lazy(() => Promise.resolve({} as Record<string, import("react").ComponentType<any> & ((...args: any[]) => any) & Record<string, any>>).then((m) => ({ default: m.BackgroundThemeSection })))
   : null;
 
 interface CustomPreset {
@@ -233,6 +239,20 @@ function ThemePreview() {
         </div>
       </div>
     </aside>
+  );
+}
+
+function LockedBackgroundSection() {
+  const t = useText();
+  return (
+    <section className="th-section" aria-labelledby="theme-background-heading" data-testid="theme-background-section">
+      <div className="th-section-head">
+        <h2 id="theme-background-heading" className="th-heading">
+          {t("Background image")}
+        </h2>
+      </div>
+      <BackgroundLockedRow />
+    </section>
   );
 }
 
@@ -618,6 +638,16 @@ export function ThemePage({ active, onLeave }: { active: boolean; onLeave: () =>
           ) : (
             <LockedGradientSection />
           )}
+
+          {ProBackgroundSection ? (
+            <Suspense fallback={null}>
+              <ProBackgroundSection theme={draft} onMatchAccent={(color: any) => edit({ accent_color: color })} />
+            </Suspense>
+          ) : (
+            <LockedBackgroundSection />
+          )}
+
+          <MotionSection />
 
           <div className="th-groups" data-tour="theme-colors">
             <Category title="Accounts">

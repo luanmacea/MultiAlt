@@ -193,6 +193,27 @@ describe("useSettings", () => {
       expect(events[0].detail).toMatchObject({ message: "Settings saved", tone: "success" });
     });
 
+    // A barra lateral lê as settings da store (ponto verde do Discord alerts): quem grava por uma instância própria
+    // do hook avisa a store por este evento, senão ela fica com o valor velho.
+    it("tells the app which values were written, through ram-settings-written", async () => {
+      vi.useFakeTimers();
+      const events: CustomEvent[] = [];
+      const listener = (e: Event) => events.push(e as CustomEvent);
+      window.addEventListener("ram-settings-written", listener);
+
+      const { result } = renderHook(() => useSettings());
+      await act(async () => {
+        await result.current.set("Webhook", "Enabled", "false");
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(160);
+      });
+
+      window.removeEventListener("ram-settings-written", listener);
+      expect(events).toHaveLength(1);
+      expect(events[0].detail).toEqual({ writes: [{ section: "Webhook", key: "Enabled", value: "false" }] });
+    });
+
     it("does not announce anything when nothing was pending", async () => {
       vi.useFakeTimers();
       const events: Event[] = [];

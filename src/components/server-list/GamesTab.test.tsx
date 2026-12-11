@@ -105,7 +105,9 @@ describe("GamesTab — ações do card", () => {
   it("o Tab sai do card e entra nas ações dele", async () => {
     await renderGames();
 
-    // Depois do campo de busca, o card; depois do card, as ações dele.
+    // Depois do campo de busca, os botões Grid e Genre; depois deles o card; depois do card, as ações dele.
+    await userEvent.tab();
+    await userEvent.tab();
     await userEvent.tab();
     await userEvent.tab();
     expect(document.activeElement).toHaveAccessibleName("Jailbreak");

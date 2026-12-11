@@ -303,7 +303,22 @@ async fn check_account_report(
     fresh: Option<bool>,
 ) -> Result<AccountReport, String> {
     let _guard = try_begin_report(user_id)?;
-    build_account_report(state.inner(), Some(&app), user_id, api::http_client::client(), fresh.unwrap_or(true)).await
+    report_task(state.inner(), Some(&app), user_id, api::http_client::client(), fresh.unwrap_or(true)).await
+}
+
+/// A tarefa que o comando espera. O Tauri copia a tarefa do comando inteira na
+/// pilha do thread PRINCIPAL (1 MB) ao começar o comando; o relatório faz doze
+/// pedidos juntos e passava de 200 KB, o que derrubava o app ao abrir o painel
+/// de uma conta (STACK OVERFLOW, 08/12/2026). Na caixa, o que fica na pilha é
+/// só o ponteiro.
+fn report_task<'a>(
+    state: &'a AccountStore,
+    app: Option<&'a tauri::AppHandle>,
+    user_id: i64,
+    client: reqwest::Client,
+    fresh: bool,
+) -> impl std::future::Future<Output = Result<AccountReport, String>> + Send + 'a {
+    Box::pin(build_account_report(state, app, user_id, client, fresh))
 }
 
 #[cfg(test)]
@@ -312,6 +327,17 @@ mod account_report_tests {
     use crate::api::endpoints::test_support::{cookie_of, mock_path, mock_server};
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, ResponseTemplate};
+
+    /// O app caiu (0xc00000fd) ao abrir o painel de uma conta: a tarefa do
+    /// relatório tinha ~233 KB e o Tauri a copia na pilha de 1 MB do thread
+    /// principal. A tarefa que o comando espera tem que ser pequena.
+    #[test]
+    fn the_report_task_is_small_enough_for_the_main_thread_stack() {
+        let store = temp_store("size");
+        let task = report_task(&store, None, 1, api::http_client::client(), true);
+        let size = std::mem::size_of_val(&task);
+        assert!(size <= 4 * 1024, "the report task is {size} bytes on the stack");
+    }
 
     fn temp_store(tag: &str) -> AccountStore {
         crypto::init();

@@ -259,6 +259,24 @@ fn botting_alts_to_close(user_ids: &[i64], player_user_ids: &HashSet<i64>) -> Ve
 
 #[cfg(target_os = "windows")]
 impl BottingConfig {
+    /// This configuration as the file of the last start keeps it. Running it
+    /// again gives the same session (the values are already clamped).
+    fn to_saved(&self) -> data::botting_last::SavedRejoin {
+        data::botting_last::SavedRejoin {
+            user_ids: self.user_ids.clone(),
+            player_user_ids: self.user_ids.iter().copied().filter(|id| self.player_user_ids.contains(id)).collect(),
+            place_id: self.place_id,
+            job_id: self.job_id.clone(),
+            launch_data: self.launch_data.clone(),
+            interval_minutes: self.interval_minutes as i64,
+            interval_max_minutes: self.interval_max_minutes as i64,
+            launch_delay_seconds: self.launch_delay_seconds as i64,
+            launch_delay_max_seconds: self.launch_delay_max_seconds as i64,
+            player_grace_minutes: self.player_grace_minutes as i64,
+            adopt_running: self.adopt_running,
+        }
+    }
+
     /// A fresh draw for each rejoin, in whole minutes.
     fn roll_interval_ms(&self) -> i64 {
         let span = random_timing::Span::new(self.interval_minutes, Some(self.interval_max_minutes));
@@ -358,7 +376,8 @@ async fn launch_account_for_cycle(
         .get_all()?
         .into_iter()
         .find(|a| a.user_id == user_id)
-        .map(|a| a.fields)
+        // Com os padrões do grupo da conta por baixo (group_defaults.rs).
+        .map(|a| data::accounts::effective_account_fields(&a, &settings))
         .unwrap_or_default();
     let overrides = account_client_overrides(&fields);
     let start_minimized = overrides
@@ -387,7 +406,7 @@ async fn launch_account_for_cycle(
     let job = resolve_launch_job(job_id, false, "");
 
     if multi_roblox_on {
-        if let Some(notice) = ensure_multi_roblox_enabled(close_for_multi, reserve_event, None).await? {
+        if let Some(notice) = ensure_multi_roblox_enabled(close_for_multi, reserve_event, None, QuestionOwner::Pc).await? {
             emit_launch_log(app, user_id, "warn", "multi-roblox", multi_roblox_notice_log(notice));
         }
     } else {
@@ -416,7 +435,10 @@ async fn launch_account_for_cycle(
     // worth another try, 4 s more each time.
     let mut ticket = None;
     let mut ticket_error = String::new();
-    for attempt in 1..=5u64 {
+    // Até 5 tentativas no 429 — menos com o limite de tentativas.
+    let retry_limit = launch_retry_limit(&settings);
+    let attempts = rejoin_ticket_attempts(retry_limit);
+    for attempt in 1..=attempts {
         let result = run_with_session_retry(account_store.inner(), user_id, |cookie| async move {
             api::auth::get_auth_ticket(&cookie).await
         })
@@ -426,8 +448,19 @@ async fn launch_account_for_cycle(
                 ticket = Some(value);
                 break;
             }
+            Err(e) if api::auth::is_plain_ticket_refusal(&e) => {
+                // 403 seco: nova tentativa com token novo, sem refresh.
+                let retries = ticket_403_retries(retry_limit);
+                match recover_ticket_403(app, account_store.inner(), user_id, e, retries, botting_launch_cancelled).await {
+                    Ok(value) => {
+                        ticket = Some(value);
+                    }
+                    Err(e) => ticket_error = e,
+                }
+                break;
+            }
             Err(e) => {
-                let try_again = attempt < 5 && is_429_related_error(&e);
+                let try_again = attempt < attempts && is_429_related_error(&e);
                 ticket_error = e;
                 if !try_again {
                     break;
@@ -452,6 +485,7 @@ async fn launch_account_for_cycle(
     // The shared XML is patched last, right before the spawn, so no open
     // client gets the time to write over it.
     let window = patch_client_settings_for_launch(&settings, profile, overrides.as_ref(), Some(&client_dir));
+    warn_client_settings_not_applied(app, user_id, &window);
 
     clear_roblox_sign_in_before_launch(app, &settings, user_id);
     let pids_before = windows::get_roblox_pids();
@@ -464,6 +498,7 @@ async fn launch_account_for_cycle(
         private_join.link_code.as_str(),
     );
     let job_text = job.job_id.as_str();
+    let fallbacks_before = windows::protocol_fallback_count();
     let spawned = match old_join {
         true => windows::launch_old_join_from(&client_dir, &ticket, place, job_text, launch_data, false, vip, access, link, teleport),
         false => {
@@ -471,6 +506,9 @@ async fn launch_account_for_cycle(
             windows::launch_url(&url).await
         }
     };
+    if windows::protocol_fallback_count() != fallbacks_before && spawned.is_ok() {
+        warn_player_protocol_fallback(app, user_id);
+    }
     if let Err(e) = spawned {
         return Err(format!("Launch failed: {e}"));
     }
@@ -617,6 +655,44 @@ fn botting_report_attempt(app: &tauri::AppHandle, user_id: i64, result: &Result<
     }
 }
 
+/// Limite de tentativas (`General.LaunchRetryLimit`, commands/launch_retry.rs):
+/// a conta que falhou `failures` vezes seguidas sai do ciclo como
+/// "disconnected" (o mesmo estado do Disconnect; "Restart loop" a traz de
+/// volta), com a linha no log. Sem limite (o padrão), nunca. `true`: desistiu.
+#[cfg(target_os = "windows")]
+fn botting_give_up_if_limit(
+    app: &tauri::AppHandle,
+    session: &BottingSession,
+    user_id: i64,
+    failures: u32,
+    error: &str,
+) -> bool {
+    let limit = launch_retry_limit(&app.state::<SettingsStore>());
+    if !retry_limit_reached(failures, limit) {
+        return false;
+    }
+    let has_client = platform::windows::tracker().get_pid(user_id).is_some();
+    botting_edit(session, user_id, |a| {
+        a.disconnected = true;
+        a.phase = if has_client { "disconnected-running" } else { "disconnected" };
+        a.next_restart_at_ms = None;
+        a.last_error = Some(error.to_string());
+    });
+    emit_launch_log(
+        app,
+        user_id,
+        "error",
+        "rejoin",
+        log_msg!(
+            "Stopped trying after {{attempts}} attempts in a row (retry limit {{limit}}). Use Restart loop to try again: {{reason}}",
+            attempts = failures,
+            limit = limit,
+            reason = error.to_string()
+        ),
+    );
+    true
+}
+
 /// Books the result of a launch attempt on the account, reports it and pushes
 /// the status. `kept_schedule`: the rejoin time saved by "Restart client".
 #[cfg(target_os = "windows")]
@@ -655,6 +731,10 @@ fn botting_settle_attempt(
                 a.retry_count = a.retry_count.saturating_add(1);
                 attempt = a.retry_count;
             });
+            if found && botting_give_up_if_limit(app, session, user_id, attempt, e) {
+                emit_botting_status(app);
+                return;
+            }
             if found {
                 let backoff = backoff_delay_seconds(cfg.retry_base_seconds, attempt, cfg.retry_max) as i64;
                 let seconds = if rate_limited {
@@ -697,9 +777,13 @@ async fn botting_close_own_client(app: &tauri::AppHandle, session: &BottingSessi
         a.retry_count = a.retry_count.saturating_add(1);
         attempt = a.retry_count;
     });
+    let message = format!("Previous Roblox instance did not close before relaunch{pid_hint}");
+    if botting_give_up_if_limit(app, session, uid, attempt, &message) {
+        emit_botting_status(app);
+        return false;
+    }
     let seconds =
         botting_close_failure_delay_seconds(cfg.retry_base_seconds, attempt, cfg.retry_max, cfg.launch_delay_seconds);
-    let message = format!("Previous Roblox instance did not close before relaunch{pid_hint}");
     botting_edit(session, uid, |a| {
         a.phase = "retry-backoff";
         a.last_error = Some(message);
@@ -1003,6 +1087,50 @@ async fn start_botting_mode(
     interval_max_minutes: Option<i64>,
     launch_delay_max_seconds: Option<i64>,
 ) -> Result<BottingStatusPayload, String> {
+    let wanted = data::botting_last::SavedRejoin {
+        user_ids,
+        player_user_ids,
+        place_id,
+        job_id,
+        launch_data,
+        interval_minutes,
+        interval_max_minutes: interval_max_minutes.unwrap_or(0),
+        launch_delay_seconds,
+        launch_delay_max_seconds: launch_delay_max_seconds.unwrap_or(0),
+        player_grace_minutes,
+        adopt_running: adopt_running.unwrap_or(false),
+    };
+    start_botting_with(app, ini.inner(), wanted, false).await
+}
+
+/// The whole start, shared by the screen's command and the phone. With
+/// `only_if_idle` (the phone) a running session is never replaced: starting
+/// stops the previous one, and the phone must not end a session it did not
+/// begin. On success the configuration is saved as the last one (Q10).
+#[cfg(target_os = "windows")]
+async fn start_botting_with(
+    app: tauri::AppHandle,
+    ini: &SettingsStore,
+    wanted: data::botting_last::SavedRejoin,
+    only_if_idle: bool,
+) -> Result<BottingStatusPayload, String> {
+    let data::botting_last::SavedRejoin {
+        user_ids,
+        player_user_ids,
+        place_id,
+        job_id,
+        launch_data,
+        interval_minutes,
+        interval_max_minutes,
+        launch_delay_seconds,
+        launch_delay_max_seconds,
+        player_grace_minutes,
+        adopt_running,
+    } = wanted;
+    let (interval_max_minutes, launch_delay_max_seconds, adopt_running) = (Some(interval_max_minutes), Some(launch_delay_max_seconds), Some(adopt_running));
+    if only_if_idle && BOTTING_MANAGER.get_session().is_some() {
+        return Err("Auto Rejoin is already running".to_string());
+    }
     let selection = botting_selection(user_ids)?;
     if place_id <= 0 {
         return Err("Place ID must be greater than 0".to_string());
@@ -1053,6 +1181,8 @@ async fn start_botting_mode(
         player_grace_minutes: resolve_player_grace_minutes(player_grace_minutes, default_grace),
         adopt_running: adopt_running.unwrap_or(false),
     };
+    // The last start, as the session really runs it: the phone reuses exactly this.
+    data::botting_last::save(&data::settings::get_runtime_data_dir(), &config.to_saved());
     let session = BottingSession {
         id: BOTTING_MANAGER.next_session_id(),
         stop_flag: Arc::new(AtomicBool::new(false)),
@@ -1085,15 +1215,40 @@ async fn start_botting_mode(
 #[cfg(target_os = "windows")]
 #[tauri::command]
 async fn stop_botting_mode(app: tauri::AppHandle, close_bot_accounts: bool) -> Result<(), String> {
+    stop_botting_with(app, close_bot_accounts, None).await.map_err(|_| "Auto Rejoin was not stopped".to_string())
+}
+
+/// The whole stop, shared by the screen's command and the phone. With `only_if`
+/// (the phone) the session is stopped only when **every** account in it passes;
+/// otherwise nothing is stopped and nothing is closed (`Err`). The check, the
+/// stop switch and the list of alts to close are all read under the session's
+/// own lock, so an account added from the PC cannot slip in between.
+#[cfg(target_os = "windows")]
+async fn stop_botting_with(app: tauri::AppHandle, close_bot_accounts: bool, only_if: Option<&(dyn Fn(i64) -> bool + Sync)>) -> Result<(), ()> {
     let Some(session) = BOTTING_MANAGER.get_session() else {
         let _ = app.emit("botting-stopped", serde_json::json!({}));
         emit_botting_status(&app);
         return Ok(());
     };
-    session.stop_flag.store(true, Ordering::SeqCst);
-    let alts = match (close_bot_accounts, session.config.lock()) {
-        (true, Ok(cfg)) => botting_alts_to_close(&cfg.user_ids, &cfg.player_user_ids),
-        _ => Vec::new(),
+    let alts = match session.config.lock() {
+        Ok(cfg) => {
+            if only_if.is_some_and(|ok| !cfg.user_ids.iter().all(|id| ok(*id))) {
+                return Err(());
+            }
+            session.stop_flag.store(true, Ordering::SeqCst);
+            if close_bot_accounts {
+                botting_alts_to_close(&cfg.user_ids, &cfg.player_user_ids)
+            } else {
+                Vec::new()
+            }
+        }
+        Err(_) => {
+            if only_if.is_some() {
+                return Err(());
+            }
+            session.stop_flag.store(true, Ordering::SeqCst);
+            Vec::new()
+        }
     };
     if BOTTING_MANAGER.get_session().is_some_and(|s| s.id == session.id) {
         BOTTING_MANAGER.replace_session(None);

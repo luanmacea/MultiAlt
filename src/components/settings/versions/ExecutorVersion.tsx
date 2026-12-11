@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Check, Copy } from "lucide-react";
 import { useTr } from "../../../i18n/text";
@@ -8,7 +8,10 @@ import { Select } from "../../ui/Select";
 import { SettingRow } from "../settingsLayout";
 import { shortHash, type VersionEntry } from "./versionsShared";
 
-/** Um executor da lista do weao.xyz (`versions_executor_list`) e a build do Roblox em que ele roda. */
+/**
+ * Um executor da lista de terceiros (`versions_executor_list`) e a build do Roblox em que ele roda. A lista só é pedida
+ * quando a pessoa clica para carregá-la (decisão do dono, 09/12/2026): abrir Settings › Versions não fala com ela.
+ */
 export interface ExecutorChoice {
   name: string;
   versionHash: string;
@@ -24,7 +27,7 @@ export const EXECUTOR_KEYS = {
 } as const;
 
 /**
- * O executor escolhido mudou de build desde a escolha (o weao.xyz manda outra) e ainda não se perguntou sobre esta:
+ * O executor escolhido mudou de build desde a escolha (a lista carregada manda outra) e ainda não se perguntou sobre esta:
  * a tela oferece trocar uma vez (ideia 75: nunca em silêncio a cada launch, como o Claudestrap).
  */
 export function executorChange(
@@ -109,26 +112,24 @@ export function ExecutorVersion({
   const [done, setDone] = useState<VersionEntry | null>(null);
   const [executors, setExecutors] = useState<ExecutorChoice[] | null>(null);
   const [listFailed, setListFailed] = useState(false);
+  const [listLoading, setListLoading] = useState(false);
   const [note, setNote] = useState<string | null>(null);
 
-  // A lista do weao.xyz. Fora do ar: fica o campo de colar o hash (ideia 75).
-  useEffect(() => {
-    if (!settings) return;
-    let alive = true;
-    invoke<ExecutorChoice[]>("versions_executor_list")
-      .then((list) => {
-        if (!alive) return;
-        const valid = Array.isArray(list) ? list.filter((e) => e && typeof e.name === "string" && executorVersionHash(e.versionHash ?? "")) : [];
-        setExecutors(valid);
-        setListFailed(valid.length === 0);
-      })
-      .catch(() => {
-        if (alive) setListFailed(true);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [settings]);
+  // A lista de terceiros, só pelo clique (nunca ao montar). Fora do ar: fica o campo de colar o hash (ideia 75).
+  async function loadExecutors() {
+    setListLoading(true);
+    setListFailed(false);
+    try {
+      const list = await invoke<ExecutorChoice[]>("versions_executor_list");
+      const valid = Array.isArray(list) ? list.filter((e) => e && typeof e.name === "string" && executorVersionHash(e.versionHash ?? "")) : [];
+      setExecutors(valid);
+      setListFailed(valid.length === 0);
+    } catch {
+      setListFailed(true);
+    } finally {
+      setListLoading(false);
+    }
+  }
 
   const savedName = settings?.get("Versions", EXECUTOR_KEYS.name, "") ?? "";
   const savedHash = settings?.get("Versions", EXECUTOR_KEYS.hash, "") ?? "";
@@ -219,6 +220,13 @@ export function ExecutorVersion({
       control={null}
       below={
         <div className="ver-executor">
+          {settings && list.length === 0 ? (
+            <div className="ver-executor-row">
+              <Button size="sm" variant="ghost" disabled={listLoading} onClick={() => void loadExecutors()}>
+                {listLoading ? t("Loading...") : t("Load the executor list")}
+              </Button>
+            </div>
+          ) : null}
           {list.length > 0 ? (
             <div className="ver-executor-row">
               <Select

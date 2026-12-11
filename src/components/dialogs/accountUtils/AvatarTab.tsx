@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { lazy, Suspense, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useStore } from "../../../store";
 import { useTr } from "../../../i18n/text";
@@ -7,7 +7,41 @@ import { accountLabel } from "../../../utils/accountName";
 import { DialogSection } from "../../ui/Dialog";
 import { UtilButton } from "../../ui/UtilButton";
 import { UtilInput } from "../../ui/UtilInput";
+import { Button } from "../../ui/Button";
+import { IS_PRO_BUILD } from "../../../pro/edition";
+import { proFeature, type ProFeatureCode } from "../../../pro/catalog";
+import { openUpgradeDialog } from "../../../pro/upgradeDialogState";
 import { errorToastText, validateAvatarJson } from "./helpers";
+
+// Guarda-roupa e código de roupa: PRO desde 05/12/2026 (decisão do dono). Só a
+// build PRO carrega as seções de verdade; a grátis mostra as duas travadas, com
+// o selo ao lado do nome (nunca escondidas).
+const AvatarWardrobe = IS_PRO_BUILD
+  ? lazy(() => Promise.resolve({} as Record<string, import("react").ComponentType<any> & ((...args: any[]) => any) & Record<string, any>>).then((m) => ({ default: m.AvatarWardrobe })))
+  : null;
+const OutfitCodeSection = IS_PRO_BUILD
+  ? lazy(() => Promise.resolve({} as Record<string, import("react").ComponentType<any> & ((...args: any[]) => any) & Record<string, any>>).then((m) => ({ default: m.OutfitCodeSection })))
+  : null;
+
+/**
+ * Uma seção PRO da aba Avatar na build grátis, no lugar dela: o mesmo título,
+ * com o selo, a descrição do catálogo e o caminho do upgrade. Não chama nada.
+ */
+function LockedAvatarSection({ title, feature }: { title: string; feature: ProFeatureCode }) {
+  const t = useTr();
+  return (
+    <DialogSection title={title} proFeature={feature}>
+      <div className="dlg-stack" data-testid={`pro-locked-${feature}`} data-pro-locked={feature}>
+        <p className="dlg-note">{t(proFeature(feature).description)}</p>
+        <div className="dlg-inline">
+          <Button size="sm" variant="tinted" onClick={() => openUpgradeDialog(feature)}>
+            {t("Unlock with PRO")}
+          </Button>
+        </div>
+      </div>
+    </DialogSection>
+  );
+}
 
 interface Outfit {
   id: number;
@@ -30,6 +64,9 @@ export function AvatarTab({ account, children }: { account: Account; children?: 
   const [pickedOutfit, setPickedOutfit] = useState<number | null>(null);
   const [busy, setBusy] = useState<"load" | "wear" | "json" | null>(null);
   const [json, setJson] = useState("");
+  // Build PRO sem key válida: o backend recusou, a seção passa a aparecer travada.
+  const [lockedByLicence, setLockedByLicence] = useState<ProFeatureCode[]>([]);
+  const lock = (feature: ProFeatureCode) => setLockedByLicence((cur) => (cur.includes(feature) ? cur : [...cur, feature]));
 
   const jsonError = validateAvatarJson(json, t);
 
@@ -136,6 +173,22 @@ export function AvatarTab({ account, children }: { account: Account; children?: 
             ))}
         </div>
       </DialogSection>
+
+      {AvatarWardrobe && !lockedByLicence.includes("avatar_wardrobe") ? (
+        <Suspense fallback={null}>
+          <AvatarWardrobe account={account} onLocked={() => lock("avatar_wardrobe")} />
+        </Suspense>
+      ) : (
+        <LockedAvatarSection title="Wardrobe" feature="avatar_wardrobe" />
+      )}
+
+      {OutfitCodeSection && !lockedByLicence.includes("outfit_codes") ? (
+        <Suspense fallback={null}>
+          <OutfitCodeSection account={account} onLocked={() => lock("outfit_codes")} />
+        </Suspense>
+      ) : (
+        <LockedAvatarSection title="Outfit code" feature="outfit_codes" />
+      )}
 
       <DialogSection title="Avatar as JSON">
         <div className="dlg-stack">

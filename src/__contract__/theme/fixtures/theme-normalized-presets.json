@@ -651,5 +651,201 @@
         ]
       }
     }
+  },
+  "forest": {
+    "accounts_background": "#0F1A14",
+    "accounts_foreground": "#E3F2E8",
+    "buttons_background": "#1F3A2B",
+    "buttons_foreground": "#D7F5E1",
+    "buttons_border": "#2F5A42",
+    "toggle_on_background": "#22C55E",
+    "toggle_off_background": "#2F4A3A",
+    "toggle_knob_background": "#FFFFFF",
+    "forms_background": "#0B140F",
+    "forms_foreground": "#DDEFE3",
+    "textboxes_background": "#0A120D",
+    "textboxes_foreground": "#DDEFE3",
+    "textboxes_border": "#27493A",
+    "label_background": "#0B140F",
+    "label_foreground": "#8FB8A0",
+    "label_transparent": true,
+    "dark_top_bar": true,
+    "show_headers": true,
+    "light_images": false,
+    "button_style": "Flat",
+    "accent_color": "#4ADE80",
+    "font_sans": {
+      "source": "system",
+      "family": "Figtree Variable",
+      "fallbacks": [
+        "Figtree",
+        "system-ui",
+        "-apple-system",
+        "Segoe UI",
+        "sans-serif"
+      ]
+    },
+    "font_mono": {
+      "source": "google",
+      "family": "JetBrains Mono",
+      "fallbacks": [
+        "Cascadia Code",
+        "Consolas",
+        "monospace"
+      ],
+      "google": {
+        "weights": [
+          400,
+          500
+        ]
+      }
+    }
+  },
+  "midnight": {
+    "accounts_background": "#0D1024",
+    "accounts_foreground": "#E6E8FF",
+    "buttons_background": "#1E2352",
+    "buttons_foreground": "#E6E8FF",
+    "buttons_border": "#343B87",
+    "toggle_on_background": "#818CF8",
+    "toggle_off_background": "#3A3F6B",
+    "toggle_knob_background": "#FFFFFF",
+    "forms_background": "#080A1A",
+    "forms_foreground": "#E6E8FF",
+    "textboxes_background": "#060815",
+    "textboxes_foreground": "#E6E8FF",
+    "textboxes_border": "#2A3070",
+    "label_background": "#080A1A",
+    "label_foreground": "#9AA3E0",
+    "label_transparent": true,
+    "dark_top_bar": true,
+    "show_headers": true,
+    "light_images": false,
+    "button_style": "Popup",
+    "accent_color": "#818CF8",
+    "font_sans": {
+      "source": "system",
+      "family": "Figtree Variable",
+      "fallbacks": [
+        "Figtree",
+        "system-ui",
+        "-apple-system",
+        "Segoe UI",
+        "sans-serif"
+      ]
+    },
+    "font_mono": {
+      "source": "google",
+      "family": "JetBrains Mono",
+      "fallbacks": [
+        "Cascadia Code",
+        "Consolas",
+        "monospace"
+      ],
+      "google": {
+        "weights": [
+          400,
+          500
+        ]
+      }
+    }
+  },
+  "ember": {
+    "accounts_background": "#1C1210",
+    "accounts_foreground": "#FFEDE3",
+    "buttons_background": "#3A1F18",
+    "buttons_foreground": "#FFE8DA",
+    "buttons_border": "#5C3326",
+    "toggle_on_background": "#FB923C",
+    "toggle_off_background": "#4A2E24",
+    "toggle_knob_background": "#FFFFFF",
+    "forms_background": "#140B09",
+    "forms_foreground": "#FFEDE3",
+    "textboxes_background": "#100807",
+    "textboxes_foreground": "#FFEDE3",
+    "textboxes_border": "#4F2B20",
+    "label_background": "#140B09",
+    "label_foreground": "#D9A98F",
+    "label_transparent": true,
+    "dark_top_bar": true,
+    "show_headers": true,
+    "light_images": false,
+    "button_style": "Flat",
+    "accent_color": "#FB923C",
+    "font_sans": {
+      "source": "system",
+      "family": "Figtree Variable",
+      "fallbacks": [
+        "Figtree",
+        "system-ui",
+        "-apple-system",
+        "Segoe UI",
+        "sans-serif"
+      ]
+    },
+    "font_mono": {
+      "source": "google",
+      "family": "JetBrains Mono",
+      "fallbacks": [
+        "Cascadia Code",
+        "Consolas",
+        "monospace"
+      ],
+      "google": {
+        "weights": [
+          400,
+          500
+        ]
+      }
+    }
+  },
+  "mono": {
+    "accounts_background": "#000000",
+    "accounts_foreground": "#F5F5F5",
+    "buttons_background": "#1A1A1A",
+    "buttons_foreground": "#FFFFFF",
+    "buttons_border": "#3A3A3A",
+    "toggle_on_background": "#E5E5E5",
+    "toggle_off_background": "#3A3A3A",
+    "toggle_knob_background": "#000000",
+    "forms_background": "#000000",
+    "forms_foreground": "#F5F5F5",
+    "textboxes_background": "#0A0A0A",
+    "textboxes_foreground": "#F5F5F5",
+    "textboxes_border": "#333333",
+    "label_background": "#000000",
+    "label_foreground": "#A3A3A3",
+    "label_transparent": true,
+    "dark_top_bar": true,
+    "show_headers": true,
+    "light_images": false,
+    "button_style": "Standard",
+    "accent_color": "#E5E5E5",
+    "font_sans": {
+      "source": "system",
+      "family": "Figtree Variable",
+      "fallbacks": [
+        "Figtree",
+        "system-ui",
+        "-apple-system",
+        "Segoe UI",
+        "sans-serif"
+      ]
+    },
+    "font_mono": {
+      "source": "google",
+      "family": "JetBrains Mono",
+      "fallbacks": [
+        "Cascadia Code",
+        "Consolas",
+        "monospace"
+      ],
+      "google": {
+        "weights": [
+          400,
+          500
+        ]
+      }
+    }
   }
 }

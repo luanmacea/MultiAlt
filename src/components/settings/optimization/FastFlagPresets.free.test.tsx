@@ -8,13 +8,13 @@ import { resolve } from "node:path";
 
 vi.mock("../../../store", async () => (await import("../../../test-utils/renderWithStore")).storeModuleMock());
 vi.mock("@tauri-apps/api/core", async () => (await import("../../../test-utils/tauriMocks")).tauriCoreMock());
-// A build grátis (14/11/2026): os padrões prontos de FastFlags
-// (`fastflag_presets`) são PRO. Os cartões aparecem no lugar, travados, e os
-// menus "Or pick each one" continuam grátis.
+// A build grátis: os padrões prontos de FastFlags são grátis desde 05/12/2026
+// (foram PRO de 14/11 a 05/12), com a prévia das mudanças antes de gravar.
 vi.mock("../../../pro/edition", () => ({ IS_PRO_BUILD: false }));
 vi.mock("../../../pro/upgradeDialogState", () => ({ openUpgradeDialog: vi.fn() }));
 
 import { OptimizationTab } from "../OptimizationTab";
+import { PerformanceTab } from "../PerformanceTab";
 import { openUpgradeDialog } from "../../../pro/upgradeDialogState";
 import { useSettings } from "../../../hooks/useSettings";
 import { setStore } from "../../../test-utils/renderWithStore";
@@ -32,7 +32,7 @@ function Harness() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   if (!s.loaded) return <div>Loading settings...</div>;
-  return <OptimizationTab s={s} />;
+  return <><OptimizationTab s={s} /><PerformanceTab s={s} /></>;
 }
 
 const fastFlagWrites = () =>
@@ -50,42 +50,74 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("Ready-made FastFlag profiles in the free build", () => {
-  it("shows the three cards in place, locked, with the PRO badge and their descriptions", async () => {
+  it("shows the three cards with their + and no PRO badge (free since 05/12/2026)", async () => {
     render(<Harness />);
-    const locked = await screen.findByTestId("pro-locked-fastflag-presets");
-    expect(locked).toHaveAttribute("data-pro-locked", "fastflag_presets");
-    const row = screen.getByText("Ready-made profiles").closest(".set-row") as HTMLElement;
-    expect(within(row).getByTestId("pro-badge")).toHaveAttribute("data-pro-feature", "fastflag_presets");
+    const row = (await screen.findByText("Ready-made profiles")).closest(".set-row") as HTMLElement;
+    expect(within(row).queryByTestId("pro-badge")).toBeNull();
+    expect(screen.queryByTestId("pro-locked-fastflag-presets")).toBeNull();
     for (const [id, name] of [
       ["nuke", "Nuke rendering"],
       ["fps", "More FPS"],
       ["memory", "Less video memory"],
     ]) {
-      const card = within(locked).getByTestId(`fastflag-preset-${id}`);
+      const card = within(row).getByTestId(`fastflag-preset-${id}`);
       expect(card).toHaveTextContent(name);
       expect(card.querySelector(".set-tile-hint")?.textContent?.length ?? 0).toBeGreaterThan(20);
-      // Nada de "+": o botão do cartão é o cadeado do upgrade.
-      expect(within(card).queryByRole("button", { name: `Add ${name}` })).toBeNull();
-      expect(within(card).getByRole("button", { name: `Unlock with PRO: ${name}` })).toBeInTheDocument();
+      expect(within(card).getByTestId(`fastflag-preset-add-${id}`)).toBeInTheDocument();
     }
-    // O "+" de verdade (só PRO) não está na tela.
-    expect(document.querySelector('[data-testid^="fastflag-preset-add-"]')).toBeNull();
+    expect(openUpgradeDialog).not.toHaveBeenCalled();
   });
 
-  it("opens the upgrade dialog and never adds flags or rewrites what was saved", async () => {
+  it("shows every flag that changes, old to new, and Cancel writes nothing", async () => {
     render(<Harness />);
-    const locked = await screen.findByTestId("pro-locked-fastflag-presets");
-    await userEvent.click(within(locked).getByRole("button", { name: "Unlock with PRO: Nuke rendering" }));
-    expect(openUpgradeDialog).toHaveBeenLastCalledWith("fastflag_presets");
-    vi.mocked(openUpgradeDialog).mockClear();
-    await userEvent.click(within(locked).getByRole("button", { name: "Unlock with PRO" }));
-    expect(openUpgradeDialog).toHaveBeenLastCalledWith("fastflag_presets");
+    await userEvent.click(await screen.findByTestId("fastflag-preset-add-memory"));
+    const dialog = await screen.findByTestId("confirm-changes-dialog");
+    // "Less video memory": duas chaves já estavam (de um "Nuke rendering" antigo), só a MSAA muda.
+    const rows = within(dialog).getAllByRole("listitem");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveTextContent("FIntDebugForceMSAASamples");
+    expect(within(rows[0]).getByTestId("confirm-changes-before")).toHaveTextContent("not set");
+    expect(within(rows[0]).getByTestId("confirm-changes-after")).toHaveTextContent("0");
+    await userEvent.click(within(dialog).getByTestId("confirm-changes-cancel"));
+    await waitFor(() => expect(screen.queryByTestId("confirm-changes-dialog")).toBeNull());
     expect(fastFlagWrites()).toEqual([]);
-    // As chaves que vieram de um padrão continuam no JSON e nos menus.
     expect(screen.getByLabelText("Allowed FastFlags (JSON)")).toHaveValue(SAVED_JSON);
-    expect(within(screen.getByTestId("fastflag-control-textures")).getByRole("button", { name: "Texture quality" })).toHaveTextContent(
-      "Lowest"
+  });
+
+  it("adds the preset's flags only after Apply, keeping the flags already there", async () => {
+    stored = { Optimization: { NormalEnableFastFlags: "false", NormalFastFlagsJson: SAVED_JSON } };
+    render(<Harness />);
+    await userEvent.click(await screen.findByTestId("fastflag-preset-add-fps"));
+    const dialog = await screen.findByTestId("confirm-changes-dialog");
+    expect(fastFlagWrites()).toEqual([]);
+    const labels = within(dialog).getAllByRole("listitem").map((li) => li.textContent ?? "");
+    // O nome da tela, não a chave do INI (auditoria de 05/12/2026).
+    expect(labels.some((l) => l.includes("Use allowed FastFlags"))).toBe(true);
+    expect(labels.some((l) => l.includes("NormalEnableFastFlags"))).toBe(false);
+    expect(labels.some((l) => l.includes("DFFlagDebugPauseVoxelizer"))).toBe(true);
+    await userEvent.click(within(dialog).getByTestId("confirm-changes-apply"));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("update_setting", {
+        section: "Optimization",
+        key: "NormalEnableFastFlags",
+        value: "true",
+      })
     );
+    const saved = fastFlagWrites()
+      .filter((c) => (c[1] as { key: string }).key === "NormalFastFlagsJson")
+      .map((c) => JSON.parse((c[1] as { value: string }).value))
+      .pop();
+    expect(saved).toEqual({
+      DFFlagTextureQualityOverrideEnabled: "True",
+      DFIntTextureQualityOverride: "0",
+      FFlagDebugSkyGray: "True",
+      FIntDebugForceMSAASamples: "0",
+      DFFlagDebugPauseVoxelizer: "True",
+      FIntFRMMinGrassDistance: "0",
+      FIntFRMMaxGrassDistance: "0",
+      FIntGrassMovementReducedMotionFactor: "0",
+    });
+    expect(openUpgradeDialog).not.toHaveBeenCalled();
   });
 
   it("keeps the manual pickers free: a menu still writes its flags", async () => {

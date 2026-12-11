@@ -54,6 +54,11 @@ pub struct LicenseFile {
     /// "teve e hoje está sem", e só o primeiro troca de edição sozinho.
     #[serde(default)]
     pub had_pass: bool,
+    /// O servidor recusou a renovação com `refund_requested` (assinada): a key
+    /// está suspensa por um pedido de reembolso. O PRO trava (modo grátis), o
+    /// passe e os dados ficam, e uma renovação aceita apaga a marca.
+    #[serde(default)]
+    pub refund_hold: bool,
 }
 
 impl LicenseFile {
@@ -136,6 +141,26 @@ pub fn load_checked(dir: &Path) -> (LicenseFile, FileRead) {
     }
 }
 
+/// Tentativas do [`save_retrying`] e a pausa entre elas (~1 s no total).
+const SAVE_ATTEMPTS: u32 = 6;
+const SAVE_PAUSE: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// [`save`] tentando de novo: um antivírus ou indexador segurando o arquivo
+/// por um instante não pode deixar o passe novo só na memória.
+pub fn save_retrying(dir: &Path, file: &LicenseFile) -> Result<(), String> {
+    let mut last = String::new();
+    for attempt in 0..SAVE_ATTEMPTS {
+        match save(dir, file) {
+            Ok(()) => return Ok(()),
+            Err(e) => last = e,
+        }
+        if attempt + 1 < SAVE_ATTEMPTS {
+            std::thread::sleep(SAVE_PAUSE);
+        }
+    }
+    Err(last)
+}
+
 /// Grava com troca atômica (temporário + rename), para um desligamento no
 /// meio não deixar meio arquivo.
 pub fn save(dir: &Path, file: &LicenseFile) -> Result<(), String> {
@@ -172,6 +197,7 @@ mod license_store_tests {
             update_required_for: Some("2.0.0".into()),
             blocked: true,
             had_pass: true,
+            refund_hold: true,
         };
         save(&dir, &file).unwrap();
         assert_eq!(load(&dir), file);

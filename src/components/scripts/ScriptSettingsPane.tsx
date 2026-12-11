@@ -3,6 +3,11 @@ import { Toggle } from "../ui/Toggle.tsx";
 import { SectionLabel } from "../ui/SectionLabel";
 import { SettingsCallout, SettingsDisclosure, SettingsPane } from "../settings/settingsLayout";
 import type { ManagedScript, ScriptPermissions } from "../../scripting/types";
+import { IS_PRO_BUILD } from "../../pro/edition";
+import { ProLockedSetting } from "../../pro/ProLockedSetting";
+
+// The audit text (risk 8 of the phone actions): what leaves the phone, and what the script can still do.
+const PHONE_RUN = { label: "Can run from the phone", description: "A paired phone can start this script by its id. The phone never sends code or a path. The script runs here, in the usual sandbox, with the permissions and trust you gave it, and it can act on any account those permissions reach, not only the ones the phone profile can act on. Off by default. Because of that, only a phone profile that acts on every account can run scripts." };
 
 type PermissionKey = keyof ScriptPermissions;
 
@@ -121,6 +126,17 @@ export function ScriptSettingsPane({
           checked={draft.autoStart}
           onChange={(value) => onDraftChange((prev) => ({ ...prev, autoStart: value }))}
         />
+        {IS_PRO_BUILD ? (
+          <Toggle
+            proFeature="phone_remote"
+            label={PHONE_RUN.label}
+            description={PHONE_RUN.description}
+            checked={draft.canRunFromPhone === true}
+            onChange={(value) => onDraftChange((prev) => ({ ...prev, canRunFromPhone: value }))}
+          />
+        ) : (
+          <ProLockedSetting feature="phone_remote" label={PHONE_RUN.label} description={PHONE_RUN.description} />
+        )}
 
         <SectionLabel description="Effective access is trust mode + permission toggle.">Permissions</SectionLabel>
         {!draft.trusted ? (

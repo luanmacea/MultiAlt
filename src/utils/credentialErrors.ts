@@ -47,9 +47,27 @@ type Translate = (key: string, options?: Record<string, unknown>) => string;
  */
 const PASSWORD_SAVED_FAILED = "password-saved-failed:";
 
+/**
+ * A senha **aleatória** trocou no Roblox e não chegou ao disco
+ * (`random_password_saved_failed_error`, auditoria de 05/12/2026): ninguém a
+ * digitou, então a frase a mostra. Formato `<prefixo><senha>:<erro>`; a senha
+ * gerada nunca tem `:`.
+ */
+const RANDOM_PASSWORD_SAVED_FAILED = "random-password-saved-failed:";
+
 /** A frase para a tela. Erro que não é de credencial volta como veio. */
 export function credentialErrorText(raw: unknown, t: Translate): string {
   const text = String(raw ?? "");
+  if (text.startsWith(RANDOM_PASSWORD_SAVED_FAILED)) {
+    const rest = text.slice(RANDOM_PASSWORD_SAVED_FAILED.length);
+    const cut = rest.indexOf(":");
+    const password = cut < 0 ? rest : rest.slice(0, cut);
+    const error = cut < 0 ? "" : rest.slice(cut + 1);
+    return t(
+      "The password was changed on Roblox to {{password}}, but MultiAlt could not save it yet ({{error}}). Write it down now: it is the one that works. MultiAlt keeps trying to save it.",
+      { password, error }
+    );
+  }
   if (text.startsWith(PASSWORD_SAVED_FAILED)) {
     return t(
       "The password was changed on Roblox, but MultiAlt could not save the new one ({{error}}). Keep the new password: it is the one that works now.",

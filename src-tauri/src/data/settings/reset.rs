@@ -167,14 +167,29 @@ fn settings_reset_includes_pro() -> bool {
 pub fn reset_settings_to_default(
     state: tauri::State<'_, SettingsStore>,
 ) -> Result<SettingsResetReport, String> {
-    state.reset_settings_page(settings_reset_includes_pro())
+    let report = state.reset_settings_page(settings_reset_includes_pro());
+    reapply_secure_dns(&state);
+    report
 }
 
 #[tauri::command]
 pub fn undo_settings_reset(
     state: tauri::State<'_, SettingsStore>,
 ) -> Result<SettingsResetReport, String> {
-    state.undo_settings_reset(settings_reset_includes_pro())
+    let report = state.undo_settings_reset(settings_reset_includes_pro());
+    reapply_secure_dns(&state);
+    report
+}
+
+/// O reset e o desfazer mexem no INI por fora do `update_setting`: o DNS seguro
+/// segue o que ficou gravado.
+fn reapply_secure_dns(state: &SettingsStore) {
+    let value = state
+        .get(crate::api::secure_dns::SETTING_SECTION, crate::api::secure_dns::SETTING_KEY)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    crate::api::secure_dns::apply_setting(&value);
 }
 
 #[cfg(test)]
@@ -244,6 +259,7 @@ mod settings_reset_tests {
         [Optimization]\n\
         NormalFastFlagsJson={\"FFlagX\":true}\n\
         MemoryLimit=4096\n\
+        FollowFocus=true\n\
         [BloxGen]\n\
         ApiKey=secret-key\n\
         [Webhook]\n\
@@ -364,10 +380,12 @@ mod settings_reset_tests {
         // "Best size for each monitor" é grátis (03/12/2026): volta ao padrão.
         assert_eq!(get(&store, "General", "GridAutoFit").as_deref(), Some("false"));
         for (section, key, value) in [
-            ("Optimization", "MemoryLimit", "4096"),
+            ("Optimization", "FollowFocus", "true"),
         ] {
             assert_eq!(get(&store, section, key).as_deref(), Some(value), "{section}.{key}");
         }
+        // O teto de memória é grátis desde 05/12/2026: volta ao padrão também.
+        assert_eq!(get(&store, "Optimization", "MemoryLimit"), None);
     }
 
     /// Os perfis de otimização vieram do projeto original e são grátis desde

@@ -252,6 +252,19 @@ describe("ServersTab — lista", () => {
     expect(args.placeId).toBe(606849621);
   });
 
+  it("oferece o menor ping e o ping + mais vazio no Sort by", async () => {
+    const setServerPreference = vi.fn();
+    renderTab([row({ id: "job-a" })], { setServerPreference });
+    await screen.findByText("job-a");
+    const select = screen.getByLabelText("Server preference") as HTMLSelectElement;
+    const values = Array.from(select.options).map((o) => o.value);
+    expect(values).toEqual(expect.arrayContaining(["lowestping", "pingemptiest"]));
+    expect(screen.getByRole("option", { name: "Lowest ping" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "Best ping + emptiest" })).toBeInTheDocument();
+    fireEvent.change(select, { target: { value: "lowestping" } });
+    expect(setServerPreference).toHaveBeenCalledWith("lowestping");
+  });
+
   /** O lote inteiro precisa caber; senão as contas se espalham. */
   it("desabilita o Join de um servidor sem vaga para todas as contas", async () => {
     renderTab([row({ id: "apertado", playing: 29, maxPlayers: 30 })]);

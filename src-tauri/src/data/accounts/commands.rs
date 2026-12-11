@@ -206,10 +206,29 @@ pub fn add_account(
     state.add(account)
 }
 
-/// Remove uma conta (scripts chamam por este nome).
+/// Conta apagada: o perfil de launch guardado dela (`RAMLaunchProfiles.json`)
+/// sai junto. Só no Windows, onde ele existe.
+fn forget_launch_profiles_of(user_ids: &[i64]) {
+    #[cfg(target_os = "windows")]
+    crate::platform::windows::forget_account_launch_profiles(user_ids);
+    #[cfg(not(target_os = "windows"))]
+    let _ = user_ids;
+}
+
+/// Remove uma conta (scripts chamam por este nome). O perfil guardado do site
+/// dela (aba Webview) sai junto, à parte e sem nunca falhar a remoção.
 #[tauri::command]
-pub fn remove_account(state: tauri::State<'_, AccountStore>, user_id: i64) -> Result<bool, String> {
-    state.remove(user_id)
+pub fn remove_account(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AccountStore>,
+    user_id: i64,
+) -> Result<bool, String> {
+    let removed = state.remove(user_id)?;
+    if removed {
+        forget_launch_profiles_of(&[user_id]);
+        crate::roblox_web::forget_accounts(&app, vec![user_id]);
+    }
+    Ok(removed)
 }
 
 /// O lote removido, para o toast poder desfazer.
@@ -223,12 +242,26 @@ pub struct RemoveBatchResult {
 /// Remove um lote numa gravação só e guarda-o para o "Undo" do toast. O
 /// `remove_account` (uma conta) continua para scripts e compatibilidade, e não
 /// mexe no lote.
+///
+/// O perfil guardado do site de cada conta removida sai junto, à parte e sem
+/// nunca falhar a remoção. Desfazer devolve a conta com o perfil vazio (o
+/// cookie dela é plantado de novo ao abrir o site).
 #[tauri::command]
 pub fn remove_accounts(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AccountStore>,
     user_ids: Vec<i64>,
 ) -> Result<RemoveBatchResult, String> {
     let (batch_id, count) = state.remove_many(&user_ids)?;
+    if count > 0 {
+        let gone: Vec<i64> = user_ids
+            .iter()
+            .copied()
+            .filter(|&id| matches!(state.account_by_id(id), Ok(None)))
+            .collect();
+        forget_launch_profiles_of(&gone);
+        crate::roblox_web::forget_accounts(&app, gone);
+    }
     Ok(RemoveBatchResult { batch_id, count })
 }
 
@@ -277,6 +310,10 @@ pub struct RenameGroupResult {
     pub renamed: usize,
     /// O `General.GroupColors` novo, quando a cor do grupo foi junto.
     pub group_colors: Option<String>,
+    /// O `General.GroupDefaults` novo, quando os padrões do grupo foram junto
+    /// (group_defaults.rs). Sem pô-lo nas settings em memória, a próxima
+    /// edição na tela gravaria o mapa com o nome antigo de volta.
+    pub group_defaults: Option<String>,
     /// O `General.GroupOrder` novo, quando mudou e foi gravado; o frontend o
     /// põe nas settings em memória sem reler o INI.
     pub group_order: Option<String>,
@@ -297,7 +334,15 @@ pub fn rename_group(
     let renamed = state.rename_group(&from, &to)?;
     let mut group_order = None;
     let mut group_colors = None;
+    let mut group_defaults = None;
     if renamed > 0 {
+        let raw_defaults = settings.get_string("General", GROUP_DEFAULTS_KEY);
+        if let Some(next) = rename_group_in_defaults(&raw_defaults, &from, &to) {
+            match settings.set("General", GROUP_DEFAULTS_KEY, &next) {
+                Ok(()) => group_defaults = Some(next),
+                Err(e) => eprintln!("Não foi possível gravar os padrões do grupo renomeado: {}", e),
+            }
+        }
         let raw_colors = settings.get_string("General", "GroupColors");
         if let Some(next) = rename_group_in_colors(&raw_colors, &from, &to) {
             if settings.set("General", "GroupColors", &next).is_ok() {
@@ -323,6 +368,7 @@ pub fn rename_group(
     Ok(RenameGroupResult {
         renamed,
         group_colors,
+        group_defaults,
         group_order,
     })
 }
@@ -332,6 +378,13 @@ pub fn rename_group(
 #[tauri::command]
 pub fn update_account(state: tauri::State<'_, AccountStore>, account: Account) -> Result<bool, String> {
     apply_screen_edit(&state, account)
+}
+
+/// Define a conta principal (no máximo uma): `Some(id)` marca essa e limpa as
+/// outras, `None` limpa todas. `false` quando o id não existe. Não mexe em credencial.
+#[tauri::command]
+pub fn set_main_account(state: tauri::State<'_, AccountStore>, user_id: Option<i64>) -> Result<bool, String> {
+    state.set_main_account(user_id)
 }
 
 /// A edição que veio da tela, gravada com as credenciais **guardadas**. A tela
@@ -354,6 +407,8 @@ pub fn unlock_accounts(
     remember_hours: Option<u64>,
 ) -> Result<(), String> {
     state.load_with_password(&password)?;
+    // Ao abrir com o cofre trancado a poda das regras de grupo esperou (auditoria G2).
+    state.notify_groups_loaded();
 
     // Só depois de destrancar: guardar uma senha que não abre nada seria pior
     // que não guardar nada.
@@ -380,7 +435,10 @@ pub fn try_remembered_unlock(state: tauri::State<'_, AccountStore>) -> Result<bo
         return Ok(false);
     };
     match state.load_with_password(&password) {
-        Ok(()) => Ok(true),
+        Ok(()) => {
+            state.notify_groups_loaded();
+            Ok(true)
+        }
         Err(_) => {
             forget();
             Ok(false)
@@ -468,6 +526,57 @@ pub fn forward_vault_key_warning(app: &tauri::AppHandle, store: &AccountStore) {
         // Sem a thread a faixa volta a ser lida só quando a UI pergunta; o app
         // segue funcionando.
         eprintln!("Não foi possível acompanhar o aviso da chave do vault: {}", e);
+    }
+}
+
+/// Por que a última gravação do `AccountData.json` falhou (faixa vermelha,
+/// `AccountSaveBanner`). `None` = a última gravação deu certo.
+#[tauri::command]
+pub fn account_save_failure(state: tauri::State<'_, AccountStore>) -> Option<AccountSaveFailure> {
+    state.account_save_failure()
+}
+
+/// "Retry" da faixa vermelha: grava a lista de novo agora.
+#[tauri::command]
+pub fn retry_account_save(state: tauri::State<'_, AccountStore>) -> Result<(), String> {
+    state.retry_save_now()
+}
+
+/// Evento com cada mudança da falha de gravação. Payload: a falha, ou `null`
+/// quando voltou a gravar. O frontend ouve pelo mesmo nome (`src/types.ts`).
+pub const ACCOUNT_SAVE_FAILURE_EVENT: &str = "account-save-failure-changed";
+
+/// Leva à janela cada mudança da falha de gravação e liga o vigia que tenta de
+/// novo (`retry_save_if_due`). Threads próprias, fora dos locks do store, pelo
+/// mesmo motivo de `forward_vault_key_warning`.
+pub fn watch_account_saves(app: &tauri::AppHandle, store: &AccountStore) {
+    use tauri::{Emitter, Manager};
+
+    let changes = store.watch_save_failure();
+    let window = app.clone();
+    let forwarded = std::thread::Builder::new()
+        .name("account-save-failure".to_string())
+        .spawn(move || {
+            for failure in changes {
+                let _ = window.emit(ACCOUNT_SAVE_FAILURE_EVENT, failure);
+            }
+        });
+    if let Err(e) = forwarded {
+        eprintln!("Could not follow failed account saves: {e}");
+    }
+
+    let watchdog = app.clone();
+    let spawned = std::thread::Builder::new()
+        .name("account-save-watchdog".to_string())
+        .spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let store = watchdog.state::<AccountStore>();
+            if let Some(Err(e)) = store.retry_save_if_due(std::time::Instant::now()) {
+                eprintln!("Account file still not saved: {e}");
+            }
+        });
+    if let Err(e) = spawned {
+        eprintln!("Could not start the account save watchdog: {e}");
     }
 }
 
@@ -851,6 +960,19 @@ mod group_order_rename_tests {
 
 #[cfg(test)]
 mod account_remove_command_tests {
+    /// Conta apagada não deixa o perfil de launch dela no arquivo (os dois comandos).
+    #[test]
+    fn both_remove_commands_forget_the_saved_launch_profile() {
+        let source = include_str!("commands.rs");
+        for name in ["pub fn remove_account(", "pub fn remove_accounts("] {
+            let body = &source[source.find(name).unwrap()..];
+            let body = &body[..body.find("
+}
+").unwrap()];
+            assert!(body.contains("forget_launch_profiles_of("), "{name}");
+        }
+    }
+
     /// O "Undo" do toast depende dos dois comandos estarem na ponte.
     #[test]
     fn the_batch_remove_and_undo_commands_are_registered() {
@@ -878,6 +1000,20 @@ mod vault_key_warning_event_tests {
             setup.contains("forward_vault_key_warning("),
             "o aviso de uma gravação de fundo não chega à janela: o setup não liga o canal"
         );
+    }
+
+    /// RAM+ item B: a faixa de gravação que falhou e o vigia nascem no setup, e
+    /// o fechamento do app grava o que estiver pendente antes de sair.
+    #[test]
+    fn the_app_setup_watches_saves_and_the_exit_flushes_them() {
+        let lib = include_str!("../../lib.rs");
+        let setup = lib.split(".setup(|app|").nth(1).expect("lib.rs sem o .setup(|app| ...)");
+        assert!(setup.contains("watch_account_saves("), "no banner/watchdog wired in setup");
+        let exit = lib.split("fn on_app_exit(").nth(1).expect("on_app_exit");
+        let body = &exit[..exit.find("
+}
+").expect("end of on_app_exit")];
+        assert!(body.contains("flush_accounts_on_exit(app)"), "{body}");
     }
 }
 

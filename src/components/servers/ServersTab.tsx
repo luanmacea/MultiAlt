@@ -204,6 +204,9 @@ const PREFERENCES: { id: ServerPreference; label: string }[] = [
   { id: "bestfit", label: "Best fit" },
   { id: "fullest", label: "Fullest" },
   { id: "emptiest", label: "Emptiest" },
+  // Sem ping na resposta do Roblox, os dois viram Best fit (o backend decide).
+  { id: "lowestping", label: "Lowest ping" },
+  { id: "pingemptiest", label: "Best ping + emptiest" },
   { id: "random", label: "Random" },
   { id: "none", label: "Let Roblox choose" },
 ];

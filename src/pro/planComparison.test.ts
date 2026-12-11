@@ -40,15 +40,28 @@ describe("Free × PRO comparison data", () => {
     }
   });
 
-  // Pedido do dono (14/11/2026): o diagnóstico grátis é parcial, e a linha diz o que o PRO soma.
-  it("marks the free Easy setup diagnosis as partial and says what PRO adds", () => {
-    const row = rows.find((r) => r.id === "easy_setup_diagnosis")!;
-    expect(row.free).toEqual({ value: "Partial" });
-    expect(row.pro).toEqual({ value: "Full" });
-    expect(row.hint).toMatch(/one-click apply/);
-    expect(row.hint).toMatch(/Find my maximum/);
-    expect(planText("Partial", "pt")).toBe("Parcial");
-    expect(planText("Partial", "es")).toBe("Parcial");
+  // Dono, 05/12/2026: sete funções saíram do PRO (a referência as dá de graça) e
+  // aparecem com ✓ nas duas colunas, sem código PRO; o "Find my maximum" saiu em 07/12/2026.
+  it("shows the seven features made free on 05/12/2026 as free in both plans", () => {
+    for (const id of [
+      "auto_reconnect",
+      "memory_limit",
+      "cpu_control",
+      "memory_growth_restart",
+      "easy_setup",
+      "fastflag_presets",
+      "account_overrides",
+      "easy_setup_diagnosis",
+      // 07/12/2026: o "Find my maximum" (com a eficiência extrema) também.
+      "easy_setup_max",
+    ]) {
+      const row = rows.find((r) => r.id === id)!;
+      expect(row, id).toBeTruthy();
+      expect(row.code, id).toBeUndefined();
+      expect(row.free, id).toBe(true);
+      expect(row.pro, id).toBe(true);
+    }
+    expect(rows.find((r) => r.id === "recordings")!.free).toBe(false);
   });
 
   // Decisão do dono: o desconto do Pix só aparece na loja, para quem é do Brasil.

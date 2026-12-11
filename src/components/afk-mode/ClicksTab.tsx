@@ -5,6 +5,7 @@ import { useListSelection } from "../../hooks/useListSelection";
 import { NumericInput } from "../ui/NumericInput";
 import { buttonClass } from "../ui/Button";
 import { AfkAccountCard } from "./AfkAccountCard";
+import { AfkStatsSection } from "./AfkStatsSection";
 import { BAR_ACTION, BAR_DANGER_ACTION, ModeStatusBar, StatusChip, TURN_ON_ACTION } from "./ModeStatusBar";
 import {
   AfkShell,
@@ -22,6 +23,7 @@ import {
   formatAfkElapsed,
   parseAfkMode,
   useClicksController,
+  afkFirstPressWaitsForIdle,
   type ClicksController,
   type ClicksTabOptions,
 } from "./clicks/useClicksController";
@@ -250,6 +252,8 @@ function SettingsPanel({ ctl }: { ctl: ClicksController }) {
   return (
     <>
       <PanelTitle>{t("Settings")}</PanelTitle>
+      {/* Estatísticas do Modo AFK (onda 4 do lote RAM+): só leitura, em cima dos ajustes. */}
+      <AfkStatsSection status={ctl.status} nowMs={ctl.nowMs} />
       <PanelSection title={t("Sending")}>
         {/* Minutos + segundos, contados do fim de cada ciclo. Piso de 5 s
             (`clamp_afk_interval_seconds`): abaixo disso o Start não liga. */}
@@ -563,7 +567,9 @@ function AccountsArea({ ctl, onNavigate }: { ctl: ClicksController; onNavigate?:
                     {running && picked ? (
                       <span className="font-mono">
                         {t("next {{time}}", {
-                          time: formatAfkCountdown(row?.nextSendAtMs ?? null, ctl.nowMs, ctl.intervalSeconds * 1000),
+                          time: afkFirstPressWaitsForIdle(ctl.status)
+                            ? t("when idle")
+                            : formatAfkCountdown(row?.nextSendAtMs ?? null, ctl.nowMs, ctl.intervalSeconds * 1000),
                         })}
                       </span>
                     ) : picked ? (

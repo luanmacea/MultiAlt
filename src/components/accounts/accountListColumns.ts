@@ -12,9 +12,17 @@ import { tr } from "../../i18n/text";
  * Gravado como lista separada por vírgula; `none` = todas desligadas (o INI
  * não distingue valor vazio de chave ausente).
  */
-export type AccountListColumn = "game" | "time" | "robux" | "lastPlayed";
+export type AccountListColumn = "game" | "time" | "robux" | "lastPlayed" | "cpu" | "ram" | "uptime";
 
-export const ACCOUNT_LIST_COLUMNS: readonly AccountListColumn[] = ["game", "time", "robux", "lastPlayed"];
+/**
+ * CPU, memória e tempo aberto do cliente (lote RAM+, onda 1): só leitura, os
+ * números do medidor de processos (`usage` do `get_running_instances`, que a
+ * tela já pede a cada 2,5 s — nenhuma leitura nova). Desligadas por padrão;
+ * ligadas, a grade de cards também ganha a linha de uso.
+ */
+export const USAGE_COLUMNS: readonly AccountListColumn[] = ["cpu", "ram", "uptime"];
+
+export const ACCOUNT_LIST_COLUMNS: readonly AccountListColumn[] = ["game", "time", "robux", "lastPlayed", ...USAGE_COLUMNS];
 const DEFAULT_COLUMNS: readonly AccountListColumn[] = ["game", "time", "lastPlayed"];
 
 export function parseAccountListColumns(raw: string | null | undefined): Set<AccountListColumn> {
@@ -32,14 +40,22 @@ export function serializeAccountListColumns(columns: ReadonlySet<AccountListColu
 }
 
 /** Largura fixa (px) de cada coluna opcional; `game` é flexível (mínimo abaixo). */
-const COLUMN_PX: Record<AccountListColumn, number> = { game: 150, time: 84, robux: 88, lastPlayed: 76 };
+const COLUMN_PX: Record<AccountListColumn, number> = {
+  game: 150,
+  time: 84,
+  robux: 88,
+  lastPlayed: 76,
+  cpu: 58,
+  ram: 76,
+  uptime: 70,
+};
 /** Conta (18 alça + nome) + estado + coluna do botão, com folga mínima legível. */
 const FIXED_PX = 18 + 170 + 130 + 142;
 const COLUMN_GAP_PX = 14;
 /** Folga horizontal da linha: margem de 24 de cada lado + padding de 12 + 22. */
 const ROW_CHROME_PX = 48 + 34;
-/** Ordem em que as colunas somem quando a lista aperta: Robux (opcional), Last played, Time, e o Game por último. */
-const DROP_ORDER: readonly AccountListColumn[] = ["robux", "lastPlayed", "time", "game"];
+/** Ordem em que as colunas somem quando a lista aperta: as de uso, Robux (opcional), Last played, Time, e o Game por último. */
+const DROP_ORDER: readonly AccountListColumn[] = ["uptime", "ram", "cpu", "robux", "lastPlayed", "time", "game"];
 
 /**
  * Colunas que cabem na largura da lista (`clientWidth`, em px). A escolha da

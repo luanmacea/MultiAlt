@@ -53,12 +53,15 @@ describe("App in the free build — Groups", () => {
     }
   });
 
-  it("keeps Groups in the sidebar with the PRO badge", () => {
+  // Desde 07/12/2026 (dono) o selo PRO não vai mais ao lado do nome na barra lateral (cortava o nome): ele fica na
+  // página, que abre travada. O leitor de tela ainda ouve que é PRO.
+  it("keeps Groups in the sidebar, named in full, with PRO only for screen readers", () => {
     setStore({ accounts: [A] });
     render(<App />);
     const item = document.querySelector('[data-nav="groups"]') as HTMLElement;
     expect(item).not.toBeNull();
-    expect(within(item).getByTestId("pro-badge")).toBeInTheDocument();
+    expect(within(item).queryByTestId("pro-badge")).toBeNull();
+    expect(item).toHaveTextContent(/PRO/);
   });
 });
 

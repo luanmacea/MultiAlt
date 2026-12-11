@@ -190,6 +190,13 @@ export function createStoreValue(overrides: Partial<StoreValue> = {}): StoreValu
     setHideUsernames: vi.fn(),
     hiddenNameLetters: 0,
     showAvatarsWhenHidden: true,
+    streamerMode: false,
+    setStreamerMode: vi.fn(async () => {}),
+    setMainAccount: vi.fn(async () => {}),
+    pinnedAccounts: new Set<number>(),
+    setAccountPinned: vi.fn(),
+    lockedGroups: new Set<string>(),
+    setGroupLocked: vi.fn(),
     showRobux: false,
 
     placeId: "",
@@ -254,6 +261,7 @@ export function createStoreValue(overrides: Partial<StoreValue> = {}): StoreValu
     clientHealth: new Map(),
     clientMemory: new Map(),
     clientCpu: new Map(),
+    clientUsage: new Map(),
     identifyExternalClient: vi.fn(async () => true),
     focusClientWindow: vi.fn(async () => true),
 
@@ -452,6 +460,7 @@ export function storeModuleMock() {
     // mock em vez de um erro de teste.
     DEFAULT_SERVER_SCAN_PAGES: 30,
     MAX_SERVER_SCAN_PAGES: 500,
+    reloginPacing: { gapMs: 30_000 },
   };
 }
 

@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, Columns3 } from "lucide-react";
 import { useTr } from "../../i18n/text";
 import { useEscapeStack } from "../../hooks/useEscapeStack";
-import { ACCOUNT_LIST_COLUMNS, type AccountListColumn } from "./accountListColumns";
+import { ACCOUNT_LIST_COLUMNS, USAGE_COLUMNS, type AccountListColumn } from "./accountListColumns";
 
 /**
  * Colunas da visão em lista, na mesma grade das linhas (`--acct-cols`, ver
@@ -15,6 +15,9 @@ const COLUMN_LABEL: Record<AccountListColumn, string> = {
   time: "Time in game",
   robux: "Robux",
   lastPlayed: "Last played",
+  cpu: "CPU",
+  ram: "Memory",
+  uptime: "Open for",
 };
 
 /** `grid-template-columns` das linhas e do cabeçalho, com as colunas ligadas. */
@@ -24,6 +27,9 @@ export function accountListTemplate(columns: ReadonlySet<AccountListColumn>): st
   if (columns.has("time")) parts.push("84px");
   if (columns.has("robux")) parts.push("88px");
   if (columns.has("lastPlayed")) parts.push("76px");
+  if (columns.has("cpu")) parts.push("58px");
+  if (columns.has("ram")) parts.push("76px");
+  if (columns.has("uptime")) parts.push("70px");
   parts.push("142px");
   return parts.join(" ");
 }
@@ -62,6 +68,9 @@ export function AccountListHeader({
       {columns.has("time") && <span className="justify-self-end">{t("Time in game")}</span>}
       {columns.has("robux") && <span className="justify-self-end">{t("Robux")}</span>}
       {columns.has("lastPlayed") && <span>{t("Last played")}</span>}
+      {columns.has("cpu") && <span className="justify-self-end">{t("CPU")}</span>}
+      {columns.has("ram") && <span className="justify-self-end">{t("Memory")}</span>}
+      {columns.has("uptime") && <span className="justify-self-end">{t("Open for")}</span>}
       <div ref={wrapRef} className="relative justify-self-end">
         <button
           type="button"
@@ -86,8 +95,14 @@ export function AccountListHeader({
             {ACCOUNT_LIST_COLUMNS.map((column) => {
               const on = chosen.has(column);
               return (
+                <Fragment key={column}>
+                {column === USAGE_COLUMNS[0] && (
+                  <>
+                    <div role="separator" className="ui-menu-sep" />
+                    <div className="ui-menu-heading">{t("Open client")}</div>
+                  </>
+                )}
                 <button
-                  key={column}
                   type="button"
                   role="menuitemcheckbox"
                   aria-checked={on}
@@ -99,6 +114,7 @@ export function AccountListHeader({
                   </span>
                   {t(COLUMN_LABEL[column])}
                 </button>
+                </Fragment>
               );
             })}
           </div>

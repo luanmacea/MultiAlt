@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState, type FocusEvent } from "react";
 import { useStore } from "../../store";
 import { ChevronDown, Globe, User, X } from "lucide-react";
 import { useEscapeStack } from "../../hooks/useEscapeStack";
+import { HOVER_CLOSE_DELAY_MS } from "../ui/hoverClose";
 import { accountLabel, hideAccountAvatar } from "../../utils/accountName";
 import type { Account } from "../../types";
 
@@ -26,7 +27,7 @@ export function previewFaces<T>(items: T[], max = PREVIEW_FACES): { shown: T[]; 
 
 /** Espera antes de abrir no hover (passar de raspão não abre) e antes de fechar. */
 const OPEN_DELAY_MS = 250;
-const CLOSE_DELAY_MS = 220;
+const CLOSE_DELAY_MS = HOVER_CLOSE_DELAY_MS;
 
 export function SelectedAccountsPreview({
   accounts,

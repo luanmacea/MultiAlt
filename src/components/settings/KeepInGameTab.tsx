@@ -1,15 +1,13 @@
 import { useTr } from "../../i18n/text";
 import { NumberField } from "../ui/NumberField";
-import { Divider } from "../ui/Divider";
 import { WarningBadge } from "../ui/WarningBadge";
 import { Toggle } from "../ui/Toggle";
 import { TextField } from "../ui/TextField";
 import { useStore } from "../../store";
 import { type UseSettingsReturn } from "../../hooks/useSettings";
 import { ElsewhereLink, isWindowsUserAgent } from "./settingsParts";
-import { IS_PRO_BUILD } from "../../pro/edition";
-import { ProLockedSetting } from "../../pro/ProLockedSetting";
 import { SettingsPane } from "./settingsLayout";
+import { SettingsGroup } from "./SettingsGroup";
 
 /** O padrão de `General.ReconnectDelays` (default_keys.json, `RECONNECT_BACKOFF_SECS`). */
 const RECONNECT_DELAYS_DEFAULT = "10, 30, 60, 120, 300, 600, 900";
@@ -25,9 +23,8 @@ const RECONNECT_DELAYS_DEFAULT = "10, 30, 60, 120, 300, 600, 900";
  *   só põe o Auto Rejoin na barra de ações da lista e separa os perfis de
  *   otimização, nada que a página AFK Mode mostre.
  *
- * A reconexão automática é **PRO** (`auto_reconnect`, 14/11/2026): na grátis
- * as duas opções dela aparecem no lugar, travadas, e o que estava gravado fica.
- * O Auto Rejoin (veio do projeto original) continua grátis.
+ * A reconexão automática e o reinício do cliente que vaza memória são grátis
+ * nas duas builds desde 05/12/2026 (foram PRO de 14/11 a 05/12/2026).
  */
 export function KeepInGameTab({ s }: { s: UseSettingsReturn }) {
   const t = useTr();
@@ -37,6 +34,7 @@ export function KeepInGameTab({ s }: { s: UseSettingsReturn }) {
 
   return (
     <SettingsPane>
+      <SettingsGroup id="keep-auto-rejoin" title={t("Rejoining")}>
       {/* Põe o Auto Rejoin na barra de ações da lista; o resto mora no Modo AFK. */}
       <Toggle
         label={
@@ -55,49 +53,13 @@ export function KeepInGameTab({ s }: { s: UseSettingsReturn }) {
         action={t("Open AFK Mode")}
         onNavigate={() => store.setActivePage("afk")}
       />
+      </SettingsGroup>
 
       {/* commands/reconnect.rs: padrão de todas as contas; o campo
           `AutoReconnect` da conta (lista "Em jogo" da página Session) vence. */}
-      {isWindows && !IS_PRO_BUILD && (
-        <>
-          <Divider />
-          <ProLockedSetting
-            feature="auto_reconnect"
-            testId="pro-locked-setting-auto-reconnect"
-            label="Reconnect accounts that drop"
-            description="Reopens an account in the same game after a lost connection, a kick or a crash. Only windows MultiAlt opened, never ones opened from the website."
-          />
-          <ProLockedSetting
-            feature="auto_reconnect"
-            testId="pro-locked-setting-reconnect-same-server"
-            label="Reconnect to the same server"
-            description="On: a dropped account goes back to the exact server it was in. Off: it rejoins the game and Roblox picks the server."
-          />
-          <ProLockedSetting
-            feature="auto_reconnect"
-            testId="pro-locked-setting-reconnect-delays"
-            label="Wait before each reconnect try"
-            description="Seconds before each try, in order. The last one repeats until the account is back. You can also write 30s, 2m or 1h. Minimum 5 seconds. When Roblox refuses entry or the server is full, MultiAlt still waits longer."
-          />
-          <ProLockedSetting
-            feature="auto_reconnect"
-            testId="pro-locked-setting-reconnect-presence"
-            label="Double-check with Roblox that accounts are still in the game"
-            description="A safety net for drops the Roblox log does not show. Every 30 seconds MultiAlt asks Roblox whether each account with reconnect on is really in a game. After three answers in a row saying it is not, the account is reconnected."
-          />
-          <ProLockedSetting
-            feature="memory_growth_restart"
-            testId="pro-locked-setting-memory-growth-restart"
-            label="Restart a client whose memory keeps growing"
-            description="When a client's memory grows several times over since it joined the game (a memory leak), MultiAlt closes it and auto-reconnect brings it back to the same server. One client at a time, only windows MultiAlt opened."
-          />
-        </>
-      )}
-      {isWindows && IS_PRO_BUILD && (
-        <>
-          <Divider />
+      {isWindows && (
+        <SettingsGroup id="keep-reconnect" title={t("Reconnect")}>
           <ElsewhereLink
-            proFeature="auto_reconnect"
             title={t("Reconnect accounts that drop")}
             description={
               reconnectDefault
@@ -110,7 +72,6 @@ export function KeepInGameTab({ s }: { s: UseSettingsReturn }) {
           {/* commands/reconnect.rs `reconnect_target`: ligado (padrão) volta ao servidor
               onde a conta estava; desligado entra sempre pelo jogo (sem Job ID). */}
           <Toggle
-            proFeature="auto_reconnect"
             checked={s.get("General", "ReconnectSameServer", "true") !== "false"}
             onChange={(v) => s.setBool("General", "ReconnectSameServer", v)}
             label="Reconnect to the same server"
@@ -119,7 +80,6 @@ export function KeepInGameTab({ s }: { s: UseSettingsReturn }) {
           {/* commands/reconnect.rs `parse_reconnect_delays` (dono, 28/11/2026): a
               lista de esperas entre tentativas; a última se repete, mínimo 5 s. */}
           <TextField
-            proFeature="auto_reconnect"
             value={s.get("General", "ReconnectDelays", RECONNECT_DELAYS_DEFAULT)}
             onChange={(v) => s.set("General", "ReconnectDelays", v)}
             label="Wait before each reconnect try"
@@ -130,7 +90,6 @@ export function KeepInGameTab({ s }: { s: UseSettingsReturn }) {
           {/* commands/reconnect.rs `PresenceWatch` (dono, 28/11/2026): a presença do
               Roblox como rede de segurança do que o log não contar. */}
           <Toggle
-            proFeature="auto_reconnect"
             checked={s.get("General", "ReconnectPresenceCheck", "true") !== "false"}
             onChange={(v) => s.setBool("General", "ReconnectPresenceCheck", v)}
             label="Double-check with Roblox that accounts are still in the game"
@@ -140,7 +99,6 @@ export function KeepInGameTab({ s }: { s: UseSettingsReturn }) {
               contas com a reconexão ligada (é ela que traz de volta), uma de
               cada vez, nunca a janela em uso nem o cliente do site. */}
           <Toggle
-            proFeature="memory_growth_restart"
             checked={s.getBool("General", "MemoryGrowthRestart")}
             onChange={(v) => s.setBool("General", "MemoryGrowthRestart", v)}
             label="Restart a client whose memory keeps growing"
@@ -157,46 +115,42 @@ export function KeepInGameTab({ s }: { s: UseSettingsReturn }) {
               suffix="times"
             />
           )}
-        </>
+        </SettingsGroup>
       )}
 
       {/* commands/drop_toast.rs (ideia 43): balão do ícone da bandeja, que o
           Windows mostra como notificação. Nada sai do PC. Desligado por padrão. */}
       {isWindows && (
-        <>
-          <Divider />
+        <SettingsGroup id="keep-notifications" title={t("Notifications")}>
           <Toggle
             checked={s.getBool("General", "DropNotification")}
             onChange={(v) => s.setBool("General", "DropNotification", v)}
             label="Show a Windows notification when an account drops"
             description="A Windows notification with the account and the reason, as soon as MultiAlt sees the drop. Nothing leaves your PC. Windows' Do not disturb hides it."
           />
-        </>
+        </SettingsGroup>
       )}
 
       {/* commands/keep_awake.rs: SetThreadExecutionState só com o sistema
           exigido — a tela continua apagando. */}
       {isWindows && (
-        <>
-          <Divider />
+        <SettingsGroup id="keep-pc" title={t("This PC")}>
           <Toggle
             checked={s.get("General", "KeepPcAwake", "true") !== "false"}
             onChange={(v) => s.setBool("General", "KeepPcAwake", v)}
             label="Keep the PC awake while accounts are kept in game"
             description="Windows won't go to sleep while AFK Mode, Auto Rejoin or auto-reconnect is running. The screen can still turn off."
           />
-        </>
-      )}
       {/* commands/shake_stop.rs: com o ciclo do AFK ou uma gravação levando o
           cursor, o Parar fica fora de alcance. Lê só a posição do cursor, e só
           enquanto algo está rodando. Desligado por padrão (escolha do dono). */}
-      {isWindows && (
-        <Toggle
-          checked={s.getBool("Afk", "ShakeToStop")}
-          onChange={(v) => s.setBool("Afk", "ShakeToStop", v)}
-          label="Stop AFK and recordings when I shake the mouse"
-          description="Shake the mouse hard left and right to stop when the app is moving it. Only the mouse position is read."
-        />
+          <Toggle
+            checked={s.getBool("Afk", "ShakeToStop")}
+            onChange={(v) => s.setBool("Afk", "ShakeToStop", v)}
+            label="Stop AFK and recordings when I shake the mouse"
+            description="Shake the mouse hard left and right to stop when the app is moving it. Only the mouse position is read."
+          />
+        </SettingsGroup>
       )}
     </SettingsPane>
   );

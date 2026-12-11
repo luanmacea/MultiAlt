@@ -75,7 +75,7 @@ describe("boot-check arguments", () => {
 describe("boot-check environment", () => {
   it("isolates the data folder and opens the WebView2 debugging port, keeping the rest", () => {
     const env = bootEnv({ PATH: "p", RAM_DATA_DIR: "C:/real" }, { dataDir: "C:/tmp/x", port: 9333 });
-    expect(env.RAM_DATA_DIR).toBe("C:/tmp/x");
+    expect(env.RAM_DATA_DIR).toBe(String.raw`C:\tmp\x`); // resolved by data-dir-guard
     expect(env.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS).toBe("--remote-debugging-port=9333");
     expect(env.PATH).toBe("p");
   });

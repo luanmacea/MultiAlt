@@ -206,6 +206,7 @@ fn upgraded_values_read_back_as_the_user_left_them() {
     // An upgrade never shows the onboarding again.
     assert_eq!(get("General", "EncryptionOnboardingState").as_deref(), Some("completed"));
     assert_eq!(get("General", "FirstRunWalkthroughState").as_deref(), Some("completed"));
+    assert_eq!(get("General", "LanguageAutoDetect").as_deref(), Some("done"));
     // Lines outside a section, without `=` or without a key are dropped.
     assert!(get("General", "OrphanKey").is_none());
     assert!(get("General", "this line has no equals sign").is_none());
@@ -232,6 +233,7 @@ fn a_new_install_starts_the_onboarding() {
     let s = SettingsStore::new(dir.join("RAMSettings.ini"));
     assert_eq!(s.get("General", "EncryptionOnboardingState").unwrap().as_deref(), Some("pending"));
     assert_eq!(s.get("General", "FirstRunWalkthroughState").unwrap().as_deref(), Some("pending"));
+    assert_eq!(s.get("General", "LanguageAutoDetect").unwrap().as_deref(), Some("pending"));
 }
 
 #[test]
@@ -878,6 +880,7 @@ fn the_data_files_and_folders_keep_their_names() {
             "RAMThemePresets.json",
             "RAMScripts.json",
             "RAMAvatars.json",
+            "RAMNotes.json",
             "RAMGameLists.json",
             "RAMLaunchPresets.json",
             "RAMRecordings.json",

@@ -164,6 +164,8 @@ describe("ContextMenu — frame", () => {
 
 describe("ContextMenu — shape", () => {
   const BASE_HEAD = ["Set Alias", "Set Description", "—", "Copy", "Sign in again", "—"];
+  /** Uma conta só ganha conta principal e fixar no topo (lote RAM+, onda 1). */
+  const SINGLE_HEAD = ["Set Alias", "Set Description", "—", "Set as main account", "Pin to top", "—", "Copy", "Sign in again", "—"];
   const BASE_TAIL = [
     "Remove Account",
     "—",
@@ -179,7 +181,19 @@ describe("ContextMenu — shape", () => {
 
   it("single account, nothing running, dev mode off", () => {
     open();
-    expect(shape()).toEqual([...BASE_HEAD, ...BASE_TAIL]);
+    expect(shape()).toEqual([...SINGLE_HEAD, ...BASE_TAIL]);
+  });
+
+  it("the main account and pinned entries flip for an account that already has them", () => {
+    const main = makeAccount({ UserID: 1, Username: "al", Group: "Alts", Fields: { MainAccount: "1" } });
+    open({ accounts: [main, B, C], pinnedAccounts: new Set([1]) }, [main]);
+    expect(shape()).toContain("Unset main account");
+    expect(shape()).toContain("Unpin from top");
+  });
+
+  it("a locked group hides Rename Group", () => {
+    open({ lockedGroups: new Set(["Alts"]) });
+    expect(shape()).not.toContain("Rename Group...");
   });
 
   it("no Rename Group for the Default group", () => {
@@ -200,7 +214,7 @@ describe("ContextMenu — shape", () => {
 
   it("Focus and Restart for a launched single account", () => {
     open({ launchedByProgram: new Set([1]) });
-    expect(shape()).toEqual([...BASE_HEAD, "Focus client", "Restart client", "—", ...BASE_TAIL]);
+    expect(shape()).toEqual([...SINGLE_HEAD, "Focus client", "Restart client", "—", ...BASE_TAIL]);
   });
 
   it("only Restart (with the count) for several launched accounts", () => {
@@ -217,13 +231,13 @@ describe("ContextMenu — shape", () => {
 
   it("dev mode adds Get Auth Ticket and View/Edit Fields before Remove", () => {
     open({ devMode: true });
-    expect(shape()).toEqual([...BASE_HEAD, "Get an auth ticket", "View/Edit Fields", "—", ...BASE_TAIL]);
+    expect(shape()).toEqual([...SINGLE_HEAD, "Get an auth ticket", "View/Edit Fields", "—", ...BASE_TAIL]);
   });
 
   it("all optional groups together keep their order", () => {
     open({ devMode: true, launchedByProgram: new Set([1]), bottingStatus: makeBottingStatus({ active: true, userIds: [1] }) });
     expect(shape()).toEqual([
-      ...BASE_HEAD,
+      ...SINGLE_HEAD,
       "Auto Rejoin already has this account",
       "—",
       "Focus client",

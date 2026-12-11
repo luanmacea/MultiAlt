@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+vi.mock("../../store", async () => (await import("../../test-utils/renderWithStore")).storeModuleMock());
 vi.mock("@tauri-apps/api/core", async () => (await import("../../test-utils/tauriMocks")).tauriCoreMock());
 vi.mock("@tauri-apps/api/window", async () => (await import("../../test-utils/tauriMocks")).tauriWindowMock());
 vi.mock("@tauri-apps/api/app", () => ({ getVersion: async () => "2.3.0" }));
@@ -16,6 +17,7 @@ import { TitleBar } from "./TitleBar";
 import { titleVersion } from "../../buildInfo";
 import { ModalWindowControls as WindowPill } from "./ModalWindowControls";
 import { resetTauriMocks, setInvokeHandler, windowMock } from "../../test-utils/tauriMocks";
+import { setStore } from "../../test-utils/renderWithStore";
 
 /** Ordem fixa de render; os nomes acessíveis são checados em teste próprio. */
 const TITLEBAR_BUTTONS = ["github", "minimize", "maximize", "close"] as const;
@@ -43,6 +45,32 @@ describe("TitleBar", () => {
     expect(titleVersion("2.0.0", "v2.3.0-beta + test 13c3b4f")).toBe("v2.3.0-beta + test 13c3b4f");
     expect(titleVersion("2.3.0", "")).toBe("v2.3.0");
     expect(titleVersion(null, "")).toBeNull();
+  });
+
+  it("keeps the name on one line and never lets the middle strip push it", () => {
+    render(<TitleBar />);
+    // O nome não quebra nem encolhe (a 900 px "MultiAlt TESTE" ia para duas linhas).
+    expect(screen.getByTestId("titlebar-name")).toHaveClass("whitespace-nowrap", "shrink-0");
+    // A coluna da marca e a dos botões têm como mínimo o próprio conteúdo; a do meio pode encolher.
+    const header = screen.getByTestId("titlebar-name").closest("header")!;
+    expect(header.className).toContain("grid-cols-[minmax(min-content,1fr)_minmax(0,auto)_minmax(min-content,1fr)]");
+    // Estreita, o subtítulo e o separador somem primeiro.
+    expect(screen.getByTestId("titlebar-subtitle")).toHaveClass("hidden", "min-[87.5rem]:inline");
+    expect(screen.getByTestId("titlebar-sep")).toHaveClass("hidden", "min-[87.5rem]:inline");
+  });
+
+  // Dono, 07/12/2026: os atalhos do rodapé da barra lateral moram na barra de título, só na janela principal.
+  it("shows the app shortcuts only when asked, with one GitHub icon", async () => {
+    render(<TitleBar />);
+    expect(screen.queryByTestId("titlebar-app-links")).toBeNull();
+    cleanup();
+    setStore();
+    render(<TitleBar appLinks />);
+    expect(screen.getByTestId("titlebar-app-links")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: /GitHub/ })).toHaveLength(1);
+    // Os controles da janela continuam os últimos, com o fechar na ponta.
+    const buttons = screen.getAllByRole("button");
+    await waitFor(() => expect(buttons[buttons.length - 1]).toHaveAccessibleName("Close"));
   });
 
   it("keeps the old name as a subtitle so people still recognize the app", () => {

@@ -22,6 +22,19 @@ export function MultiRobloxConfirm() {
   useEffect(() => {
     const unlisten = listen<LaunchAnywayQuestion>("multi-roblox-confirm", async (event) => {
       const { kind, programs } = event.payload;
+      // D1 (auditoria 06/12/2026): o instalador da pasta da versão escolhida não pôde ser bloqueado.
+      if (kind === "kept-build-installer") {
+        const allow = await confirm(
+          t("Opening Roblox {{version}} may close the other open Roblox windows. Open anyway?", { version: programs }),
+          true,
+          {
+            confirmLabel: t("Open anyway"),
+            note: t("Cancel leaves only this account out. The open windows stay as they are."),
+          }
+        );
+        await invoke("answer_multi_roblox_confirm", { allow }).catch(() => {});
+        return;
+      }
       const message =
         kind === "admin"
           ? t(

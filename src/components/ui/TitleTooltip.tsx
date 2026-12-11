@@ -1,5 +1,6 @@
 import { useState, useRef, useLayoutEffect, useEffect } from "react";
 import { createPortal } from "react-dom";
+import { HOVER_CLOSE_DELAY_MS } from "./hoverClose";
 
 /**
  * Dica do atributo `title`, desenhada pelo app.
@@ -9,6 +10,11 @@ import { createPortal } from "react-dom";
  * ponteiro está nele (guardando o texto em `data-title`, para a nativa não ter
  * chance de abrir) e mostra a dica do app no lugar. Nenhum dos `title=` do app
  * precisa mudar.
+ *
+ * O ponteiro saindo não some com a dica na hora (dono, 07/12/2026): ela fica
+ * `HOVER_CLOSE_DELAY_MS` e some; o `title` volta ao elemento na hora. Passar
+ * para outro elemento com `title` troca a dica na hora. Escape, clique,
+ * rolagem e a janela perdendo o foco escondem na hora.
  */
 export const TITLE_TOOLTIP_DELAY_MS = 500;
 
@@ -161,6 +167,7 @@ export function TitleTooltipHost({ delayMs = TITLE_TOOLTIP_DELAY_MS }: { delayMs
   useEffect(() => {
     let hold: Hold | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let linger: ReturnType<typeof setTimeout> | null = null;
     let presence: ReturnType<typeof setInterval> | null = null;
     let visible = false;
     let lastHiddenAt = Number.NEGATIVE_INFINITY;
@@ -171,16 +178,33 @@ export function TitleTooltipHost({ delayMs = TITLE_TOOLTIP_DELAY_MS }: { delayMs
       timer = null;
     };
 
+    const stopLinger = () => {
+      if (linger !== null) clearTimeout(linger);
+      linger = null;
+    };
+
     const hideTip = () => {
       stopTimer();
+      stopLinger();
       if (visible) lastHiddenAt = Date.now();
       visible = false;
       setShown(null);
     };
 
+    /** O ponteiro saiu: a dica visível fica mais um respiro antes de sumir. */
+    const fadeTip = () => {
+      stopTimer();
+      if (!visible) {
+        hideTip();
+        return;
+      }
+      if (linger === null) linger = setTimeout(hideTip, HOVER_CLOSE_DELAY_MS);
+    };
+
     const showTip = () => {
       stopTimer();
       if (!hold || hold.silent || hold.muted) return;
+      stopLinger();
       visible = true;
       setShown({ text: hold.text, anchor: boxOf(hold.el), pointer: hold.pointer });
     };
@@ -188,15 +212,18 @@ export function TitleTooltipHost({ delayMs = TITLE_TOOLTIP_DELAY_MS }: { delayMs
     const scheduleTip = () => {
       stopTimer();
       if (!hold || hold.silent || hold.muted) return;
-      const warm = Date.now() - lastHiddenAt <= WARM_MS;
+      // Ainda visível (no respiro de saída) conta como quente: a dica nova
+      // entra na hora no lugar da velha.
+      const warm = visible || Date.now() - lastHiddenAt <= WARM_MS;
       if (delayRef.current <= 0 || warm) showTip();
       else timer = setTimeout(showTip, delayRef.current);
     };
 
-    const release = () => {
+    const release = (soft = false) => {
       const current = hold;
       hold = null;
-      hideTip();
+      if (soft) fadeTip();
+      else hideTip();
       if (presence !== null) clearInterval(presence);
       presence = null;
       if (!current) return;
@@ -255,7 +282,7 @@ export function TitleTooltipHost({ delayMs = TITLE_TOOLTIP_DELAY_MS }: { delayMs
     };
 
     const takeByPointer = (el: HTMLElement, text: string, at: { x: number; y: number }) => {
-      release();
+      release(true);
       el.removeAttribute("title");
       el.setAttribute("data-title", text);
       lendAria(el, text);
@@ -279,7 +306,7 @@ export function TitleTooltipHost({ delayMs = TITLE_TOOLTIP_DELAY_MS }: { delayMs
       if (event.pointerType === "touch") return;
       const found = titledFrom(event.target);
       if (!found || isBlank(found.text)) {
-        if (hold?.source === "pointer") release();
+        if (hold?.source === "pointer") release(true);
         return;
       }
       if (hold && found.el === hold.el) return;
@@ -300,7 +327,7 @@ export function TitleTooltipHost({ delayMs = TITLE_TOOLTIP_DELAY_MS }: { delayMs
       if (!(event.target instanceof Node) || !hold.el.contains(event.target)) return;
       const next = event.relatedTarget;
       if (next instanceof Node && hold.el.contains(next)) return;
-      release();
+      release(true);
     };
 
     const muteTip = () => {

@@ -2,38 +2,41 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import {
   LayoutGrid,
   BellRing,
+  Bug,
   CircleHelp,
-  Crown,
   Radio,
   Gamepad2,
   Keyboard,
   Layers,
   Palette,
+  Shapes,
   PanelLeftClose,
   PanelLeftOpen,
-  ScrollText,
   Server,
   Settings,
   Shirt,
-  Sparkles,
-  Star,
+  Smartphone,
+  StickyNote,
   TerminalSquare,
   Users,
   UsersRound,
   WandSparkles,
   type LucideIcon,
 } from "lucide-react";
-import { invoke } from "@tauri-apps/api/core";
 import { useStore, type AppPage } from "../../store";
 import { useTr } from "../../i18n/text";
 import { ENABLE_GROUPS, ENABLE_HELP_BUTTON, ENABLE_NEXUS, ENABLE_WEBSERVER } from "../../featureFlags";
 import { FullEditionBadge } from "../edition/FullEditionBadge";
 import { Tooltip } from "../ui/Tooltip";
+import { useAppShortcuts } from "../../shortcuts/useAppShortcuts";
+import { SHORTCUTS_SECTION, resolveShortcuts, type ShortcutId } from "../../shortcuts/shortcuts";
 import { IS_PRO_BUILD } from "../../pro/edition";
-import { ProBadge } from "../../pro/ProBadge";
 import { currentLicenseStatus, reloadLicenseStatus, useLicenseWatch } from "../../pro/licenseWatch";
 import type { ProFeatureCode } from "../../pro/catalog";
-import { StarPromptCard, openRepoForStar } from "./StarPromptCard";
+import { StarPromptCard } from "./StarPromptCard";
+import { FaqDialog } from "./FaqDialog";
+import { ACTIVITIES } from "./activeNow";
+import { useActiveNow } from "./useActiveNow";
 
 /**
  * Barra lateral de navegação. Substitui os botões de ícone da Toolbar, que só
@@ -90,75 +93,114 @@ interface NavItemDef {
   proFeature?: ProFeatureCode;
   /** Função da versão completa (grátis) ausente desta build: leva o selo FULL e abre a explicação. */
   fullEdition?: boolean;
-  /** O convite para o PRO: destacado na cor da marca (tinted), não um item comum. */
-  cta?: boolean;
+}
+
+/** Uma seção da barra: um título curto (some na barra recolhida) e as páginas dela. */
+export interface NavSectionDef {
+  id: "accounts" | "play" | "automation" | "tools" | "app";
+  /** Inglês, passa pelo `t`. */
+  title: string;
+  items: NavItemDef[];
 }
 
 /**
- * Ordem combinada com o dono. Os grupos só separam visualmente: a lista, o que
- * roda agora, e o que se monta/ajusta. Função (e não constante) para as flags
- * serem lidas a cada render — os testes as trocam.
+ * Seções da barra (dono, 07/12/2026: agrupar o menu; ele sugeriu Launch / Setup / Automation, e a lista real
+ * pediu cinco). Cada página mora numa só, pelo que a pessoa está fazendo quando a procura:
+ *  - Your accounts: quem são as contas e o que cada uma veste ou em que entra (Accounts, Avatars, Groups).
+ *  - Play: abrir e manter o jogo rodando (Session, Easy setup, Windows, AFK Mode).
+ *  - Automation: deixar o app trabalhar sozinho ou de longe (Scripts, Nexus, Web Server, Remote access, Discord alerts).
+ *  - Tools: ver e anotar (Live, Notes, Console).
+ *  - App: o próprio app (Theme, Mods, Settings).
+ * O selo PRO não aparece mais ao lado do nome aqui (cortava o nome, "Remote acce…"): fica dentro de cada página PRO,
+ * com o bloqueio, e o leitor de tela ainda ouve "PRO feature". Função (e não constante) para as flags serem lidas a
+ * cada render — os testes as trocam.
  */
-const navGroups = (): NavItemDef[][] => [
-  [
-    { page: "accounts", label: "Accounts", icon: Users, tour: "nav-accounts" },
-    { page: "session", label: "Session", icon: Gamepad2, tour: "nav-session" },
-    // Quantas contas este PC aguenta e com que configurações (docs/features/easy-setup.md).
-    // As duas builds: o diagnóstico é grátis; aplicar tudo com um clique é PRO.
-    { page: "easySetup", label: "Easy setup", icon: WandSparkles },
-    // O que o app fez (launch, Auto Rejoin, Watcher), ao lado do que roda agora.
-    { page: "console", label: "Console", icon: ScrollText },
-    // Página Window management: tamanho e lugar das janelas do Roblox, com o
-    // checkup (docs/features/window-management.md). Na barra o nome é curto —
-    // "Window management" não cabe nos 208 px e saía cortado.
-    { page: "windows", label: "Windows", icon: LayoutGrid },
-    { page: "afk", label: "AFK Mode", icon: Keyboard, tour: "nav-afk" },
-    // Avisos, status ao vivo e resumo no webhook do usuário (docs/features/webhook.md).
-    { page: "discord", label: "Discord alerts", icon: BellRing, proFeature: "discord_webhook" },
-    // A janela "MultiAlt Live" para transmitir as contas (docs/features/live.md).
-    { page: "live", label: "Live", icon: Radio, proFeature: "live" },
-  ],
-  [
-    // Avatares grátis (docs/features/avatars.md). Grátis desde 03/12/2026 (dono).
-    { page: "avatars", label: "Avatars", icon: Shirt },
-    // Entrar em grupos com várias contas (docs/features/groups.md). PRO.
-    ...(ENABLE_GROUPS ? [{ page: "groups" as const, label: "Groups", icon: UsersRound, proFeature: "groups" as const }] : []),
-    { page: "scripts", label: "Scripts", icon: TerminalSquare },
-    { page: "theme", label: "Theme", icon: Palette },
-    // Nas duas edições (dono, 03/12/2026): na padrão leva o selo FULL e a página explica e oferece a troca.
-    { page: "nexus", label: "Nexus", icon: Layers, fullEdition: !ENABLE_NEXUS },
-    // A API HTTP local, ao lado do Nexus: setup guiado e depois as opções (dono, 01/12/2026).
-    { page: "webserver", label: "Web Server", icon: Server, fullEdition: !ENABLE_WEBSERVER },
-    { page: "settings", label: "Settings", icon: Settings, tour: "nav-settings" },
-  ],
+export const navSections = (): NavSectionDef[] => [
+  {
+    id: "accounts",
+    title: "Your accounts",
+    items: [
+      { page: "accounts", label: "Accounts", icon: Users, tour: "nav-accounts" },
+      // Avatares grátis (docs/features/avatars.md). Grátis desde 03/12/2026 (dono).
+      { page: "avatars", label: "Avatars", icon: Shirt },
+      // Entrar em grupos com várias contas (docs/features/groups.md). PRO.
+      ...(ENABLE_GROUPS ? [{ page: "groups" as const, label: "Groups", icon: UsersRound, proFeature: "groups" as const }] : []),
+    ],
+  },
+  {
+    id: "play",
+    title: "Play",
+    items: [
+      { page: "session", label: "Session", icon: Gamepad2, tour: "nav-session" },
+      // Quantas contas este PC aguenta e com que configurações (docs/features/easy-setup.md).
+      // As duas builds: o diagnóstico é grátis; aplicar tudo com um clique é PRO.
+      { page: "easySetup", label: "Easy setup", icon: WandSparkles, tour: "nav-easy-setup" },
+      // Página Window management: tamanho e lugar das janelas do Roblox, com o
+      // checkup (docs/features/window-management.md). Na barra o nome é curto —
+      // "Window management" não cabe nos 208 px e saía cortado.
+      { page: "windows", label: "Windows", icon: LayoutGrid, tour: "nav-windows" },
+    ],
+  },
+  {
+    id: "automation",
+    title: "Automation",
+    items: [
+      // AFK Mode (e o Auto Rejoin dentro dele) é automação: saiu de Play (dono, 07/12/2026).
+      { page: "afk", label: "AFK Mode", icon: Keyboard, tour: "nav-afk" },
+      { page: "scripts", label: "Scripts", icon: TerminalSquare },
+      // Nas duas edições (dono, 03/12/2026): na padrão leva o selo FULL e a página explica e oferece a troca.
+      { page: "nexus", label: "Nexus", icon: Layers, fullEdition: !ENABLE_NEXUS },
+      // A API HTTP local, ao lado do Nexus: setup guiado e depois as opções (dono, 01/12/2026).
+      { page: "webserver", label: "Web Server", icon: Server, fullEdition: !ENABLE_WEBSERVER },
+      // Acesso remoto pelo celular ou outro navegador (docs/features/phone-remote.md). PRO.
+      { page: "remote", label: "Remote access", icon: Smartphone, proFeature: "phone_remote" },
+      // Avisos, status ao vivo e resumo no webhook do usuário (docs/features/webhook.md).
+      { page: "discord", label: "Discord alerts", icon: BellRing, proFeature: "discord_webhook" },
+    ],
+  },
+  {
+    id: "tools",
+    title: "Tools",
+    items: [
+      // A janela "MultiAlt Live" para transmitir as contas (docs/features/live.md).
+      { page: "live", label: "Live", icon: Radio, proFeature: "live" },
+      // Bloco de notas com abas, PIN de tela e .txt (docs/features/notes.md). Grátis.
+      { page: "notes", label: "Notes", icon: StickyNote },
+      // O que o app fez (launch, Auto Rejoin, Watcher).
+      { page: "console", label: "Console", icon: Bug },
+    ],
+  },
+  {
+    id: "app",
+    title: "App",
+    items: [
+      { page: "theme", label: "Theme", icon: Palette },
+      // Mods de aparência: texturas, sons, fontes e cursores (docs/features/mods.md). Grátis.
+      { page: "mods", label: "Mods", icon: Shapes },
+      { page: "settings", label: "Settings", icon: Settings, tour: "nav-settings" },
+    ],
+  },
 ];
 
-/**
- * "What's new" (Novidades) fica no rodapé, ao lado do recolher: fala do
- * próprio app, não do trabalho com as contas, e quem procura um deles olha ali.
- * É página como as de cima (marca `aria-current`), não ação como o Help. (O
- * Help está escondido por `ENABLE_HELP_BUTTON` desde 08/10/2026.)
- */
-const FOOTER_ITEMS: NavItemDef[] = [{ page: "changelog", label: "What's new", icon: Sparkles }];
-
-/**
- * "Plans" (Grátis × PRO) mora no rodapé, logo acima de "What's new" (pedido do
- * dono, 14/11/2026): a ordem das páginas de cima é dele e não muda.
- */
-const PLANS_ITEM: NavItemDef = { page: "plans", label: "Plans", icon: Crown };
-
-/**
- * Sem o PRO ativo, o mesmo lugar vira o convite "Upgrade to PRO", destacado na
- * cor da marca (pedido do dono, 14/11/2026). Com o PRO ativo volta a ser o
- * "Plans" discreto: quem já paga não vê propaganda.
- */
-const UPGRADE_ITEM: NavItemDef = { page: "plans", label: "Upgrade to PRO", icon: Crown, cta: true };
+/** O atalho de teclado de cada página (src/shortcuts/shortcuts.ts), no tooltip. */
+const PAGE_SHORTCUT: Partial<Record<AppPage, ShortcutId>> = {
+  accounts: "page.accounts",
+  session: "page.session",
+  windows: "page.windows",
+  afk: "page.afk",
+  console: "page.console",
+  settings: "page.settings",
+};
 
 export function NavSidebar() {
   const t = useTr();
   const store = useStore();
   const narrow = useNarrowWindow();
+  // Os atalhos de teclado do app (src/shortcuts): um listener só, montado aqui.
+  useAppShortcuts();
+  const shortcuts = resolveShortcuts(store.settings?.[SHORTCUTS_SECTION]);
   const [userCollapsed, setUserCollapsed] = useState(readCollapsed);
+  const [faqOpen, setFaqOpen] = useState(false);
   const collapsed = userCollapsed || narrow;
   const license = useLicenseWatch();
   const proActive = license?.state === "active";
@@ -179,7 +221,8 @@ export function NavSidebar() {
   const running = store.launchedByProgram.size;
 
   // Console (dono, 29/11/2026): avisos e erros que chegaram desde a última vez que a pessoa abriu o Console viram um
-  // contador no botão, como notificação. Abrir o Console zera; o que chega com ele aberto não conta.
+  // contador no botão, como notificação. Abrir o Console zera; o que chega com ele aberto não conta. Linha `debug`
+  // (página Debug, 06/12/2026) é detalhe para o suporte e nunca conta.
   const logs = store.launchLogs;
   const lastLogId = logs.length ? logs[logs.length - 1].id : -1;
   const onConsole = store.activePage === "console";
@@ -195,7 +238,8 @@ export function NavSidebar() {
     consoleProblems++;
     if (l.level === "error") consoleHasError = true;
   }
-  const afkOn = store.afkStatus?.active === true || store.bottingStatus?.active === true;
+  // O ponto verde de qualquer página com algo ativo agora (fonte única em activeNow.ts).
+  const activeNow = useActiveNow(proActive);
 
   function trailing(page: AppPage): { visual: ReactNode; spoken: string | null } {
     if (page === "accounts" && store.accounts.length > 0) {
@@ -251,11 +295,12 @@ export function NavSidebar() {
         spoken: t("{{count}} running", { count: running }),
       };
     }
-    if (page === "afk" && afkOn) {
+    const reasons = activeNow.get(page);
+    if (reasons) {
       return {
         visual: (
           <span
-            data-testid="nav-afk-active"
+            data-testid={`nav-active-dot-${page}`}
             aria-hidden="true"
             className={collapsed ? "absolute top-1.5 end-1.5 flex" : "ms-auto flex items-center pe-1"}
           >
@@ -265,7 +310,7 @@ export function NavSidebar() {
             </span>
           </span>
         ),
-        spoken: t("On"),
+        spoken: [...new Set(reasons.map((key) => t(ACTIVITIES[key].label)))].join(", "),
       };
     }
     return { visual: null, spoken: null };
@@ -276,31 +321,30 @@ export function NavSidebar() {
     const Icon = item.icon;
     const label = t(item.label);
     const extra = trailing(item.page);
+    const shortcutId = PAGE_SHORTCUT[item.page];
+    const combo = shortcutId ? shortcuts[shortcutId] : "";
     const button = (
       <button
         type="button"
         data-nav={item.page}
         data-tour={item.tour}
-        data-testid={item.cta ? "nav-upgrade-pro" : undefined}
         aria-current={active ? "page" : undefined}
+        aria-keyshortcuts={combo ? combo.replace(/Ctrl/g, "Control") : undefined}
         onClick={() => store.setActivePage(item.page)}
         className={`nav-item group relative flex items-center rounded-[var(--round-control)] text-[14px] font-semibold transition-colors outline-none focus-visible:shadow-[var(--focus-ring)] ${
           collapsed ? "w-10 h-10 justify-center" : "w-full h-9 gap-[11px] px-2.5"
-        } ${item.cta ? `nav-upgrade${active ? " nav-upgrade-active" : ""}` : active ? "nav-item-active text-[var(--panel-fg)]" : NAV_IDLE}`}
+        } ${active ? "nav-item-active text-[var(--panel-fg)]" : NAV_IDLE}`}
       >
         <Icon
           size={18}
-          strokeWidth={item.cta ? 2 : 1.8}
+          strokeWidth={1.8}
           aria-hidden="true"
-          className={`shrink-0 ${item.cta ? "nav-upgrade-icon" : active ? "text-[var(--panel-fg)]" : NAV_ICON_IDLE}`}
+          className={`shrink-0 ${active ? "text-[var(--panel-fg)]" : NAV_ICON_IDLE}`}
         />
         <span className={collapsed ? "sr-only" : "truncate"}>{label}</span>
         {item.proFeature ? (
-          collapsed ? (
-            <span className="sr-only">{`, ${t("PRO feature")}`}</span>
-          ) : (
-            <ProBadge feature={item.proFeature} className="ms-auto" />
-          )
+          // Sem selo ao lado do nome (cortava o nome na barra); o selo e o bloqueio ficam dentro da página PRO.
+          <span className="sr-only">{`, ${t("PRO feature")}`}</span>
         ) : item.fullEdition ? (
           collapsed ? (
             <span className="sr-only">{`, ${t("Free in the full version")}`}</span>
@@ -315,7 +359,11 @@ export function NavSidebar() {
     return (
       <li key={item.page} className={collapsed ? "flex justify-center" : undefined}>
         {collapsed ? (
-          <Tooltip content={label} side="right" delayMs={200}>
+          <Tooltip content={combo ? `${label} · ${combo}` : label} side="right" delayMs={200}>
+            {button}
+          </Tooltip>
+        ) : combo ? (
+          <Tooltip content={combo} side="right" delayMs={600} anchor="contents">
             {button}
           </Tooltip>
         ) : (
@@ -329,48 +377,15 @@ export function NavSidebar() {
   const helpButton = (
     <button
       type="button"
-      onClick={() => store.openFirstRunWalkthroughFromSettings()}
-      aria-label={t("Help — replay the walkthrough")}
+      data-testid="nav-help"
+      onClick={() => setFaqOpen(true)}
+      aria-label={t("Help and FAQ")}
       className={`group flex items-center rounded-[var(--round-control)] text-[14px] font-medium ${NAV_IDLE} transition-colors outline-none focus-visible:shadow-[var(--focus-ring)] ${
         collapsed ? "w-10 h-10 justify-center" : "w-full h-9 gap-[11px] px-2.5"
       }`}
     >
       <CircleHelp size={18} strokeWidth={1.8} aria-hidden="true" className={`shrink-0 ${NAV_ICON_IDLE}`} />
       <span className={collapsed ? "sr-only" : "truncate"}>{helpLabel}</span>
-    </button>
-  );
-
-  // O servidor da comunidade no Discord: abre o convite no navegador. O
-  // endereço mora no backend (`open_discord_invite`).
-  const discordLabel = t("Discord");
-  const discordButton = (
-    <button
-      type="button"
-      onClick={() => void invoke("open_discord_invite").catch(() => {})}
-      aria-label={discordLabel}
-      className={`group flex items-center rounded-[var(--round-control)] text-[14px] font-medium ${NAV_IDLE} transition-colors outline-none focus-visible:shadow-[var(--focus-ring)] ${
-        collapsed ? "w-10 h-10 justify-center" : "w-full h-9 gap-[11px] px-2.5"
-      }`}
-    >
-      <DiscordGlyph />
-      <span className={collapsed ? "sr-only" : "truncate"}>{discordLabel}</span>
-    </button>
-  );
-
-  // Estrela no GitHub: só na versão grátis (pedido do dono, 14/11/2026) — quem
-  // paga já apoiou. Abre o repositório **público** (`open_repo_url`).
-  const starLabel = t("Star on GitHub");
-  const starButton = (
-    <button
-      type="button"
-      onClick={openRepoForStar}
-      aria-label={starLabel}
-      className={`group flex items-center rounded-[var(--round-control)] text-[14px] font-medium ${NAV_IDLE} transition-colors outline-none focus-visible:shadow-[var(--focus-ring)] ${
-        collapsed ? "w-10 h-10 justify-center" : "w-full h-9 gap-[11px] px-2.5"
-      }`}
-    >
-      <Star size={18} strokeWidth={1.8} aria-hidden="true" className="shrink-0 text-amber-400" />
-      <span className={collapsed ? "sr-only" : "truncate"}>{starLabel}</span>
     </button>
   );
 
@@ -399,68 +414,70 @@ export function NavSidebar() {
       }`}
     >
       <div className={`flex-1 min-h-0 overflow-y-auto overflow-x-hidden pt-3 pb-2 ${collapsed ? "px-3" : "px-2.5"}`}>
-        {navGroups().map((group, index) => (
-          <ul key={index} className={`space-y-0.5 ${index > 0 ? "mt-2 pt-2 border-t border-[var(--hairline)]" : ""}`}>
-            {group.map(renderItem)}
-          </ul>
-        ))}
+        {navSections().map((section, index) => {
+          const titleId = `nav-section-${section.id}`;
+          return (
+            <section
+              key={section.id}
+              data-nav-section={section.id}
+              aria-labelledby={titleId}
+              className={index > 0 ? "mt-2 pt-2 border-t border-[var(--hairline)]" : undefined}
+            >
+              {/* Título só com a barra aberta; recolhida, a linha entre as seções basta. */}
+              <h2
+                id={titleId}
+                className={
+                  collapsed
+                    ? "sr-only"
+                    : "px-2.5 pb-1 text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--ink-dim)] select-none"
+                }
+              >
+                {t(section.title)}
+              </h2>
+              <ul className="space-y-0.5">{section.items.map(renderItem)}</ul>
+            </section>
+          );
+        })}
       </div>
 
-      <div className={`shrink-0 border-t border-[var(--hairline)] pt-2 pb-2.5 ${collapsed ? "px-3" : "px-2.5"}`}>
-        {!IS_PRO_BUILD && !collapsed ? <StarPromptCard /> : null}
-        <ul className="mb-0.5 space-y-0.5">
-          {/* A estrela (e o cartão que a pede) só na versão grátis: quem paga
-              já apoiou. Aponta para o repositório público. */}
-          {!IS_PRO_BUILD ? (
-            <li className={collapsed ? "flex justify-center" : undefined}>
-              {collapsed ? (
-                <Tooltip content={starLabel} side="right" delayMs={200}>
-                  {starButton}
-                </Tooltip>
-              ) : (
-                starButton
-              )}
-            </li>
-          ) : null}
-          <li className={collapsed ? "flex justify-center" : undefined}>
-            {collapsed ? (
-              <Tooltip content={discordLabel} side="right" delayMs={200}>
-                {discordButton}
-              </Tooltip>
-            ) : (
-              discordButton
-            )}
-          </li>
-          {ENABLE_HELP_BUTTON ? (
-            <li className={collapsed ? "flex justify-center" : undefined}>
-              {collapsed ? (
-                <Tooltip content={helpLabel} side="right" delayMs={200}>
-                  {helpButton}
-                </Tooltip>
-              ) : (
-                helpButton
-              )}
-            </li>
-          ) : null}
-        </ul>
-        {/* Última linha: "What's new" ao lado do recolher (pedido do dono,
-            08/10/2026). Recolhida, os dois empilham no centro; janela estreita
-            (que já recolhe sozinha) não tem o botão de recolher. */}
-        <ul data-testid="nav-footer-plans" className={proActive ? undefined : "mb-1"}>{renderItem(proActive ? PLANS_ITEM : UPGRADE_ITEM)}</ul>
+      {/* Rodapé (dono, 07/12/2026): "Star on GitHub", "Discord", "Upgrade to PRO" e "What's new" viraram ícones na
+          barra de título (titlebar/AppLinks.tsx). O Help ficou aqui, na mesma linha do recolher (o rodapé só com o
+          recolher parecia vazio); recolhida, os dois empilham no centro e o Help vira só o ícone, com tooltip. Na
+          grátis com a barra aberta, o cartão que pede a estrela vem em cima. Janela estreita (que já recolhe
+          sozinha) não tem o recolher. */}
+      {narrow && !ENABLE_HELP_BUTTON ? null : (
         <div
           data-testid="nav-footer-actions"
-          className={collapsed ? "flex flex-col items-center gap-1" : "flex items-center gap-1"}
+          className={`shrink-0 border-t border-[var(--hairline)] pt-2 pb-2.5 ${collapsed ? "px-3" : "px-2.5"}`}
         >
-          <ul className={collapsed ? undefined : "flex-1 min-w-0"}>{FOOTER_ITEMS.map(renderItem)}</ul>
-          {narrow ? null : collapsed ? (
-            <Tooltip content={collapseLabel} side="right" delayMs={200}>
-              {collapseButton}
-            </Tooltip>
-          ) : (
-            collapseButton
-          )}
+          {!IS_PRO_BUILD && !collapsed ? <StarPromptCard /> : null}
+          <div className={collapsed ? "flex flex-col items-center gap-1" : "flex items-center gap-1"}>
+            {ENABLE_HELP_BUTTON ? (
+              <div className={collapsed ? undefined : "flex-1 min-w-0"}>
+                {collapsed ? (
+                  <Tooltip content={helpLabel} side="right" delayMs={200}>
+                    {helpButton}
+                  </Tooltip>
+                ) : (
+                  helpButton
+                )}
+              </div>
+            ) : (
+              <div className={collapsed ? undefined : "flex-1"} />
+            )}
+            {narrow ? null : collapsed ? (
+              <Tooltip content={collapseLabel} side="right" delayMs={200}>
+                {collapseButton}
+              </Tooltip>
+            ) : (
+              collapseButton
+            )}
+          </div>
         </div>
-      </div>
+      )}
+      {ENABLE_HELP_BUTTON ? (
+        <FaqDialog open={faqOpen} onClose={() => setFaqOpen(false)} onReplayWalkthrough={() => store.openFirstRunWalkthroughFromSettings()} />
+      ) : null}
     </nav>
   );
 }

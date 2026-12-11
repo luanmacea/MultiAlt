@@ -58,6 +58,7 @@ export const windowMock = {
   close: vi.fn(async () => {}),
   hide: vi.fn(async () => {}),
   show: vi.fn(async () => {}),
+  setTitle: vi.fn(async () => {}),
   setFocus: vi.fn(async () => {}),
   startDragging: vi.fn(async () => {}),
   onMoved: vi.fn(async () => unlistenMock),

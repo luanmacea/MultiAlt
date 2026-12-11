@@ -87,6 +87,8 @@ pub enum PassError {
     PassExpired,
     /// O servidor não aceita mais esta versão do app.
     VersionTooOld,
+    /// Key suspensa por um pedido de reembolso (marca do servidor, não do passe).
+    RefundRequested,
 }
 
 impl PassError {
@@ -101,6 +103,7 @@ impl PassError {
             PassError::LicenseExpired => "license_expired",
             PassError::PassExpired => "pass_expired",
             PassError::VersionTooOld => "version_too_old",
+            PassError::RefundRequested => "refund_requested",
         }
     }
 }

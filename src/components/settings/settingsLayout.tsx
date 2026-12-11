@@ -245,3 +245,5 @@ export function StatusDot({ on }: { on: boolean }) {
 export function SettingsNote({ children }: { children: ReactNode }) {
   return <div className="set-note">{children}</div>;
 }
+
+export { SettingsGroup } from "./SettingsGroup";

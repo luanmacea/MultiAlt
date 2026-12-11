@@ -234,10 +234,22 @@ fn b02_the_channel_is_written_only_by_the_retired_channel_repair() {
     // keeps a second copy of its "highest time seen" in the app's own key
     // (audit of 2026-11-19, L-01; license/anchor.rs). It never names a Roblox
     // key, so it cannot touch the channel.
-    let allowed = [("platform/windows/launch.rs", "set_player_channel"), ("license/anchor.rs", "write")];
+    // And the protocol handler guard (06/12/2026): it only rewrites the
+    // existing `roblox-player`/`roblox` command values in HKCU, never the
+    // channel (platform/windows/protocol_handler.rs).
+    let allowed = [
+        ("platform/windows/launch.rs", "set_player_channel"),
+        ("license/anchor.rs", "write"),
+        ("platform/windows/protocol_handler.rs", "write_hkcu_handler_command"),
+    ];
     for (file, function) in &registry_writes {
         assert!(allowed.contains(&(file.as_str(), function.as_str())), "registry write outside the repair: {file} in {function}");
     }
+    let handler = b02_no_comments(&b02_production(&b02_read("platform/windows/protocol_handler.rs")));
+    let writer = b02_body(&handler, "fn write_hkcu_handler_command(");
+    assert!(writer.contains("HANDLER_COMMAND_KEYS.contains(&key)"), "the handler writer only accepts the two handler keys");
+    assert!(!writer.contains("RegCreateKeyExW("), "the handler writer never creates a key");
+    assert!(!handler.contains("ROBLOX_PLAYER_CHANNEL_KEY") && !handler.contains("set_player_channel"), "the handler guard never touches the channel");
     let anchor = b02_no_comments(&b02_production(&b02_read("license/anchor.rs")));
     assert!(
         anchor.contains(r#"pub const REGISTRY_KEY: &str = r"Software\MultiAlt\License";"#),

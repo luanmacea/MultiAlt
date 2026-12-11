@@ -17,3 +17,8 @@ export function titleVersion(version: string | null, testLabel: string): string 
   if (testLabel) return testLabel;
   return version ? `v${version}` : null;
 }
+
+/** Nome do app na janela do SO e na barra de título: a build de teste se chama "MultiAlt TESTE", para ninguém confundir com o app de uso. */
+export function appTitle(testLabel: string): string {
+  return testLabel ? "MultiAlt TESTE" : "MultiAlt";
+}

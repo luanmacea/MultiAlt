@@ -78,6 +78,10 @@ pub struct ManagedScript {
     pub trusted: bool, // confiança só dada pela pessoa
     #[serde(default = "no")]
     pub auto_start: bool, // não inicia sozinho até pedirem
+    /// "Pode rodar pelo celular" (acesso remoto, PRO): só o dono liga, nesta tela. Desligada por padrão.
+    /// O celular manda só o id do script; o código nunca sai do PC (docs/features/phone-remote.md).
+    #[serde(default = "no")]
+    pub can_run_from_phone: bool,
     #[serde(default = "ScriptPermissions::default")]
     pub permissions: ScriptPermissions, // tudo negado quando falta
     #[serde(default = "epoch_ms")]
@@ -330,6 +334,22 @@ mod scripts_store_tests {
 
     fn sample(id: &str) -> ManagedScript {
         serde_json::from_value(serde_json::json!({ "id": id, "name": id })).unwrap()
+    }
+
+    #[test]
+    fn the_phone_switch_is_off_by_default_and_survives_a_save_and_a_reload() {
+        let path = scratch("phone-switch");
+        assert!(!sample("a").can_run_from_phone, "off when the file does not say");
+        let store = ScriptStore::new(path.clone());
+        let mut script = sample("a");
+        store.upsert(script.clone()).unwrap();
+        assert!(!store.get_all().unwrap()[0].can_run_from_phone);
+        script.can_run_from_phone = true;
+        store.upsert(script).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"canRunFromPhone\": true"), "{text}");
+        assert!(ScriptStore::new(path.clone()).get_all().unwrap()[0].can_run_from_phone, "kept after a reload");
+        let _ = fs::remove_file(&path);
     }
 
     #[test]

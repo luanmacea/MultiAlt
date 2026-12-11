@@ -13,18 +13,51 @@ export interface DiagnosticCheck {
   status: DiagnosticStatus;
   reason: string;
   count?: number;
+  /**
+   * Só na checagem de internet, quando o caminho normal falhou: o que a
+   * reserva de TLS fez (`ok`, `failed`, `certificateRefused`, `notTried`).
+   */
+  fallback?: string;
 }
 
 export interface DiagnosticText {
   title: string;
   /** O que fazer, numa frase. Vazio quando está tudo bem. */
   detail: string;
+  /** Os dois caminhos ("normal: falhou, reserva: ok"), quando houve reserva. */
+  paths?: string;
 }
 
 type T = (text: string, options?: Record<string, unknown>) => string;
 
 /** A frase de cada resultado. Combinação desconhecida cai num texto genérico. */
 export function diagnosticText(check: DiagnosticCheck, t: T): DiagnosticText {
+  const text = diagnosticTextWithoutPaths(check, t);
+  const paths = fallbackPaths(check.fallback, t);
+  return paths ? { ...text, paths } : text;
+}
+
+/**
+ * Auditoria T1 (08/12/2026): a checagem "Chegar ao Roblox" pode ligar a
+ * reserva de TLS, e a tela mostra os dois caminhos. Certificado recusado
+ * nunca tenta a reserva.
+ */
+function fallbackPaths(fallback: string | undefined, t: T): string | undefined {
+  switch (fallback) {
+    case "ok":
+      return t("Normal connection: failed. Secure connection fallback: OK.");
+    case "failed":
+      return t("Normal connection: failed. Secure connection fallback: failed.");
+    case "certificateRefused":
+      return t("Normal connection: the certificate was refused. Secure connection fallback: not tried.");
+    case "notTried":
+      return t("Normal connection: failed. Secure connection fallback: not tried.");
+    default:
+      return undefined;
+  }
+}
+
+function diagnosticTextWithoutPaths(check: DiagnosticCheck, t: T): DiagnosticText {
   const count = check.count ?? 0;
   switch (`${check.id}.${check.reason}`) {
     case "robloxInstall.found":
@@ -100,6 +133,13 @@ export function diagnosticText(check: DiagnosticCheck, t: T): DiagnosticText {
       };
     case "internet.reachable":
       return { title: t("Roblox can be reached"), detail: "" };
+    case "internet.reachableViaFallback":
+      return {
+        title: t("Roblox can be reached through the secure connection fallback"),
+        detail: t(
+          "The normal connection to Roblox didn't work, so MultiAlt uses its own secure connection for Roblox until you close it. You can keep playing."
+        ),
+      };
     case "internet.partial":
       return {
         title: t("Only part of Roblox answered"),
@@ -111,6 +151,30 @@ export function diagnosticText(check: DiagnosticCheck, t: T): DiagnosticText {
       return {
         title: t("Roblox can't be reached"),
         detail: t("Check your internet connection, VPN or proxy, then try again."),
+      };
+    // Ticket 0051: a etapa que falhou (commands/diagnostics.rs, `FailedStage`).
+    // DNS e TCP apontam o DNS seguro: o bloqueio pelo provedor costuma ser um
+    // DNS envenenado, que dá um IP que não conecta.
+    case "internet.unreachableDns":
+      return {
+        title: t("Your network couldn't find Roblox's address"),
+        detail: t(
+          "Your internet provider may block Roblox through DNS. Turn on Settings › App › Use secure DNS, then run the check again."
+        ),
+      };
+    case "internet.unreachableTcp":
+      return {
+        title: t("Your network didn't let MultiAlt connect to Roblox"),
+        detail: t(
+          "This often means your internet provider blocks Roblox. Turn on Settings › App › Use secure DNS, then run the check again. If it's already on, try a VPN."
+        ),
+      };
+    case "internet.unreachableTls":
+      return {
+        title: t("The secure connection to Roblox was cut"),
+        detail: t(
+          "An antivirus that scans HTTPS, a firewall or a block on your network stopped it. Try without the VPN or proxy, or turn off your antivirus's HTTPS scanning."
+        ),
       };
     case "stuckProcesses.none":
       return { title: t("No stuck Roblox processes"), detail: "" };
@@ -273,6 +337,9 @@ export function overallStatus(checks: DiagnosticCheck[]): DiagnosticStatus {
  */
 export function diagnosticsSummaryLines(checks: DiagnosticCheck[]): string[] {
   return checks.map(
-    (c) => `- ${c.id}: ${c.status} (${c.reason}${c.count !== undefined ? `, ${c.count}` : ""})`
+    (c) =>
+      `- ${c.id}: ${c.status} (${c.reason}${c.count !== undefined ? `, ${c.count}` : ""}${
+        c.fallback !== undefined ? `, fallback: ${c.fallback}` : ""
+      })`
   );
 }

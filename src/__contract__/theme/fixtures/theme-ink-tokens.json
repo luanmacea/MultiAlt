@@ -95,6 +95,38 @@
     "muted": "#dfa4c7",
     "accent": "#ffeaf4"
   },
+  "forest": {
+    "ground": "#0b140f",
+    "groundInk": "#ddefe3",
+    "panel": "#0f1a14",
+    "panelInk": "#e3f2e8",
+    "muted": "#8fb8a0",
+    "accent": "#4ade80"
+  },
+  "midnight": {
+    "ground": "#080a1a",
+    "groundInk": "#e6e8ff",
+    "panel": "#0d1024",
+    "panelInk": "#e6e8ff",
+    "muted": "#9aa3e0",
+    "accent": "#818cf8"
+  },
+  "ember": {
+    "ground": "#140b09",
+    "groundInk": "#ffede3",
+    "panel": "#1c1210",
+    "panelInk": "#ffede3",
+    "muted": "#d9a98f",
+    "accent": "#fb923c"
+  },
+  "mono": {
+    "ground": "#000000",
+    "groundInk": "#f5f5f5",
+    "panel": "#000000",
+    "panelInk": "#f5f5f5",
+    "muted": "#a3a3a3",
+    "accent": "#e5e5e5"
+  },
   "light theme": {
     "ground": "#ffffff",
     "groundInk": "#09090b",

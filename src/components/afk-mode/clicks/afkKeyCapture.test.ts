@@ -159,7 +159,9 @@ describe("captura de tecla — o que cada tecla faz", () => {
       shown: "Caps Lock",
     });
     expect(afkCaptureKeyDown(ev("ScrollLock", { key: "ScrollLock" }), BASE)).toMatchObject({ shown: "Scroll Lock" });
-    expect(afkCaptureKeyDown(ev("F13", { key: "F13" }), BASE)).toMatchObject({ reason: "unsupported", shown: "F13" });
+    expect(afkCaptureKeyDown(ev("F14", { key: "F14" }), BASE)).toMatchObject({ reason: "unsupported", shown: "F14" });
+    // F13 existe no vocabulário (item 12): apertada (teclado que tem), grava.
+    expect(afkCaptureKeyDown(ev("F13", { key: "F13" }), BASE)).toEqual({ kind: "save", key: "F13" });
     // Vocabulário ainda não carregado: nada é gravado às cegas.
     expect(afkCaptureKeyDown(ev("KeyE"), [])).toMatchObject({ kind: "refuse", reason: "unsupported" });
   });

@@ -31,9 +31,10 @@ pub fn is_remote_webview(label: &str) -> bool {
 /// pela tela, e o rótulo muda a cada sessão. O overlay também: ele guarda o
 /// próprio lugar (`Overlay.Bounds`), porque a escolha do canto o recoloca
 /// (commands/overlay.rs). E o seletor de ponto do Marcar, que nasce cobrindo a
-/// tela virtual e some no clique (commands/afk_point_picker.rs).
+/// tela virtual e some no clique (commands/afk_point_picker.rs). E o painel de
+/// execução, que segue a janela da conta (commands/execution_overlay.rs).
 pub fn tracks_window_state(label: &str) -> bool {
-    !is_remote_webview(label) && label != "overlay" && label != "point-picker"
+    !is_remote_webview(label) && label != "overlay" && label != "point-picker" && label != "execution-overlay"
 }
 
 /// Mensagem devolvida ao webview recusado. Genérica de propósito.
@@ -89,6 +90,7 @@ mod ipc_guard_tests {
         assert!(!tracks_window_state("rbxweb-3"));
         assert!(!tracks_window_state("overlay"));
         assert!(!tracks_window_state("point-picker"));
+        assert!(!tracks_window_state("execution-overlay"));
     }
 
     /// A trava só vale se o `invoke_handler` do app passar por ela, e o plugin
@@ -122,6 +124,7 @@ mod remote_webview_capability_tests {
         ("default.json", include_str!("../capabilities/default.json")),
         ("live.json", include_str!("../capabilities/live.json")),
         ("overlay.json", include_str!("../capabilities/overlay.json")),
+        ("execution-overlay.json", include_str!("../capabilities/execution-overlay.json")),
         ("point-picker.json", include_str!("../capabilities/point-picker.json")),
         ("uninstall.json", include_str!("../capabilities/uninstall.json")),
     ];
@@ -187,8 +190,9 @@ mod roblox_web_free_tests {
             assert!(!above.contains("feature = \"pro\""), "line {}: {line} is still PRO-only", i + 1);
             seen += 1;
         }
-        // include!, 12 comandos e o gancho do `on_page_load`.
-        assert_eq!(seen, 14);
+        // include!, 12 comandos, o gancho do `on_page_load` e a limpeza dos
+        // perfis do site no início (`sweep_on_start`).
+        assert_eq!(seen, 15);
     }
 
     /// As travas nativas (protocolo externo, logout, troca de senha) vão nas

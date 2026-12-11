@@ -269,7 +269,7 @@ async fn plant_session(cdp: &mut CdpClient, token: &str) -> Result<(), String> {
 }
 
 /// Sets the window of the page to `state` (`minimized`, `normal`).
-async fn set_window_state(cdp: &mut CdpClient, state: &str) {
+pub(super) async fn set_window_state(cdp: &mut CdpClient, state: &str) {
     if let Ok(window) = cdp.send("Browser.getWindowForTarget", json!({})).await {
         if let Some(id) = window.get("windowId").and_then(Value::as_i64) {
             let _ = cdp
@@ -692,6 +692,7 @@ async fn sign_in_in_browser(
     manager: &ChromiumManager,
     settings: &SettingsStore,
     credentials: Option<(&str, &str)>,
+    press_sign_in: bool,
 ) -> Result<BrowserSignIn, String> {
     // Before any wait: a Cancel from here on stops this sign-in, even while its
     // window is still opening (auditoria N1, 03/12/2026).
@@ -734,7 +735,12 @@ async fn sign_in_in_browser(
     }
     if let Some((username, password)) = credentials {
         if cdp.wait_for_selector("#login-username", LOGIN_FORM_LOOKS).await {
-            let _ = cdp.fill_login(username, password).await;
+            // "Sign in again" só preenche: a pessoa aperta Entrar (06/12/2026).
+            if press_sign_in {
+                let _ = cdp.fill_login(username, password).await;
+            } else {
+                let _ = cdp.fill_login_only(username, password).await;
+            }
         }
     }
 
@@ -770,12 +776,13 @@ pub async fn import_userpass(
     chromium: State<'_, ChromiumManager>,
     username: String,
     password: String,
+    press_sign_in: Option<bool>,
 ) -> Result<ImportedAccount, String> {
     let login_name = username.trim();
     if login_name.is_empty() || password.is_empty() {
         return Err("Enter a username and password".to_string());
     }
-    let signed = sign_in_in_browser(&app, &chromium, &settings, Some((login_name, &password))).await?;
+    let signed = sign_in_in_browser(&app, &chromium, &settings, Some((login_name, &password)), press_sign_in.unwrap_or(true)).await?;
     let info = validate_cookie(&signed.cookie).await?;
     let to_save = import_password(
         signed.typed_password,
@@ -826,7 +833,7 @@ pub async fn relogin_account(
         );
     }
 
-    let signed = match sign_in_in_browser(&app, &chromium, &settings, credentials).await {
+    let signed = match sign_in_in_browser(&app, &chromium, &settings, credentials, false).await {
         Ok(signed) => signed,
         Err(e) => {
             crate::emit_launch_log(&app, user_id, "warn", "relogin", log_msg!("The sign-in did not finish: {{error}}", error = e.clone()));
@@ -921,6 +928,30 @@ pub async fn relogin_account(
 #[cfg(test)]
 mod chromium_login_rules_tests {
     use super::*;
+
+    /// Investigação das contas trancadas (06/12/2026): o "Sign in again"
+    /// preenche e deixa o botão Entrar com a pessoa; o login novo de uma conta
+    /// (usuário e senha) continua apertando, como antes.
+    #[test]
+    fn sign_in_again_fills_the_form_and_leaves_sign_in_to_the_person() {
+        let src = include_str!("commands.rs");
+        let relogin = &src[src.find("pub async fn relogin_account(").unwrap()..];
+        let relogin = &relogin[..relogin.find("\n}\n").unwrap()];
+        assert!(relogin.contains("sign_in_in_browser(&app, &chromium, &settings, credentials, false)"), "{relogin}");
+        let import = &src[src.find("pub async fn import_userpass(").unwrap()..];
+        let import = &import[..import.find("\n}\n").unwrap()];
+        assert!(import.contains("Some((login_name, &password)), press_sign_in.unwrap_or(true))"), "{import}");
+        let sign_in = &src[src.find("async fn sign_in_in_browser(").unwrap()..];
+        let sign_in = &sign_in[..sign_in.find("\n}\n").unwrap()];
+        assert!(sign_in.contains("cdp.fill_login_only(username, password)"), "{sign_in}");
+        let cdp = include_str!("cdp.rs");
+        let only = &cdp[cdp.find("pub async fn fill_login_only(").unwrap()..];
+        let only = &only[..only.find("\n    }\n").unwrap()];
+        assert!(only.contains("fill_login_with(username, password, false)"), "{only}");
+        let with = &cdp[cdp.find("async fn fill_login_with(").unwrap()..];
+        let with = &with[..with.find("\n    }\n").unwrap()];
+        assert!(with.contains("if !press"), "the button is pressed only when asked: {with}");
+    }
 
     /// Auditoria N1 (03/12/2026): o Cancelar que chega com a janela ainda
     /// abrindo para esse login também. A marca é tirada antes da primeira

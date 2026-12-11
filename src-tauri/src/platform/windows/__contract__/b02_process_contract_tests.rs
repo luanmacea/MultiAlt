@@ -47,9 +47,13 @@ fn b02_names_and_pids_of_running_processes() {
 #[test]
 fn b02_closing_is_recorded_before_it_happens() {
     let production = b02_no_comments(&b02_production(&b02_read("platform/windows/process.rs")));
-    let kill = b02_body(&production, "pub fn kill_process(");
+    // `kill_process` passes through `kill_process_created` (the one handle
+    // that checks the creation time and terminates).
+    assert!(b02_body(&production, "pub fn kill_process(").contains("kill_process_created(pid, None)"));
+    let kill = b02_body(&production, "pub fn kill_process_created(");
     assert!(
-        b02_pos(kill, "note_terminated_by_app(pid)", "kill_process") < b02_pos(kill, "TerminateProcess(", "kill_process"),
+        b02_pos(kill, "note_terminated_by_app(pid)", "kill_process_created")
+            < b02_pos(kill, "TerminateProcess(", "kill_process_created"),
         "the crash monitor must see the PID as closed by the app before it dies"
     );
     for message in ["\"Failed to open process {}\"", "\"Failed to terminate process {}\""] {
@@ -75,11 +79,15 @@ fn b02_the_closed_by_app_memory_holds_the_last_64() {
 
 #[test]
 fn b02_only_known_paths_terminate_processes() {
-    // `TerminateProcess` lives in one function; `kill_process` is called only
-    // by the tracker (one account), Close All, the legacy-manager button and
-    // the installer guard (which closes the Roblox installer, not a client).
+    // `TerminateProcess` lives in one function (`kill_process_created`, which
+    // checks the creation time on the same handle); `kill_process` is called
+    // only by the tracker (one account), Close All, the legacy-manager button
+    // and the installer guard (which closes the Roblox installer, not a
+    // client); `kill_process_created` only by `kill_process` and the
+    // stuck-process cleanup (a windowless, non-tray Player no account owns).
     let mut terminate = Vec::new();
     let mut kill = Vec::new();
+    let mut kill_created = Vec::new();
     for (rel, text) in b02_all_sources() {
         let production = b02_no_comments(&b02_production(&text));
         for (at, _) in production.match_indices("TerminateProcess(") {
@@ -88,8 +96,23 @@ fn b02_only_known_paths_terminate_processes() {
         for at in b02_calls(&production, "kill_process") {
             kill.push((rel.clone(), b02_enclosing_fn(&production, at)));
         }
+        for at in b02_calls(&production, "kill_process_created") {
+            kill_created.push((rel.clone(), b02_enclosing_fn(&production, at)));
+        }
     }
-    assert_eq!(terminate, vec![("platform/windows/process.rs".to_string(), "kill_process".to_string())]);
+    assert_eq!(terminate, vec![("platform/windows/process.rs".to_string(), "kill_process_created".to_string())]);
+    kill_created.sort();
+    kill_created.dedup();
+    assert_eq!(
+        kill_created,
+        vec![
+            // Settings › Checks and cleanup: só um Player desta sessão, sem a
+            // janela do jogo há 150 s+, fora do rastreador, que não é o da
+            // bandeja (`--launch-to-tray`), conferido de novo na hora.
+            ("commands/cleanup.rs".to_string(), "close_one_stuck_process".to_string()),
+            ("platform/windows/process.rs".to_string(), "kill_process".to_string()),
+        ]
+    );
     kill.sort();
     kill.dedup();
     let allowed = [

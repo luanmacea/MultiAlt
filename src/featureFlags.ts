@@ -45,14 +45,15 @@ export const ENABLE_ACCOUNT_GENERATOR = parseBooleanEnv(
 );
 
 /**
- * Botão "Help" no rodapé da barra lateral (refaz o tutorial). Escondido desde
- * 08/10/2026 a pedido do dono — pode voltar como FAQ. O código continua
- * inteiro; o tutorial segue em Settings › App › "Open Walkthrough".
+ * Botão "Help" no rodapé da barra lateral: abre o FAQ local (`FaqDialog`).
+ * Esteve escondido de 08/10/2026 até a onda 8 do lote RAM+ (05/12/2026), que o
+ * reaproveitou como FAQ; o passo a passo da primeira vez continua dentro do FAQ
+ * e em Settings › App › "Open Walkthrough".
  *
- * Para religar: compile com `VITE_ENABLE_HELP_BUTTON=true` ou troque o padrão
- * abaixo para `true`. Ver docs/features/ui-layout.md.
+ * Para esconder de novo: compile com `VITE_ENABLE_HELP_BUTTON=false`. Ver
+ * docs/features/ui-layout.md.
  */
-export const ENABLE_HELP_BUTTON = parseBooleanEnv(import.meta.env.VITE_ENABLE_HELP_BUTTON, false);
+export const ENABLE_HELP_BUTTON = parseBooleanEnv(import.meta.env.VITE_ENABLE_HELP_BUTTON, true);
 
 /**
  * Página "Groups" da barra lateral. Ficou escondida de 08/10 a 13/10/2026: a

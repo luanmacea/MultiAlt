@@ -166,6 +166,32 @@ const PRESET_ROWS: PresetRow[] = [
     palette: `2C1324 FFE8F2 542448 FFEAF4 7A3E68 ${OLD_TOGGLES} 1D0D1A FFE4F0 4A2241 FFEBF5 70355F 1D0D1A DFA4C7`,
     style: "Popup",
   },
+  {
+    id: "forest",
+    label: "Forest",
+    palette: "0F1A14 E3F2E8 1F3A2B D7F5E1 2F5A42 22C55E 2F4A3A FFFFFF 0B140F DDEFE3 0A120D DDEFE3 27493A 0B140F 8FB8A0",
+    accent: "#4ADE80",
+  },
+  {
+    id: "midnight",
+    label: "Midnight",
+    palette: "0D1024 E6E8FF 1E2352 E6E8FF 343B87 818CF8 3A3F6B FFFFFF 080A1A E6E8FF 060815 E6E8FF 2A3070 080A1A 9AA3E0",
+    accent: "#818CF8",
+    style: "Popup",
+  },
+  {
+    id: "ember",
+    label: "Ember",
+    palette: "1C1210 FFEDE3 3A1F18 FFE8DA 5C3326 FB923C 4A2E24 FFFFFF 140B09 FFEDE3 100807 FFEDE3 4F2B20 140B09 D9A98F",
+    accent: "#FB923C",
+  },
+  {
+    id: "mono",
+    label: "Mono",
+    palette: "000000 F5F5F5 1A1A1A FFFFFF 3A3A3A E5E5E5 3A3A3A 000000 000000 F5F5F5 0A0A0A F5F5F5 333333 000000 A3A3A3",
+    accent: "#E5E5E5",
+    style: "Standard",
+  },
 ];
 
 function themeFromRow(row: PresetRow): ThemeData {
@@ -479,5 +505,42 @@ export function themeInkTokens(input: ThemeData): {
     panelInk: hex(t.accounts_foreground),
     muted: hexOf(muted),
     accent: hex(accent),
+  };
+}
+
+/**
+ * As cores do tema para a página do celular (acesso remoto, PRO): sempre
+ * `#rrggbb` minúsculo, que o PC e o celular conferem de novo. Os nomes casam
+ * com `ThemeColors` em src-tauri/src/phone_remote/protocol.rs.
+ */
+export interface PhoneThemeColors {
+  appBg: string;
+  card: string;
+  raised: string;
+  well: string;
+  text: string;
+  muted: string;
+  accent: string;
+  brand: string;
+  ok: string;
+  warn: string;
+  bad: string;
+}
+
+export function phoneThemeColors(input: ThemeData): PhoneThemeColors {
+  const { theme: t, accent, card, muted } = resolve(input);
+  const hex = (color: string) => hexOf(toRgb(color));
+  return {
+    appBg: hex(t.forms_background),
+    card: hexOf(card),
+    raised: hex(t.buttons_background),
+    well: hex(t.accounts_background),
+    text: hex(t.forms_foreground),
+    muted: hexOf(muted),
+    accent: hex(accent),
+    brand: hex(accent),
+    ok: "#3ecf8e",
+    warn: "#f5a524",
+    bad: "#f46a6a",
   };
 }

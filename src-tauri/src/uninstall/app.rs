@@ -326,6 +326,14 @@ fn msiexec_args(product_code: &str) -> Option<Vec<String>> {
     Some(vec!["/x".into(), code, "/passive".into(), "/norestart".into()])
 }
 
+/// O valor da entrada de "Iniciar com o Windows" em `HKCU\...\Run`, só leitura
+/// (o refresh do `--autostart` decide por ele). O módulo `registry` fica
+/// privado: quem está fora daqui não alcança as funções que apagam.
+#[cfg(windows)]
+pub(crate) fn autostart_entry() -> Option<String> {
+    registry::read_string(registry::RUN_KEY, AUTOSTART_VALUE_NAME)
+}
+
 #[cfg(windows)]
 mod registry {
     //! Leitura e remoção no `HKCU`, só nas chaves listadas aqui.

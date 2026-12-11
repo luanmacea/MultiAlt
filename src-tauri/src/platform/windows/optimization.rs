@@ -16,6 +16,7 @@ use windows_sys::Win32::System::JobObjects::{
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_CPU_RATE_CONTROL_ENABLE,
     JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
 };
+use windows_sys::Win32::System::JobObjects::JOB_OBJECT_CPU_RATE_CONTROL_WEIGHT_BASED;
 use windows_sys::Win32::System::Threading::{
     ProcessMemoryPriority, ProcessPowerThrottling, SetPriorityClass, SetProcessInformation,
     BELOW_NORMAL_PRIORITY_CLASS, IDLE_PRIORITY_CLASS, MEMORY_PRIORITY_INFORMATION, NORMAL_PRIORITY_CLASS,
@@ -224,20 +225,223 @@ pub fn split_allowlisted_fast_flags(
     (accepted, ignored)
 }
 
-/// O JSON do campo "FastFlags" do perfil. Ligado e vazio é erro; JSON que não
-/// é objeto também (nada é aplicado).
+/// Por que uma FastFlag ficou de fora. Só ela cai: as outras valem (decisão do
+/// dono, 09/12/2026 — um erro numa flag nunca derruba as demais).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlagDropReason {
+    /// O Roblox ignoraria a chave (fora da lista dele).
+    NotAllowlisted,
+    /// O valor não é texto, número nem verdadeiro/falso (objeto, lista, nulo,
+    /// ou um pedaço que não lê).
+    InvalidValue,
+    /// O trecho nem tem o formato `"nome": valor`.
+    Unreadable,
+}
+
+impl FlagDropReason {
+    /// O código que a tela traduz.
+    pub fn code(self) -> &'static str {
+        match self {
+            FlagDropReason::NotAllowlisted => "notAllowlisted",
+            FlagDropReason::InvalidValue => "invalidValue",
+            FlagDropReason::Unreadable => "unreadable",
+        }
+    }
+}
+
+/// Uma entrada que ficou de fora. Em `Unreadable`, `name` é o trecho (cortado).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DroppedFastFlag {
+    pub name: String,
+    pub reason: FlagDropReason,
+}
+
+/// O que a leitura tolerante de um JSON de FastFlags deu.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FastFlagsRead {
+    /// As entradas boas (já com a lista do Roblox, em `read_allowlisted_fast_flags`).
+    pub accepted: serde_json::Map<String, serde_json::Value>,
+    pub dropped: Vec<DroppedFastFlag>,
+    /// Chaves repetidas: a última vale.
+    pub duplicates: Vec<String>,
+    /// O texto todo não serve (vazio, ou não é um objeto): nada a aplicar.
+    pub fatal: Option<String>,
+}
+
+/// Tira comentários (`// ...` e `/* ... */`) de fora de textos entre aspas.
+fn strip_json_comments(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    let (mut in_string, mut escaped) = (false, false);
+    while let Some(c) = chars.next() {
+        if in_string {
+            out.push(c);
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match (c, chars.peek().copied()) {
+            ('"', _) => {
+                in_string = true;
+                out.push(c);
+            }
+            ('/', Some('/')) => {
+                for n in chars.by_ref() {
+                    if n == '\n' {
+                        out.push('\n');
+                        break;
+                    }
+                }
+            }
+            ('/', Some('*')) => {
+                chars.next();
+                let mut prev = '\0';
+                for n in chars.by_ref() {
+                    if prev == '*' && n == '/' {
+                        break;
+                    }
+                    prev = n;
+                }
+                out.push(' ');
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Corta o texto (sem a chave que abre) nas vírgulas do nível de cima.
+fn split_fast_flag_entries(body: &str) -> Vec<String> {
+    let mut entries = Vec::new();
+    let mut current = String::new();
+    let (mut in_string, mut escaped, mut depth) = (false, false, 0i32);
+    for c in body.chars() {
+        if in_string {
+            current.push(c);
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => {
+                in_string = true;
+                current.push(c);
+            }
+            '{' | '[' => {
+                depth += 1;
+                current.push(c);
+            }
+            '}' | ']' if depth > 0 => {
+                depth -= 1;
+                current.push(c);
+            }
+            // A chave que fecha o objeto de fora: o resto é lixo depois do fim.
+            '}' => break,
+            ',' if depth == 0 => entries.push(std::mem::take(&mut current)),
+            _ => current.push(c),
+        }
+    }
+    entries.push(current);
+    entries
+}
+
+fn fragment_of(text: &str) -> String {
+    let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() > 40 {
+        format!("{}...", flat.chars().take(40).collect::<String>())
+    } else {
+        flat
+    }
+}
+
+/// Lê o JSON de FastFlags entrada por entrada: fica com cada `"nome": valor`
+/// bom e larga só o que está quebrado ou com valor de tipo errado. Aceita
+/// vírgula sobrando, comentários e chave de fechar faltando; chave repetida
+/// vale a última. Não olha a lista do Roblox (ver `read_allowlisted_fast_flags`).
+pub fn read_fast_flags_tolerant(raw: &str) -> FastFlagsRead {
+    let mut read = FastFlagsRead::default();
+    let cleaned = strip_json_comments(raw);
+    let text = cleaned.trim();
+    if text.is_empty() {
+        read.fatal = Some("The allowed FastFlags JSON is turned on but empty".to_string());
+        return read;
+    }
+    let body = match text.chars().next() {
+        Some('{') => &text[1..],
+        _ => {
+            read.fatal = Some("The allowed FastFlags JSON has to be an object".to_string());
+            return read;
+        }
+    };
+    for entry in split_fast_flag_entries(body) {
+        let entry = entry.trim();
+        if entry.is_empty() {
+            continue;
+        }
+        let mut stream = serde_json::Deserializer::from_str(entry).into_iter::<serde_json::Value>();
+        let name = match stream.next() {
+            Some(Ok(serde_json::Value::String(name))) => name,
+            _ => {
+                read.dropped.push(DroppedFastFlag { name: fragment_of(entry), reason: FlagDropReason::Unreadable });
+                continue;
+            }
+        };
+        let rest = entry[stream.byte_offset()..].trim_start();
+        let Some(value_text) = rest.strip_prefix(':') else {
+            read.dropped.push(DroppedFastFlag { name: fragment_of(entry), reason: FlagDropReason::Unreadable });
+            continue;
+        };
+        match serde_json::from_str::<serde_json::Value>(value_text.trim()) {
+            Ok(value @ (serde_json::Value::String(_) | serde_json::Value::Number(_) | serde_json::Value::Bool(_))) => {
+                if read.accepted.insert(name.clone(), value).is_some() && !read.duplicates.contains(&name) {
+                    read.duplicates.push(name);
+                }
+            }
+            _ => read.dropped.push(DroppedFastFlag { name, reason: FlagDropReason::InvalidValue }),
+        }
+    }
+    read
+}
+
+/// `read_fast_flags_tolerant` + a lista do Roblox: a chave fora dela também cai,
+/// sozinha, com o motivo.
+pub fn read_allowlisted_fast_flags(raw: &str) -> FastFlagsRead {
+    let mut read = read_fast_flags_tolerant(raw);
+    let (accepted, ignored) = split_allowlisted_fast_flags(&read.accepted);
+    read.accepted = accepted;
+    read.dropped
+        .extend(ignored.into_iter().map(|name| DroppedFastFlag { name, reason: FlagDropReason::NotAllowlisted }));
+    read
+}
+
+/// O JSON do campo "FastFlags" do perfil. Só um texto que não serve inteiro
+/// (vazio, ou que não é um objeto) é erro; entrada quebrada cai sozinha. As
+/// recusadas pela lista do Roblox voltam em ordem alfabética.
 pub fn split_allowlisted_fast_flags_json(
     raw: &str,
 ) -> Result<(serde_json::Map<String, serde_json::Value>, Vec<String>), String> {
-    let raw = raw.trim();
-    if raw.is_empty() {
-        return Err("The allowed FastFlags JSON is turned on but empty".to_string());
+    let read = read_allowlisted_fast_flags(raw);
+    if let Some(fatal) = read.fatal {
+        return Err(fatal);
     }
-    match serde_json::from_str::<serde_json::Value>(raw) {
-        Ok(serde_json::Value::Object(map)) => Ok(split_allowlisted_fast_flags(&map)),
-        Ok(_) => Err("The allowed FastFlags JSON has to be an object".to_string()),
-        Err(e) => Err(format!("The allowed FastFlags JSON is not valid: {e}")),
-    }
+    let mut ignored: Vec<String> = read
+        .dropped
+        .into_iter()
+        .filter(|d| d.reason == FlagDropReason::NotAllowlisted)
+        .map(|d| d.name)
+        .collect();
+    ignored.sort();
+    Ok((read.accepted, ignored))
 }
 
 // ── valores do Windows ──────────────────────────────────────────────────────
@@ -378,7 +582,7 @@ fn set_job_cpu_rate(job: HANDLE, flags: u32, value: u32) -> bool {
     // SAFETY: struct C simples, zerada e preenchida antes do uso.
     let mut info: JOBOBJECT_CPU_RATE_CONTROL_INFORMATION = unsafe { std::mem::zeroed() };
     info.ControlFlags = flags;
-    let weight_based = false;
+    let weight_based = flags & JOB_OBJECT_CPU_RATE_CONTROL_WEIGHT_BASED != 0;
     if weight_based {
         info.Anonymous.Weight = value;
     } else {
@@ -488,7 +692,82 @@ pub fn set_job_cpu_cap(pid: u32, cap: Option<u32>) -> Result<bool, String> {
     }
 }
 
-// ── controle de CPU por cliente (Session, PRO) ──────────────────────────────
+// ── controle de CPU por cliente (Session) ──────────────────────────────
+
+/// O que a Session pede para o CPU de um cliente.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobCpuRate {
+    /// Sem controle de CPU.
+    Off,
+    /// Peso relativo (1–9; 5 é o de todo processo).
+    Weight(u32),
+    /// Teto rígido em centésimos de porcento da máquina (1–10000).
+    HardCap(u32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobCpuAction {
+    Nothing,
+    Create,
+    Reconfigure,
+}
+
+/// `(flags, valor)` do controle. Peso e teto são exclusivos no mesmo Job.
+fn job_cpu_rate_flags(rate: JobCpuRate) -> (u32, u32) {
+    match rate {
+        JobCpuRate::Off => (0, 0),
+        JobCpuRate::Weight(weight) => (
+            JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_WEIGHT_BASED,
+            weight.clamp(1, 9),
+        ),
+        JobCpuRate::HardCap(rate) => (
+            JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
+            rate.clamp(1, 10_000),
+        ),
+    }
+}
+
+/// Um Job por cliente: com Job, reconfigura; sem Job, só cria se há o que pôr.
+fn job_cpu_action(has_job: bool, rate: JobCpuRate) -> JobCpuAction {
+    match (has_job, rate) {
+        (true, _) => JobCpuAction::Reconfigure,
+        (false, JobCpuRate::Off) => JobCpuAction::Nothing,
+        (false, _) => JobCpuAction::Create,
+    }
+}
+
+pub fn client_has_job(pid: u32) -> bool {
+    tracker().with_job_handle(pid, |_| ()).is_some()
+}
+
+/// Aplica o controle de CPU da Session num cliente, reaproveitando o Job que
+/// ele já tem (o do perfil, se o launch criou) ou criando um só.
+pub fn set_client_job_cpu_rate(pid: u32, rate: JobCpuRate) -> Result<JobCpuAction, String> {
+    let (flags, value) = job_cpu_rate_flags(rate);
+    let action = job_cpu_action(client_has_job(pid), rate);
+    match action {
+        JobCpuAction::Nothing => {}
+        JobCpuAction::Reconfigure => match tracker().with_job_handle(pid, |job| set_job_cpu_rate(job, flags, value)) {
+            None => return Err("The client's job is gone".to_string()),
+            Some(false) => return Err("Windows refused to change the CPU control of this client".to_string()),
+            Some(true) => {}
+        },
+        JobCpuAction::Create => {
+            let refused = || "Windows refused the CPU control for this client".to_string();
+            let process = open_client_process(pid, PROCESS_SET_QUOTA | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION)
+                .ok_or_else(refused)?;
+            let job = create_job().ok_or_else(refused)?;
+            // SAFETY: os dois handles estão abertos.
+            let assigned = set_job_cpu_rate(job.0, flags, value)
+                && unsafe { AssignProcessToJobObject(job.0, process.0) } != 0;
+            if !assigned {
+                return Err(refused());
+            }
+            tracker().set_job_handle(pid, job.into_raw());
+        }
+    }
+    Ok(action)
+}
 
 #[cfg(test)]
 mod win_optimization_tests {
@@ -901,8 +1180,89 @@ mod win_optimization_tests {
         assert_eq!(flags.len(), 1);
         assert_eq!(flags["FFlagDebugSkyGray"], true);
         assert_eq!(ignored, vec!["DFIntRenderShadowIntensity".to_string(), "DFIntTaskSchedulerTargetFps".to_string()]);
-        // JSON quebrado continua sendo erro (nada é aplicado).
-        assert!(split_allowlisted_fast_flags_json("{not json").is_err());
+        // Texto que não é um objeto continua sendo erro; JSON quebrado só perde a entrada quebrada.
+        assert!(split_allowlisted_fast_flags_json("[1]").is_err());
+        assert!(split_allowlisted_fast_flags_json("{not json").unwrap().0.is_empty());
+    }
+
+    // ── leitura tolerante das FastFlags (09/12/2026) ────────────────────────
+
+    fn read(raw: &str) -> FastFlagsRead {
+        read_allowlisted_fast_flags(raw)
+    }
+
+    #[test]
+    fn a_json_with_one_broken_entry_and_two_good_applies_the_two_good() {
+        let r = read(r#"{"FFlagDebugSkyGray": "True", "FIntDebugForceMSAASamples": tru, "DFFlagDisableDPIScale": "False"}"#);
+        assert_eq!(r.fatal, None);
+        assert_eq!(r.accepted.len(), 2, "{r:?}");
+        assert_eq!(r.accepted["FFlagDebugSkyGray"], "True");
+        assert_eq!(r.accepted["DFFlagDisableDPIScale"], "False");
+        assert_eq!(
+            r.dropped,
+            vec![DroppedFastFlag { name: "FIntDebugForceMSAASamples".into(), reason: FlagDropReason::InvalidValue }]
+        );
+        // Um pedaço que nem lê também cai sozinho.
+        let r = read(r#"{"FFlagDebugSkyGray": "True", garbage here, "DFFlagDisableDPIScale": "False"}"#);
+        assert_eq!(r.accepted.len(), 2, "{r:?}");
+        assert_eq!(r.dropped, vec![DroppedFastFlag { name: "garbage here".into(), reason: FlagDropReason::Unreadable }]);
+    }
+
+    #[test]
+    fn a_forbidden_flag_in_the_middle_does_not_drop_the_others() {
+        let r = read(r#"{"FFlagDebugSkyGray": "True", "DFIntTaskSchedulerTargetFps": 30, "DFFlagDisableDPIScale": "True"}"#);
+        assert_eq!(r.accepted.len(), 2, "{r:?}");
+        assert!(r.accepted.contains_key("FFlagDebugSkyGray") && r.accepted.contains_key("DFFlagDisableDPIScale"));
+        assert_eq!(
+            r.dropped,
+            vec![DroppedFastFlag { name: "DFIntTaskSchedulerTargetFps".into(), reason: FlagDropReason::NotAllowlisted }]
+        );
+    }
+
+    #[test]
+    fn the_tolerant_read_accepts_trailing_commas_and_comments() {
+        let r = read("{
+  // sky
+  \"FFlagDebugSkyGray\": \"True\", /* dpi */
+  \"DFFlagDisableDPIScale\": true,
+}");
+        assert_eq!(r.fatal, None);
+        assert_eq!(r.accepted.len(), 2, "{r:?}");
+        assert!(r.dropped.is_empty(), "{r:?}");
+        // `//` dentro de um texto não é comentário.
+        let r = read(r#"{"FFlagDebugSkyGray": "http://x"}"#);
+        assert_eq!(r.accepted["FFlagDebugSkyGray"], "http://x");
+    }
+
+    #[test]
+    fn a_duplicate_key_keeps_the_last_value_and_is_reported() {
+        let r = read(r#"{"FFlagDebugSkyGray": "True", "FFlagDebugSkyGray": "False"}"#);
+        assert_eq!(r.accepted["FFlagDebugSkyGray"], "False");
+        assert_eq!(r.duplicates, vec!["FFlagDebugSkyGray".to_string()]);
+    }
+
+    #[test]
+    fn a_nested_object_value_is_dropped_alone() {
+        let r = read(r#"{"FFlagDebugSkyGray": {"a": [1, 2]}, "DFFlagDisableDPIScale": true}"#);
+        assert_eq!(r.accepted.len(), 1, "{r:?}");
+        assert!(r.accepted.contains_key("DFFlagDisableDPIScale"));
+        assert_eq!(
+            r.dropped,
+            vec![DroppedFastFlag { name: "FFlagDebugSkyGray".into(), reason: FlagDropReason::InvalidValue }]
+        );
+    }
+
+    #[test]
+    fn an_empty_text_or_a_non_object_is_the_only_whole_failure() {
+        assert!(read("").fatal.is_some());
+        assert!(read("   
+").fatal.is_some());
+        assert!(read("[1, 2]").fatal.is_some());
+        let empty_object = read("{}");
+        assert_eq!(empty_object.fatal, None);
+        assert!(empty_object.accepted.is_empty() && empty_object.dropped.is_empty());
+        // Sem a chave de fechar, o que veio antes ainda vale.
+        assert_eq!(read(r#"{"FFlagDebugSkyGray": "True""#).accepted.len(), 1);
     }
 
     #[test]
@@ -948,13 +1308,10 @@ mod win_optimization_tests {
     }
 
     #[test]
-    fn split_allowlisted_fast_flags_json_rejects_malformed_json() {
-        let err = split_allowlisted_fast_flags_json("{not json").unwrap_err();
-        assert!(
-            err.starts_with("The allowed FastFlags JSON is not valid"),
-            "got {}",
-            err
-        );
+    fn split_allowlisted_fast_flags_json_tolerates_malformed_json() {
+        // Quebrado só perde a entrada quebrada (09/12/2026): nada é erro do texto todo.
+        let (flags, ignored) = split_allowlisted_fast_flags_json("{not json").expect("tolerant read");
+        assert!(flags.is_empty() && ignored.is_empty());
     }
 
     #[test]
@@ -991,6 +1348,41 @@ mod win_optimization_tests {
         // Fora da faixa da tela (5–100) não passa.
         assert_eq!(job_cpu_cap_info(Some(0)).1, 500);
         assert_eq!(job_cpu_cap_info(Some(500)).1, 10000);
+    }
+
+    /// Controle de CPU (Session): peso e teto rígido são flags
+    /// exclusivos do mesmo Job; `Off` limpa tudo.
+    #[test]
+    fn the_cpu_control_flags_are_weight_or_hard_cap_never_both() {
+        assert_eq!(job_cpu_rate_flags(JobCpuRate::Off), (0, 0));
+        let (flags, weight) = job_cpu_rate_flags(JobCpuRate::Weight(9));
+        assert_eq!(flags, JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_WEIGHT_BASED);
+        assert_eq!(weight, 9);
+        assert_eq!(flags & JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP, 0);
+        let (flags, rate) = job_cpu_rate_flags(JobCpuRate::HardCap(179));
+        assert_eq!(flags, JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP);
+        assert_eq!(rate, 179);
+        assert_eq!(flags & JOB_OBJECT_CPU_RATE_CONTROL_WEIGHT_BASED, 0);
+    }
+
+    #[test]
+    fn the_cpu_control_values_stay_in_the_range_windows_accepts() {
+        assert_eq!(job_cpu_rate_flags(JobCpuRate::Weight(0)).1, 1);
+        assert_eq!(job_cpu_rate_flags(JobCpuRate::Weight(42)).1, 9);
+        assert_eq!(job_cpu_rate_flags(JobCpuRate::HardCap(0)).1, 1);
+        assert_eq!(job_cpu_rate_flags(JobCpuRate::HardCap(20_000)).1, 10_000);
+    }
+
+    /// Um Job por cliente: trocar peso por teto (ou o contrário) reconfigura o
+    /// que existe; criar só quando não há nenhum; desligar sem Job não faz nada.
+    #[test]
+    fn one_job_per_client_is_reconfigured_never_doubled() {
+        assert_eq!(job_cpu_action(true, JobCpuRate::Weight(1)), JobCpuAction::Reconfigure);
+        assert_eq!(job_cpu_action(true, JobCpuRate::HardCap(500)), JobCpuAction::Reconfigure);
+        assert_eq!(job_cpu_action(true, JobCpuRate::Off), JobCpuAction::Reconfigure);
+        assert_eq!(job_cpu_action(false, JobCpuRate::Weight(9)), JobCpuAction::Create);
+        assert_eq!(job_cpu_action(false, JobCpuRate::HardCap(500)), JobCpuAction::Create);
+        assert_eq!(job_cpu_action(false, JobCpuRate::Off), JobCpuAction::Nothing);
     }
 
     #[test]

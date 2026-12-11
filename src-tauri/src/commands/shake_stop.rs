@@ -5,6 +5,12 @@
 // foco e leva o cursor até a janela de cada conta: o usuário não consegue
 // chegar ao botão Parar. Com a opção ligada, chacoalhar o mouse para tudo.
 //
+// No Modo AFK o chacoalhar só vale enquanto o ciclo executa e na janela de
+// aviso depois do bipe que o antecede (`afk_shake_phase`). Na espera entre
+// ciclos o usuário está usando o PC à vontade, e mexer o mouse não para nada
+// (dono, 07/12/2026: faltando 15 min para o ciclo, mexer um pouco no mouse
+// desligava o AFK).
+//
 // O que este arquivo faz e o que não faz:
 // - lê **só a posição** do cursor (`cursor_position`), a cada 15 ms, e só
 //   enquanto há sessão do Modo AFK ou reprodução de gravação rodando;
@@ -161,6 +167,61 @@ impl ShakeWatch {
     }
 }
 
+// ── quando o chacoalhar vale no Modo AFK ─────────────────────────────────
+
+/// `warned_at_ms` da sessão quando o bipe de aviso não tocou.
+const AFK_NO_WARNING: i64 = i64::MIN;
+
+/// Em que ponto a sessão do Modo AFK está, para a parada de emergência.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfkShakePhase {
+    /// Espera entre ciclos: o usuário usa o PC, e o chacoalhar não para nada.
+    Waiting,
+    /// O bipe de aviso tocou e o ciclo vem aí.
+    Warning,
+    /// O ciclo está trocando de janela e enviando.
+    Running,
+}
+
+impl AfkShakePhase {
+    fn stops_afk(self) -> bool {
+        !matches!(self, AfkShakePhase::Waiting)
+    }
+}
+
+/// A fase a partir de quantos ciclos estão executando agora e de quando tocou o
+/// aviso. Aviso que ficou velho (o ciclo foi segurado por uma tela cheia) volta
+/// a ser espera: o laço avisa de novo antes de enviar.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn afk_shake_phase(cycles_running: usize, warned_at_ms: i64, now_ms: i64) -> AfkShakePhase {
+    if cycles_running > 0 {
+        return AfkShakePhase::Running;
+    }
+    if warned_at_ms != AFK_NO_WARNING && now_ms.saturating_sub(warned_at_ms) <= AFK_WARNING_STALE_MS {
+        return AfkShakePhase::Warning;
+    }
+    AfkShakePhase::Waiting
+}
+
+/// Quantos corpos de ciclo do Modo AFK estão executando agora.
+static AFK_CYCLES_RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Marca "um ciclo do Modo AFK está executando" enquanto vive.
+#[must_use]
+pub(crate) struct AfkCycleRunning(());
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn afk_cycle_running() -> AfkCycleRunning {
+    AFK_CYCLES_RUNNING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    AfkCycleRunning(())
+}
+
+impl Drop for AfkCycleRunning {
+    fn drop(&mut self) {
+        AFK_CYCLES_RUNNING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 // ── o movimento do próprio app ────────────────────────────────────────────
 
 /// Quantos movimentos do app estão em andamento (o clique pode se aninhar).
@@ -246,13 +307,22 @@ fn apply_emergency_stop(
 #[cfg(target_os = "windows")]
 static SHAKE_WATCH_RUNNING: AtomicBool = AtomicBool::new(false);
 
-/// Sessão do Modo AFK que ainda não recebeu o parar.
+/// Sessão do Modo AFK que ainda não recebeu o parar **e** está numa fase em
+/// que o chacoalhar vale (aviso ou ciclo executando). Na espera entre ciclos
+/// devolve `None`: o vigia nem liga por causa dela, e se ele estiver ligado por
+/// uma gravação ou um script Python, o chacoalhar não leva o Modo AFK junto.
 #[cfg(target_os = "windows")]
 fn afk_session_stop_flag() -> Option<Arc<AtomicBool>> {
-    AFK_MANAGER
-        .get_session()
-        .map(|session| session.stop_flag)
-        .filter(|flag| !flag.load(Ordering::SeqCst))
+    let session = AFK_MANAGER.get_session()?;
+    if session.stop_flag.load(Ordering::SeqCst) {
+        return None;
+    }
+    let phase = afk_shake_phase(
+        AFK_CYCLES_RUNNING.load(Ordering::SeqCst),
+        session.warned_at_ms.load(Ordering::SeqCst),
+        now_ms(),
+    );
+    phase.stops_afk().then_some(session.stop_flag)
 }
 
 /// Há algo que o chacoalhar para?
@@ -638,6 +708,67 @@ mod shake_stop_tests {
                 .expect("o corpo move o cursor");
             assert!(mark.unwrap() < first_move, "{function} marca depois de mover");
         }
+    }
+
+    // ── quando o chacoalhar vale no Modo AFK ──────────────────────────────
+
+    /// Dono, 07/12/2026: faltando 15 min para o ciclo, mexer um pouco no mouse
+    /// mostrou "Emergency stop" e desligou o AFK. Na espera não para nada.
+    #[test]
+    fn waiting_between_cycles_the_shake_does_not_stop_afk() {
+        let now = 1_000_000;
+        let phase = afk_shake_phase(0, AFK_NO_WARNING, now);
+        assert_eq!(phase, AfkShakePhase::Waiting);
+        assert!(!phase.stops_afk());
+    }
+
+    #[test]
+    fn after_the_warning_beep_the_shake_stops_afk() {
+        let now = 1_000_000;
+        let phase = afk_shake_phase(0, now - AFK_WARNING_LEAD_MS, now);
+        assert_eq!(phase, AfkShakePhase::Warning);
+        assert!(phase.stops_afk());
+        // Aviso velho (ciclo segurado por uma tela cheia) volta a ser espera.
+        let stale = afk_shake_phase(0, now - AFK_WARNING_STALE_MS - 1, now);
+        assert_eq!(stale, AfkShakePhase::Waiting);
+        assert!(!stale.stops_afk());
+    }
+
+    #[test]
+    fn while_the_cycle_runs_the_shake_stops_afk() {
+        let now = 1_000_000;
+        for warned in [AFK_NO_WARNING, now - 500] {
+            let phase = afk_shake_phase(1, warned, now);
+            assert_eq!(phase, AfkShakePhase::Running);
+            assert!(phase.stops_afk());
+        }
+    }
+
+    #[test]
+    fn the_running_mark_lasts_until_the_guard_is_dropped() {
+        let guard = afk_cycle_running();
+        assert!(AFK_CYCLES_RUNNING.load(Ordering::SeqCst) >= 1);
+        drop(guard);
+    }
+
+    /// O laço abre a janela de aviso quando o bipe toca e a fecha quando o
+    /// ciclo sai; o corpo do ciclo marca a execução antes de mexer em janela.
+    #[test]
+    fn the_session_loop_and_the_cycle_mark_the_phases() {
+        let source = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/commands/afk.rs"),
+        )
+        .expect("afk.rs");
+        let session = &source[source.find("async fn run_afk_session(").expect("o laço")..];
+        let session = &session[..session.find("async fn stop_afk_session(").expect("fim do laço")];
+        let beep = session.find("warned_at = Some(now);").expect("o aviso");
+        let opens = session.find("session.warned_at_ms.store(now, Ordering::SeqCst);").expect("o aviso abre a janela");
+        assert!(opens > beep);
+        assert!(session.contains("session.warned_at_ms.store(AFK_NO_WARNING, Ordering::SeqCst);"));
+        let cycle = &source[source.find("fn run_afk_cycle_noted(").expect("o ciclo")..];
+        let mark = cycle.find("let _shake_armed = afk_cycle_running();").expect("o ciclo marca a execução");
+        let first_window = cycle.find("get_foreground_hwnd()").expect("o ciclo mexe em janela");
+        assert!(mark < first_window, "o ciclo marca a execução depois de mexer em janela");
     }
 
     // ── parar ─────────────────────────────────────────────────────────────

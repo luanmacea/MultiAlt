@@ -305,6 +305,30 @@ describe("Window management › size and grid options", () => {
     expect(getStore().updateSetting).toHaveBeenCalledWith("General", "GridAutoFit", "true");
   });
 
+  /**
+   * Item 7 da referência (dono, 06/12/2026): o melhor tamanho enche a tela inteira
+   * por padrão; "manter deitadas" é a opção, e só aparece com ele ligado.
+   */
+  it("keep_landscape_toggle_shows_only_with_best_size", () => {
+    liveStore({ General: { OverrideClientWindowSize: "true" } });
+    const { unmount } = render(<WindowManagementPage active onLeave={vi.fn()} />);
+    expect(screen.queryByRole("switch", { name: /Keep windows landscape/ })).not.toBeInTheDocument();
+    unmount();
+    liveStore({ General: { GridAutoFit: "true" } });
+    render(<WindowManagementPage active onLeave={vi.fn()} />);
+    const keep = screen.getByRole("switch", { name: /Keep windows landscape \(may leave margins\)/ });
+    // Sem nada gravado: desligada (as janelas enchem a tela).
+    expect(keep).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByText("Off: windows fill the whole screen, even if that makes them taller or wider than usual.")).toBeInTheDocument();
+  });
+
+  it("keep_landscape_toggle_writes_the_key", async () => {
+    liveStore({ General: { GridAutoFit: "true" } });
+    render(<WindowManagementPage active onLeave={vi.fn()} />);
+    await userEvent.click(screen.getByRole("switch", { name: /Keep windows landscape/ }));
+    expect(getStore().updateSetting).toHaveBeenCalledWith("General", "GridKeepLandscape", "true");
+  });
+
   /** Ligado, largura, altura e "menor que o mínimo" ficam desabilitados, não escondidos. */
   it("disables, without hiding, the width, height and smaller windows while best size is on", () => {
     liveStore({ General: { OverrideClientWindowSize: "true", GridAutoFit: "true" } });

@@ -6,8 +6,9 @@
 // - **Leitura sem refresh** (`read_without_refresh`): consultar nunca desloga.
 // - Resultado guardado por conta durante `MODERATION_TTL`, só em memória.
 // - 429 / rede = "tente depois": nunca marca a conta como banida.
-// - Banida (ban ainda valendo) ou encerrada → a conta vai para o grupo
-//   `moderadas` (o mesmo de `mark_account_moderated`) e o launch dela é pulado.
+// - Qualquer moderação lida (banida, encerrada, advertida, travada) → a conta
+//   vai para o grupo `moderadas` (`moves_to_moderated_group`). Só a banida (ban
+//   ainda valendo) ou encerrada tem o launch pulado e é chamada de "banida".
 
 use api::roblox::AccountStanding;
 use api::roblox::{ModerationFailure, ModerationState, ModerationStatus};
@@ -54,6 +55,16 @@ fn ban_is_active(status: &ModerationStatus, now: chrono::DateTime<chrono::Utc>) 
         // Trava "confirm you're human": a tela mostra, o launch segue (regra nº 1).
         ModerationState::Warned | ModerationState::Locked | ModerationState::Clean => false,
     }
+}
+
+/// A conta vai para o grupo `moderadas`? Toda moderação lida do Roblox (ban,
+/// encerrada, ban vencido ainda não reativado, advertência, trava "confirme que
+/// é humano") — é a conta que responde 403 "User is moderated". Só a limpa fica.
+/// O grupo não bloqueia launch (regra nº 1); "banida" só se diz com ban valendo
+/// (`mark_account_moderated`). Até 04/12/2026 o launch movia pelo texto do erro;
+/// de 04/12 a 07/12 só o ban valendo ia, e a travada parou de ir (regressão).
+fn moves_to_moderated_group(status: &ModerationStatus, _now: chrono::DateTime<chrono::Utc>) -> bool {
+    status.state != ModerationState::Clean
 }
 
 /// A nota do moderador (texto do Roblox), no tamanho que cabe numa linha.
@@ -136,8 +147,8 @@ async fn fetch_moderation(
                 "account-moderation",
                 serde_json::json!({ "userId": user_id, "status": status }),
             );
-            if ban_is_active(status, chrono::Utc::now()) {
-                mark_account_moderated(state, app, user_id);
+            if moves_to_moderated_group(status, chrono::Utc::now()) {
+                mark_account_moderated(state, app, user_id, status);
             }
         }
     }
@@ -265,7 +276,7 @@ async fn moderation_launch_block(
     };
     let message = moderation_block_log(&status, chrono::Utc::now())?;
     // O cache pode ter vindo de antes; garante o grupo também nesse caso.
-    mark_account_moderated(state, app, user_id);
+    mark_account_moderated(state, app, user_id, &status);
     Some(message)
 }
 
@@ -289,6 +300,52 @@ mod moderation_command_tests {
         chrono::DateTime::parse_from_rfc3339("2026-10-09T12:00:00Z")
             .unwrap()
             .with_timezone(&chrono::Utc)
+    }
+
+    /// Regressão (07/12/2026): conta que o Roblox recusa com 403 "User is
+    /// moderated" ia para o grupo `moderadas`; desde 04/12 (766820b0) só o ban
+    /// valendo ia, e a travada, a advertida e o ban vencido ainda não
+    /// reativado ficavam fora. Toda moderação lida vai para o grupo; só a conta
+    /// limpa não.
+    #[test]
+    fn every_moderated_state_moves_the_account_to_the_moderated_group() {
+        for s in [
+            status(ModerationState::Banned, None, None),
+            status(ModerationState::Banned, Some("2026-10-12T12:00:00Z"), None),
+            status(ModerationState::Banned, Some("2026-10-08T12:00:00Z"), None),
+            status(ModerationState::Terminated, None, None),
+            status(ModerationState::Locked, None, None),
+            status(ModerationState::Warned, None, Some("Be nice")),
+        ] {
+            assert!(moves_to_moderated_group(&s, now()), "{s:?}");
+        }
+        assert!(!moves_to_moderated_group(&status(ModerationState::Clean, None, None), now()));
+    }
+
+    /// Quem move é a leitura do estado, pela regra acima (não pelo ban valendo).
+    #[test]
+    fn fetch_moderation_moves_by_the_moderated_group_rule() {
+        let source = include_str!("moderation.rs");
+        let start = source.find("async fn fetch_moderation(").expect("fn");
+        let body = &source[start..start + source[start..].find("
+}
+").expect("end")];
+        assert!(body.contains("moves_to_moderated_group(status, chrono::Utc::now())"), "{body}");
+        assert!(body.contains("mark_account_moderated(state, app, user_id, status)"), "{body}");
+    }
+
+    /// A travada vai para o grupo, mas o Discord só diz "Account banned" com ban
+    /// valendo (a decisão de 04/12/2026 continua), e o evento leva o estado.
+    #[test]
+    fn only_an_active_ban_is_announced_as_banned_when_moved() {
+        let shared = include_str!("launch_shared.rs");
+        let start = shared.find("pub(crate) fn mark_account_moderated(").expect("fn");
+        let body = &shared[start..start + shared[start..].find("
+}
+").expect("end")];
+        assert!(body.contains("status: &ModerationStatus"), "{body}");
+        assert!(body.contains("if ban_is_active(status, chrono::Utc::now()) {"), "{body}");
+        assert!(body.contains(r#""state": status.state"#), "{body}");
     }
 
     #[test]

@@ -308,6 +308,26 @@
   --nav-aurora: linear-gradient(var(--cg-angle, 135deg), var(--cg-nav-stops, transparent, transparent));
 }
 
+/*
+ * Imagem de fundo PRO (src/pro/background): `data-bg-image` + `--bg-image` +
+ * `--bg-dim` (a suavização, em %, quanto do chão do tema cobre a imagem, para o
+ * texto continuar legível em qualquer imagem). Só a build PRO marca o atributo;
+ * a barra lateral leva só o véu, sem a imagem. Vem depois do degradê: com os
+ * dois ligados, a imagem vence. O bloco grátis abaixo zera `--aurora`.
+ */
+:root[data-bg-image="on"] {
+  --aurora: linear-gradient(color-mix(in srgb, var(--surface-ground) var(--bg-dim, 55%), transparent), color-mix(in srgb, var(--surface-ground) var(--bg-dim, 55%), transparent)), var(--bg-image) center / cover no-repeat;
+  --nav-aurora: linear-gradient(color-mix(in srgb, var(--panel-bg) var(--bg-dim, 55%), transparent), color-mix(in srgb, var(--panel-bg) var(--bg-dim, 55%), transparent));
+}
+
+.th-bg-sample {
+  display: block;
+  width: 100%;
+  max-height: 96px;
+  object-fit: cover;
+  border-radius: var(--round-control, 8px);
+}
+
 /* O seletor de cor do editor do degradê (só na build PRO). */
 :root {
   --cg-hue-track: linear-gradient(90deg, #ff0000 0%, #ffff00 16.67%, #00ff00 33.33%, #00ffff 50%, #0000ff 66.67%, #ff00ff 83.33%, #ff0000 100%);
@@ -1233,6 +1253,32 @@ body {
 
 :root[data-theme-tone="light"] .nav-upgrade-icon {
   color: #4f46e5;
+}
+
+/* Atalhos do app na barra de título (AppLinks, 07/12/2026): ícones na cor da
+   moldura que acendem sob o mouse. A coroa sem o PRO ativo leva a cor da marca,
+   para o convite não se perder entre os outros; a página aberta fica marcada. */
+.titlebar-link {
+  color: var(--titlebar-fg);
+}
+
+.titlebar-link:hover {
+  background: color-mix(in srgb, var(--titlebar-ink) 8%, transparent);
+  color: var(--titlebar-ink);
+}
+
+.titlebar-link-current {
+  color: var(--titlebar-ink);
+  box-shadow: inset 0 -2px 0 var(--accent-color);
+}
+
+.titlebar-link-brand {
+  color: var(--accent-color);
+}
+
+.titlebar-link-brand:hover {
+  background: color-mix(in srgb, var(--accent-color) 16%, transparent);
+  color: var(--accent-color);
 }
 
 /* Barra de ações da seleção (BottomActionBar): um degrau acima do chão, com
@@ -2388,8 +2434,10 @@ html.acct-dragging .acct-scroll .acct-group-grip {
 }
 /* ---- fim da lista de contas ---- */
 
-/* Abre o submenu do menu de contexto pelo teclado (Enter/Espaço/ArrowRight),
-   sem depender do :hover que já cobre o mouse. */
+/* Abre o submenu do menu de contexto (mouse ou teclado). Não há regra de
+   :hover: o mouse abre e fecha pelo MenuItemView, com o respiro de fechamento
+   e o triângulo de intenção (um :hover abriria o submenu de cada item por onde
+   o ponteiro passa a caminho do aberto). */
 .submenu-panel.submenu-open {
   display: block;
 }
@@ -2607,9 +2655,19 @@ html.acct-dragging .acct-scroll .acct-group-grip {
   animation: toast-in 0.18s var(--motion-ease) both;
 }
 
-/* O submenu do menu de contexto abre com o mouse em cima do item. */
-.submenu-trigger:hover > .submenu-panel {
-  display: block;
+/* Entradas e saídas que alguém espera terminar (menu, diálogo, toast): movimento reduzido encurta para
+   0,01 ms em vez de `animation: none`, para o `animationend` continuar disparando. */
+@media (prefers-reduced-motion: reduce) {
+  .animate-fade-in,
+  .animate-fade-in-up,
+  .animate-scale-in,
+  .animate-scale-out,
+  .animate-fade-out,
+  .animate-toast,
+  .ui-menu-sub,
+  .ui-setup-ready {
+    animation-duration: 0.01ms;
+  }
 }
 
 /* ---- Controles das barras laterais antigas ---- */
@@ -2719,16 +2777,6 @@ html.acct-dragging .acct-scroll .acct-group-grip {
   cursor: not-allowed;
 }
 
-/* Linha da lista "Em jogo" estreita (`@container/row`, largura da própria
-   linha): os chips viram só o essencial em vez de quebrar ou se cobrir. A
-   memória fica sem o "/ limite" e a reconexão só com o ícone; o texto inteiro
-   está na dica e no aria-label do chip. */
-@container row (max-width: 26rem) {
-  .session-chips [data-testid="memory-reading"] ~ span,
-  .session-chips [data-testid="reconnect-chip"] > span {
-    display: none;
-  }
-}
 
 /* =====================================================================
  * Painel da conta (SingleSelectSidebar, redesign de 13/11/2026). O mesmo
@@ -4622,6 +4670,48 @@ button.sess-live:focus-visible {
   min-width: 132px;
   max-width: 100%;
   cursor: pointer;
+}
+
+/* Controle de CPU no cartão da sessão (07/12/2026): os campos em duas colunas,
+   cada um com o nome, o (i) da explicação e a lista embaixo. Abaixo de ~22rem
+   de cartão vira uma coluna, para o nome não quebrar palavra por palavra. */
+.session-field-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 10.5rem), 1fr));
+  gap: var(--space-3) var(--space-4);
+  margin-top: var(--space-3);
+}
+
+.session-field-cell {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.session-field-head {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.session-field-select {
+  width: 100%;
+  min-width: 0;
+}
+
+/* Interruptor + (i): o (i) fica fora da linha clicável, alinhado ao nome. */
+.session-toggle-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+}
+
+.session-toggle-info {
+  display: inline-flex;
+  padding-top: 6px;
+  padding-inline-end: var(--space-2);
 }
 
 }
@@ -7060,6 +7150,11 @@ button.sess-live:focus-visible {
   padding: 10px 0;
 }
 
+/* O cartão de liga/desliga (ModeStatusBar) acima das abas do Nexus e do Web Server. */
+.nx-bar {
+  margin: 4px 0 10px;
+}
+
 .ver-executor-note {
   margin: 6px 0;
   font-size: 12px;
@@ -7392,6 +7487,27 @@ textarea.nx-paste {
 
 .nx-trouble[open] > summary {
   margin-bottom: 6px;
+}
+
+.nx-undo {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--hairline);
+  font-size: 12px;
+  color: var(--text-muted, inherit);
+}
+
+.nx-undo-button {
+  font-weight: 600;
+  color: var(--accent, inherit);
+  cursor: pointer;
+}
+
+.nx-undo-button:hover {
+  text-decoration: underline;
 }
 
 .nx-add {
@@ -10574,17 +10690,41 @@ button.dlg-list-item:focus-visible {
   background: color-mix(in srgb, var(--panel-fg) 7%, transparent);
 }
 
+/*
+ * Menus e popovers que crescem com os dados cabem na janela e rolam por dentro
+ * (`fitToViewport`, src/components/ui/fitToViewport.ts). Quem tem algo saindo
+ * da caixa (submenu, ponte de hover) rola numa lista interna `.ui-menu-scroll`,
+ * que não pode ser posicionada (nem `relative`, nem `transform`): assim o
+ * submenu, `absolute` pelo `.ui-menu` de fora, não é cortado por ela.
+ */
+.ui-menu-capped {
+  display: flex;
+  flex-direction: column;
+}
+
+.ui-menu-scroll {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+/*
+ * Posicionado pelo `.ui-menu` de fora (o invólucro `.submenu-trigger` não é
+ * `relative`): rente à borda dele, como antes; a altura e o deslocamento
+ * vertical vêm do `fitToViewport`, alinhando o topo à linha que o abriu.
+ */
 .ui-menu-sub {
   position: absolute;
-  top: -6px;
-  left: calc(100% + 6px);
+  top: 0;
+  left: calc(100% + 1px);
   z-index: 1;
   min-width: 200px;
   animation: fade-in 120ms ease-out both;
 }
 
 .ui-menu-sub[data-side="left"] {
-  right: calc(100% + 6px);
+  right: calc(100% + 1px);
   left: auto;
 }
 
@@ -11105,6 +11245,10 @@ button.dlg-list-item:focus-visible {
   flex-direction: column;
   gap: 8px;
   min-width: 272px;
+  /* A lista de VIPs cresce com os links salvos: teto da janela e rolagem. */
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   margin-top: 6px;
   padding: 8px;
   border: 1px solid var(--hairline-strong);
@@ -11404,6 +11548,110 @@ button.dlg-list-item:focus-visible {
   align-items: center;
   color: var(--ink-muted);
   font-size: 12px;
+}
+
+/* ---- Descobrir no formato Charts (fileiras com "→", filtros de aparelho e país) ---- */
+.gl-chart-title {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 4px;
+  border-radius: 6px;
+  color: inherit;
+  font: inherit;
+  transition: color var(--motion-fast) ease;
+}
+
+.gl-chart-title > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gl-chart-title > svg {
+  flex: none;
+  color: var(--ink-muted);
+  transition: transform var(--motion-fast) ease, color var(--motion-fast) ease;
+}
+
+.gl-chart-title:hover > svg {
+  color: var(--ink);
+  transform: translateX(2px);
+}
+
+[dir="rtl"] .gl-chart-title > svg {
+  transform: scaleX(-1);
+}
+
+[dir="rtl"] .gl-chart-title:hover > svg {
+  transform: scaleX(-1) translateX(2px);
+}
+
+.gl-chart-title:focus-visible {
+  outline: 0;
+  box-shadow: var(--focus-ring);
+}
+
+.gl-chart-subtitle {
+  overflow: hidden;
+  color: var(--ink-muted);
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.gl-chart-info {
+  display: inline-flex;
+  color: var(--ink-muted);
+  cursor: help;
+}
+
+.gl-chart-filter {
+  width: auto;
+  min-width: 112px;
+  max-width: 180px;
+  flex: none;
+}
+
+.gl-chart-error {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 0;
+  color: var(--status-invalid-ink);
+  font-size: 12.5px;
+}
+
+.gl-chart-more {
+  display: flex;
+  min-height: 24px;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 0;
+}
+
+.gl-chart-focus {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.gl-chart-focus-title {
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gl-chart-title:hover > svg {
+    transform: none;
+  }
 }
 
 .gl-rail-tools {
@@ -15915,6 +16163,30 @@ div.fr-card:focus-visible {
     color: var(--ink-muted);
   }
 
+  /* Measure live: o contador único e a lista de passos enquanto mede. */
+  .es-live-run {
+    display: grid;
+    gap: 10px;
+    margin-top: 12px;
+  }
+
+  .es-live-elapsed {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    margin: 0;
+    font-size: 13px;
+    font-weight: 650;
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .es-live-budget {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--ink-muted);
+  }
+
   /* ---- Tarefas marcadas uma a uma (TaskChecklist: Easy setup e as checagens) ---- */
 
   .ui-checklist {
@@ -18770,3 +19042,2078 @@ div.fr-card:focus-visible {
   transform: translateX(3px);
 }
 
+/* wave8-visual:start */
+/*
+ * Onda 8 do lote RAM+ (visual). Os atributos vêm de src/hooks/useVisualEffects.ts
+ * (`data-motion`, `data-lighter`, `data-rgb-border`).
+ *
+ * Chave de animações desligada (ou modo leve ativo): durações de 0,01 ms em vez
+ * de `animation: none`, para `animationend`/`transitionend` continuarem
+ * disparando e nada que dependa deles travar.
+ */
+:root[data-motion="off"] *,
+:root[data-motion="off"] *::before,
+:root[data-motion="off"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  animation-delay: 0s !important;
+  transition-duration: 0.01ms !important;
+  transition-delay: 0s !important;
+  scroll-behavior: auto !important;
+}
+
+/* Mais leve com muitas janelas: sem desfoque de fundo (o mais caro de pintar). */
+:root[data-lighter="on"] *,
+:root[data-lighter="on"] *::before,
+:root[data-lighter="on"] *::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* Borda RGB: moldura fina na janela inteira, por cima de tudo e sem pegar clique.
+   Sem degradê (editionGradients.test.ts): a cor da borda é que percorre o arco-íris.
+   Parada (chave desligada ou movimento reduzido), fica na cor de destaque do tema. */
+:root[data-rgb-border]::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 2147483000;
+  pointer-events: none;
+  border: 2px solid var(--accent-color, #8f95ff);
+}
+:root[data-rgb-border="animated"]::after {
+  animation: rgb-border-cycle 6s linear infinite;
+}
+@keyframes rgb-border-cycle {
+  0%, 100% { border-color: #ff3b3b; }
+  17% { border-color: #ffd23b; }
+  33% { border-color: #3bff6b; }
+  50% { border-color: #3bf0ff; }
+  67% { border-color: #3b5bff; }
+  83% { border-color: #ff3bf0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root[data-rgb-border="animated"]::after {
+    animation: none;
+  }
+}
+
+/* Tela de carregamento: um anel que gira, só CSS. */
+.app-loading-ring {
+  width: 26px;
+  height: 26px;
+  border-radius: 9999px;
+  border: 3px solid color-mix(in srgb, var(--accent-color, #8f95ff) 22%, transparent);
+  border-top-color: var(--accent-color, #8f95ff);
+  animation: app-loading-spin 0.9s linear infinite;
+}
+@keyframes app-loading-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .app-loading-ring {
+    animation: none;
+  }
+}
+/* wave8-visual:end */
+
+/* front-a-session:start */
+/* Sessão com preview ao vivo (06/12/2026, frente A; docs/features/session-preview.md).
+   A área da janela (`.sp-frame`, `[data-preview-frame]`) recebe a miniatura do DWM
+   por cima do WebView: nunca leva transform/scale/translate/rotate, nem ela nem um
+   ancestral dentro da grade. O hover mexe só na borda e na faixa do nome. */
+.sp-grid {
+  --sp-min: 320px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(var(--sp-min), 1fr));
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.sp-grid-compact {
+  --sp-min: 168px;
+  gap: 8px;
+}
+.sp-cell {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+  background: var(--surface-card);
+}
+.sp-frame {
+  position: relative;
+  display: flex;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border: 0;
+  padding: 0;
+  background: var(--surface-well);
+  cursor: pointer;
+}
+.sp-frame:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent-color) 85%, transparent);
+  outline-offset: -2px;
+}
+.sp-shot {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  user-select: none;
+}
+.sp-placeholder {
+  display: inline-flex;
+  opacity: 0.85;
+}
+/* Conta minimizada: a foto fica cinza e apagada, "Minimized" no centro. */
+.sp-frame[data-minimized="true"] .sp-shot,
+.sp-frame[data-minimized="true"] .sp-placeholder {
+  filter: grayscale(1);
+  opacity: 0.4;
+}
+.sp-minimized {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--panel-fg);
+  background: color-mix(in srgb, var(--surface-well) 45%, transparent);
+  pointer-events: none;
+}
+.sp-grid-compact .sp-minimized {
+  font-size: 11.5px;
+}
+.sp-label {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  border-top: 1px solid var(--hairline);
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--panel-fg);
+}
+/* Rodapé detalhado em três linhas: nome e jogo, RAM e CPU, otimizações. */
+.sp-label-detailed {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+}
+.sp-line {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+.sp-opt-text {
+  font-size: 11.5px;
+}
+.sp-opt-text:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent-color) 85%, transparent);
+  outline-offset: 1px;
+}
+.sp-grid-compact .sp-label {
+  gap: 6px;
+  padding: 4px 8px;
+  font-size: 11.5px;
+}
+.sp-name {
+  min-width: 0;
+  font-weight: 600;
+}
+.sp-game,
+.sp-usage {
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--panel-muted);
+}
+/* A aba Now numa coluna só (os cartões de ajuste foram para a aba Session settings). */
+.session-now {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 12px;
+}
+.session-now > .sp-switch {
+  align-self: flex-start;
+}
+/* Abas de modo + "Show minimized accounts" e o aviso de peso ao lado. */
+.sp-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+.sp-toolbar > .sp-switch {
+  align-self: auto;
+}
+.sp-minimized-toggle {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 280px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 12px;
+}
+.sp-minimized-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 8px;
+  padding: 3px 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--panel-fg);
+  cursor: pointer;
+  user-select: none;
+}
+.sp-minimized-switch:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent-color) 85%, transparent);
+  outline-offset: 1px;
+}
+.sp-minimized-hint {
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--panel-muted);
+}
+/* A aba Session settings (06/12/2026): três pilhas de cartões (manter no
+   jogo, recursos, CPU), cada cartão com a altura do conteúdo. Era uma fileira
+   flex com align-items: stretch — cinco cartões estreitos esticados até o fim
+   da tela, os curtos 80% vazios e o de CPU espremido (dono: "inaceitável").
+   Larga: as três lado a lado. Média: CPU à direita, as outras duas empilhadas
+   à esquerda. Estreita: uma coluna. A largura vem da própria aba (container),
+   para valer também quando ela aparece na trilha estreita fora do Windows. */
+.session-settings-tab {
+  position: static;
+  container: session-settings / inline-size;
+}
+.session-rail > .session-settings-grid {
+  flex-basis: 100%;
+}
+/* Colunas que se equilibram sozinhas (coordenador, 09/12/2026): os cartões
+   correm em 1, 2 ou 3 colunas pela largura da aba e o navegador reparte a
+   altura, sem vão no fim de uma coluna enquanto a outra desce a tela. As
+   "pilhas" só agrupam por assunto (`display: contents`): a ordem delas é a
+   ordem de leitura. O cartão das FastFlags é largo e fecha a aba, ocupando
+   todas as colunas. */
+.session-settings-grid {
+  display: block;
+  column-count: 1;
+  column-gap: var(--space-3);
+}
+.session-settings-stack {
+  display: contents;
+}
+.session-settings-stack:empty {
+  display: none;
+}
+.session-settings-grid .session-card {
+  break-inside: avoid;
+  margin-bottom: var(--space-3);
+}
+.session-settings-stack[data-stack="flags"] > .session-card {
+  column-span: all;
+}
+@container session-settings (min-width: 50rem) {
+  .session-settings-grid {
+    column-count: 2;
+  }
+}
+@container session-settings (min-width: 74rem) {
+  .session-settings-grid {
+    column-count: 3;
+  }
+}
+/* Menus das FastFlags no cartão largo: no máximo 3 por linha e 2 na janela de
+   1366 (o mínimo de 26rem por item segura isso; o max() com um terço da
+   largura impede a quarta coluna em tela larga). Título e descrição à
+   esquerda, o seletor à direita, como em Settings. */
+.session-flag-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(max(26rem, calc((100% - 2 * var(--space-4)) / 3)), 1fr));
+  column-gap: var(--space-4);
+}
+/* Cabeçalho único dos cartões (SessionCardHead): ícone num quadradinho, título
+   e ação opcional. O ícone em tom "em jogo" substitui o antigo ponto de status. */
+.session-card-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--round-chip);
+  color: var(--ink-dim);
+  background: color-mix(in srgb, var(--panel-fg) 6%, transparent);
+}
+.session-card-icon[data-active="true"] {
+  color: var(--status-ingame);
+  background: color-mix(in srgb, var(--status-ingame) 12%, transparent);
+}
+.session-card-head-action {
+  margin-inline-start: auto;
+}
+/* Atalho em forma de link no pé ("More in Settings"): cor de destaque e seta. */
+.session-card-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+/* Faixa da barra do topo (TitleBar › SessionStrip): texto e botões fantasma, sem caixa. */
+.tb-strip {
+  display: flex;
+  min-width: 0;
+  flex-shrink: 1;
+  align-items: center;
+  gap: 2px;
+  padding-inline: 4px;
+}
+.tb-strip-btn {
+  position: relative;
+  display: inline-flex;
+  height: 26px;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  border-radius: 8px;
+  padding-inline: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--titlebar-fg);
+}
+.tb-strip-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--titlebar-ink) 8%, transparent);
+  color: var(--titlebar-ink);
+}
+.tb-strip-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.tb-strip-btn:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent-color) 85%, transparent);
+  outline-offset: -2px;
+}
+.tb-strip-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tb-strip-dot {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  background: var(--ink-dim);
+}
+.tb-strip-dot[data-live="true"] {
+  background: var(--status-ingame);
+}
+.tb-strip-afk {
+  gap: 7px;
+}
+/* Ligado sem cobrir todas as contas em jogo ("Anti-AFK 1/3"): o texto em âmbar. */
+.tb-strip-afk[data-partial="true"] {
+  color: var(--status-launching-ink);
+}
+/* O interruptor do Anti-AFK é o `.ui-switch` do app, um pouco menor para a barra de 36 px. */
+.tb-strip-switch {
+  width: 26px;
+  height: 14px;
+  border-radius: 7px;
+}
+.tb-strip-switch::after {
+  top: 2px;
+  inset-inline-start: 2px;
+  width: 10px;
+  height: 10px;
+}
+.tb-strip-switch[data-on="true"]::after {
+  transform: translateX(12px);
+}
+[dir="rtl"] .tb-strip-switch[data-on="true"]::after {
+  transform: translateX(-12px);
+}
+/* Botão de verdade: caixa fina e fundo leve, mais visível que o texto solto. */
+.tb-strip-action {
+  border: 1px solid color-mix(in srgb, var(--titlebar-ink) 18%, transparent);
+  background: color-mix(in srgb, var(--titlebar-ink) 7%, transparent);
+  color: var(--titlebar-ink);
+}
+.tb-strip-action:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--titlebar-ink) 14%, transparent);
+  border-color: color-mix(in srgb, var(--titlebar-ink) 30%, transparent);
+}
+/* Relatório de uso (abre sobre o resumo da faixa). O ::before cobre o vão até o botão, para o mouse não o fechar. */
+.tb-report-host {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  align-items: center;
+}
+/* O painel (UsageReportPanel): um cartão largo, fixo na janela, centrado no
+   resumo e preso às bordas (left/width/top vêm do componente). Números grandes
+   são tipografia; as partes se separam por linhas finas, sem caixa por métrica. */
+/* As cores do relatório valem também na Session › Simplificada (`.sx-board`),
+   que usa o mesmo gráfico e as mesmas barras. */
+.ud,
+.sx-board {
+  --ud-pc: var(--accent-color);
+  --ud-roblox: var(--status-ingame);
+  --ud-free: color-mix(in srgb, var(--ink) 9%, transparent);
+}
+.ud {
+  position: fixed;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  container-type: inline-size;
+  padding: 14px 16px 10px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 14px;
+  background: var(--surface-card);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--ink) 5%, transparent),
+    var(--depth-popover);
+  color: var(--ink);
+  font-size: 12px;
+  text-align: start;
+  white-space: normal;
+  scrollbar-width: thin;
+  scrollbar-color: var(--hairline-strong) transparent;
+}
+/* Cobre o vão até o resumo, para o mouse não fechar o painel no caminho. */
+.ud::before {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  top: -8px;
+  height: 8px;
+}
+.ud-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.ud-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--ink);
+}
+.ud-live {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--ink-dim);
+}
+.ud-live[data-live="true"] {
+  background: var(--ud-roblox);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ud-roblox) 18%, transparent);
+}
+.ud-window {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+.ud-meters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 24px;
+  row-gap: 16px;
+}
+@container (max-width: 30rem) {
+  .ud-meters {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.ud-meter {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 8px;
+}
+.ud-meter-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+/* Rótulo em caixa alta: é ele o título da parte (DESIGN.md), sem nada acima. */
+.ud-label,
+.ud-accounts-head {
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+.ud-big {
+  font-family: var(--font-mono);
+  font-size: 26px;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+.ud-big-of {
+  font-size: 12px;
+  letter-spacing: 0;
+  color: var(--ink-muted);
+}
+.ud-chart {
+  position: relative;
+  height: 56px;
+}
+.ud-chart svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.ud-grid {
+  stroke: var(--hairline-strong);
+  stroke-width: 1;
+  stroke-dasharray: 2 4;
+  vector-effect: non-scaling-stroke;
+}
+.ud-grid-base {
+  stroke-dasharray: none;
+}
+.ud-line {
+  fill: none;
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
+.ud-area {
+  stroke: none;
+}
+.ud-line.ud-pc {
+  stroke: var(--ud-pc);
+}
+.ud-area.ud-pc {
+  fill: var(--ud-pc);
+  fill-opacity: 0.12;
+}
+.ud-line.ud-roblox {
+  stroke: var(--ud-roblox);
+}
+.ud-area.ud-roblox {
+  fill: var(--ud-roblox);
+  fill-opacity: 0.16;
+}
+.ud-chart-wait {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+.ud-legend {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.ud-legend > div {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+.ud-legend dt {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 7px;
+  color: var(--ink-control, var(--ink));
+}
+.ud-legend i {
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  border-radius: 2px;
+  background: var(--ud-free);
+}
+.ud-legend i[data-tone="roblox"],
+.ud-split [data-tone="roblox"] {
+  background: var(--ud-roblox);
+}
+.ud-legend i[data-tone="rest"],
+.ud-split [data-tone="rest"] {
+  background: var(--ud-pc);
+}
+.ud-legend dd,
+.ud-value {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--ink);
+}
+.ud-split {
+  display: flex;
+  height: 8px;
+  gap: 2px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--ud-free);
+}
+.ud-split > span {
+  min-width: 0;
+  flex-basis: 0;
+}
+.ud-split [data-tone="free"] {
+  background: transparent;
+}
+.ud-accounts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--hairline);
+}
+.ud-accounts-head,
+.ud-row {
+  display: grid;
+  grid-template-columns: minmax(7rem, 1.1fr) minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+  column-gap: 16px;
+}
+.ud-accounts-head > span:not(:first-child) {
+  text-align: end;
+}
+.ud-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ud-row {
+  min-height: 28px;
+  padding-block: 2px;
+}
+.ud-who {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+.ud-avatar {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+.ud-avatar .acct-ph {
+  --z: 22px;
+}
+.ud-avatar-none {
+  display: grid;
+  width: 22px;
+  height: 22px;
+  place-items: center;
+  border-radius: 999px;
+  background: var(--surface-raised);
+  color: var(--ink-muted);
+}
+.ud-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-control, var(--ink));
+}
+.ud-cell {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+}
+.ud-cell .ud-value {
+  min-width: 4.6rem;
+  text-align: end;
+}
+.ud-bar {
+  position: relative;
+  height: 6px;
+  flex: 1 1 auto;
+  min-width: 2rem;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--ud-free);
+}
+.ud-bar-fill {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  transform: scaleX(var(--f, 0));
+  transform-origin: left center;
+}
+[dir="rtl"] .ud-bar-fill {
+  transform-origin: right center;
+}
+/* Todas as barras por conta são Roblox: o verde da legenda; a RAM um tom abaixo. */
+.ud-bar-fill {
+  background: var(--ud-roblox);
+}
+.ud-bar[data-tone="ram"] .ud-bar-fill {
+  background: color-mix(in srgb, var(--ud-roblox) 62%, var(--ink));
+}
+@container (max-width: 30rem) {
+  .ud-accounts-head,
+  .ud-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    row-gap: 2px;
+  }
+  .ud-accounts-head > span:first-child,
+  .ud-who {
+    grid-column: 1 / -1;
+  }
+  .ud-row {
+    padding-block: 4px;
+  }
+}
+.ud-empty {
+  padding-top: 12px;
+  border-top: 1px solid var(--hairline);
+  color: var(--ink-muted);
+}
+.ud-foot {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: -4px;
+}
+.ud-open {
+  display: inline-flex;
+  height: 26px;
+  align-items: center;
+  gap: 6px;
+  border-radius: 8px;
+  padding-inline: 8px;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--accent-color);
+}
+.ud-open:hover {
+  background: color-mix(in srgb, var(--accent-color) 12%, transparent);
+}
+.ud-open:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent-color) 85%, transparent);
+  outline-offset: -2px;
+}
+[dir="rtl"] .ud-open-arrow {
+  transform: scaleX(-1);
+}
+/* Movimento barato só (a regra do bloco: opacity/transform): o painel entra,
+   as barras por conta deslizam a cada leitura; linhas e a divisão da RAM trocam direto. */
+@media (prefers-reduced-motion: no-preference) {
+  .ud {
+    animation: ud-in 180ms var(--motion-ease) both;
+  }
+  .ud-bar-fill {
+    transition: transform 480ms var(--motion-ease);
+  }
+  .ud-open-arrow {
+    transition: transform var(--motion-fast) var(--motion-ease);
+  }
+  .ud-open:hover .ud-open-arrow {
+    transform: translateX(2px);
+  }
+  [dir="rtl"] .ud-open:hover .ud-open-arrow {
+    transform: scaleX(-1) translateX(2px);
+  }
+}
+@keyframes ud-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+/* =====================================================================
+ * Session › Now › Simplificada (06/12/2026, pedido do dono): a faixa de uso
+ * do PC em cima e cada conta uma linha inteira, no desenho do relatório de uso
+ * da barra do topo (`.ud-*`, logo acima), só que mais rica.
+ *
+ * - Faixa (`.sx-strip`, SessionUsageStrip.tsx): CPU e RAM com o gráfico curto
+ *   e as contagens de agora. Um cartão, partes separadas por fios; número é
+ *   tipografia. Larga, três partes; média, as contagens descem; estreita, uma
+ *   coluna.
+ * - Linhas (`.sx-row`, SessionPanel.tsx/SessionRowParts.tsx): um gabarito só
+ *   para todas as linhas e para o cabeçalho das colunas, em todos os grupos —
+ *   as colunas alinham entre "Needs attention", os jogos e os servidores sem
+ *   subgrid, porque nenhuma trilha é `auto`. Quem decide a forma é a largura
+ *   da lista (`@container ingame`), não a da janela: larga e média, tudo numa
+ *   linha (desde 07/12/2026); estreita (< 50rem), duas linhas iguais.
+ * ===================================================================== */
+.sx-strip {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.15fr);
+  container-type: inline-size;
+  overflow: hidden;
+}
+.sx-strip > * {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 16px;
+}
+.sx-strip > * + * {
+  border-inline-start: 1px solid var(--hairline);
+}
+.sx-strip .ud-chart {
+  height: 40px;
+}
+.sx-strip-reading {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+.sx-strip-sub {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.sx-strip-sub i {
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+  border-radius: 2px;
+  background: var(--ud-roblox);
+}
+.sx-count-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-inline: -8px;
+}
+.sx-count {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 6.5rem;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--round-control);
+  background: transparent;
+  color: var(--ink);
+  text-align: start;
+}
+.sx-count-num {
+  font-family: var(--font-mono);
+  font-size: 26px;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+.sx-count-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--ink-control, var(--ink));
+  white-space: nowrap;
+}
+.sx-count-label i {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--ink-dim);
+}
+.sx-count[data-tone="ok"] .sx-count-label i {
+  background: var(--status-ingame);
+}
+.sx-count[data-tone="bad"] .sx-count-label i {
+  background: var(--status-invalid);
+}
+.sx-count[data-tone="warn"] .sx-count-num,
+.sx-count[data-tone="warn"] .sx-count-label {
+  color: var(--status-launching-ink);
+}
+.sx-count[data-tone="idle"] .sx-count-label > svg {
+  color: var(--ink-muted);
+}
+button.sx-count {
+  cursor: pointer;
+}
+button.sx-count:hover:not(:disabled) {
+  background: var(--row-hover);
+}
+button.sx-count:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+button.sx-count[aria-pressed="true"] {
+  border-color: color-mix(in srgb, var(--accent-color) 45%, transparent);
+  background: color-mix(in srgb, var(--accent-color) 12%, transparent);
+}
+button.sx-count:disabled {
+  cursor: default;
+}
+button.sx-count:disabled .sx-count-num {
+  color: var(--ink-muted);
+}
+@container (max-width: 52rem) {
+  .sx-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .sx-strip > .sx-strip-counts {
+    grid-column: 1 / -1;
+    border-inline-start: 0;
+    border-top: 1px solid var(--hairline);
+  }
+  .sx-count {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 8px;
+  }
+  .sx-count-num {
+    font-size: 20px;
+  }
+}
+@container (max-width: 34rem) {
+  .sx-strip {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sx-strip > * + * {
+    border-inline-start: 0;
+    border-top: 1px solid var(--hairline);
+  }
+}
+
+/* ---- Linhas ----
+ * Limpeza de 07/12/2026 (o dono achou a vista "muito suja"): toda linha tem a
+ * mesma altura e cabe numa linha visual só (`.sx-row-line`). O estado é uma
+ * etiqueta curta (`.sx-tag`) com a frase inteira no tooltip; os chips viraram
+ * ícones e só aparecem quando a conta foge do padrão; o jogo só aparece fora do
+ * grupo do jogo; CPU e RAM têm barra de largura fixa com o número colado, e as
+ * colunas têm largura fixa para alinhar entre todas as linhas e grupos. */
+.sx-list {
+  display: flex;
+  flex-direction: column;
+}
+.sx-row {
+  display: grid;
+  grid-template-columns:
+    1.5rem minmax(10rem, 1fr) 9.5rem minmax(5rem, 1fr) 4.75rem 8rem
+    11rem 5rem 1.75rem;
+  grid-template-areas: "sel who state where time cpu ram chips menu";
+  align-items: center;
+  column-gap: 14px;
+  padding: 0 12px;
+  font-size: 12px;
+}
+.sx-row-line {
+  height: 40px;
+}
+.sx-list > .sx-row + .sx-row {
+  border-top: 1px solid var(--hairline);
+}
+.sx-list > .sx-row:not(.session-row-selected):hover {
+  background: var(--row-hover);
+}
+.sx-head {
+  padding-block: 6px 4px;
+  border-bottom: 1px solid var(--hairline);
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+.sx-head > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sx-c-sel {
+  display: flex;
+  grid-area: sel;
+}
+.sx-c-who {
+  grid-area: who;
+}
+.sx-c-state {
+  grid-area: state;
+}
+.sx-c-where {
+  grid-area: where;
+}
+.sx-c-time {
+  grid-area: time;
+}
+.sx-c-cpu {
+  grid-area: cpu;
+}
+.sx-c-ram {
+  grid-area: ram;
+}
+.sx-c-chips {
+  grid-area: chips;
+}
+.sx-c-menu {
+  display: flex;
+  justify-content: flex-end;
+  grid-area: menu;
+}
+.sx-row > [class*="sx-c-"] {
+  min-width: 0;
+  white-space: nowrap;
+}
+.sx-c-who {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.sx-avatar .acct-ph {
+  --z: 24px;
+}
+.sx-avatar .ud-avatar-none {
+  width: 24px;
+  height: 24px;
+}
+.sx-name {
+  min-width: 0;
+  flex: 0 1 auto;
+  font-size: 12.5px;
+  font-weight: 560;
+  color: var(--ink);
+}
+
+/* Etiqueta de estado: tinta de 12% da cor do estado (DESIGN.md), texto na
+   tinta forte; nunca quebra, corta com reticências. */
+.sx-tag {
+  --tag: var(--ink);
+  --tag-ink: var(--ink-muted);
+  display: inline-flex;
+  max-width: 100%;
+  height: 20px;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  padding-inline: 6px 7px;
+  border-radius: var(--round-chip);
+  background: color-mix(in srgb, var(--tag) 12%, transparent);
+  color: var(--tag-ink);
+  font-size: 11.5px;
+  font-weight: 560;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.sx-tag[data-tone="bad"] {
+  --tag: var(--status-invalid);
+  --tag-ink: var(--status-invalid-ink);
+}
+.sx-tag[data-tone="warn"] {
+  --tag: var(--status-launching);
+  --tag-ink: var(--status-launching-ink);
+}
+.sx-tag[data-tone="muted"] {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  font-weight: 500;
+}
+.sx-tag > svg {
+  flex-shrink: 0;
+}
+.sx-tag-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* O número da tentativa da reconexão, separado do nome por um fio. */
+.sx-tag-n {
+  padding-inline-start: 5px;
+  border-inline-start: 1px solid color-mix(in srgb, var(--tag-ink) 35%, transparent);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+.sx-c-who > .sx-tag {
+  height: 18px;
+  font-size: 10.5px;
+}
+
+.sx-where {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+  color: var(--ink-control, var(--ink));
+}
+.sx-where > svg {
+  color: var(--ink-muted);
+}
+.sx-where-game {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sx-row:not(.sx-head) .sx-c-time {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink-control, var(--ink));
+  font-variant-numeric: tabular-nums;
+}
+.sx-dim {
+  color: var(--ink-dim);
+}
+
+/* CPU e RAM: a barra tem largura fixa e o número vem colado nela, alinhado à
+   esquerda — as barras começam e terminam no mesmo x em todas as linhas, com
+   ou sem teto de memória. */
+.sx-meter {
+  width: 100%;
+  gap: 7px;
+}
+.sx-meter .ud-bar {
+  flex: 0 0 3.25rem;
+  min-width: 0;
+}
+.sx-meter .ud-value,
+.sx-c-cpu .ud-cell .ud-value,
+.sx-c-ram .ud-cell .ud-value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: start;
+}
+.sx-c-cpu .ud-cell .ud-value {
+  min-width: 2.9rem;
+}
+.sx-of {
+  color: var(--ink-muted);
+}
+.sx-meter[data-over="true"] .ud-bar-fill {
+  background: var(--status-launching);
+}
+.sx-meter[data-over="true"] .ud-value,
+.sx-meter[data-over="true"] .sx-of {
+  color: var(--status-launching-ink);
+}
+/* A RAM com teto de memória é o próprio botão do menu do teto. */
+.sx-cell-btn {
+  display: flex;
+  width: calc(100% + 12px);
+  height: 28px;
+  align-items: center;
+  margin-inline: -6px;
+  padding-inline: 6px;
+  border: 1px solid transparent;
+  border-radius: var(--round-chip);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.sx-cell-btn:hover {
+  border-color: var(--hairline-strong);
+  background: var(--row-hover);
+}
+.sx-cell-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+/* Ícones do que foge do padrão: uma fileira só, encostada à direita. */
+.sx-c-chips {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  /* `safe`: se não couber, corta no fim — o ícone do Anti-AFK (o primeiro) fica. */
+  justify-content: safe flex-end;
+  gap: 4px;
+  overflow: hidden;
+}
+.sx-c-chips > button[aria-haspopup="menu"] {
+  width: 22px;
+  height: 22px;
+  justify-content: center;
+  padding-inline: 0;
+}
+.sx-c-chips > button[aria-haspopup="menu"]:not([data-tone="warn"]) {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+  color: var(--ink-control, var(--ink));
+}
+.sx-c-chips > button[aria-haspopup="menu"]:not([data-tone="warn"]):hover {
+  border-color: var(--hairline-strong);
+}
+/* Conta em jogo que o Anti-AFK ligado não cobre: um ícone âmbar. */
+.sx-flag {
+  display: inline-flex;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--round-chip);
+  background: color-mix(in srgb, var(--status-launching) 12%, transparent);
+  color: var(--status-launching-ink);
+}
+
+/* Média: tudo continua numa linha; as trilhas encolhem e o jogo cede. */
+@container ingame (max-width: 72rem) {
+  .sx-row {
+    grid-template-columns:
+      1.5rem minmax(7rem, 1fr) 8.25rem minmax(0, 0.7fr) 3.75rem 6.5rem
+      9.75rem 4.75rem 1.75rem;
+    column-gap: 8px;
+  }
+  /* Na janela padrão (1100 px) cada pixel conta: barras mais curtas e a
+     etiqueta "External" só com o ícone (o texto segue no tooltip). */
+  .sx-meter .ud-bar {
+    flex-basis: 2.5rem;
+  }
+  .sx-c-who > .sx-tag .sx-tag-text {
+    display: none;
+  }
+}
+
+/* Estreita: duas linhas, iguais em todas as contas — nome, estado e "⋯" em
+   cima; tempo, CPU, RAM e os ícones embaixo. O jogo sai (fica no tooltip do
+   cabeçalho do grupo). */
+@container ingame (max-width: 50rem) {
+  .sx-row {
+    grid-template-columns: 1.5rem 3.75rem minmax(0, 1fr) minmax(0, 1.25fr) 8.75rem 1.75rem;
+    grid-template-areas:
+      "sel who  who who state menu"
+      ".   time cpu ram chips .";
+    row-gap: 2px;
+    padding-block: 6px;
+  }
+  .sx-row-line {
+    height: 60px;
+  }
+  .sx-head,
+  .sx-c-where {
+    display: none;
+  }
+}
+
+/* ---- "Left the game" (LeftGameSection.tsx): reconexão sem cliente aberto e
+   cliente que fechou, uma linha por conta no mesmo desenho. */
+.sx-off-list {
+  display: flex;
+  flex-direction: column;
+  container-type: inline-size;
+  padding-block: 2px;
+}
+.sx-off-row {
+  display: grid;
+  grid-template-columns: minmax(9rem, 16rem) 9.5rem minmax(0, 1fr) 3.5rem auto;
+  align-items: center;
+  column-gap: 14px;
+  height: 40px;
+  padding-inline: 12px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.sx-off-row + .sx-off-row {
+  border-top: 1px solid var(--hairline);
+}
+.sx-off-row > * {
+  min-width: 0;
+}
+.sx-off-who {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.sx-off-where {
+  display: flex;
+  color: var(--ink-control, var(--ink));
+}
+.sx-off-time {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+.sx-off-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+.sx-off-btn,
+.sx-off-icon {
+  display: inline-flex;
+  height: 26px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: var(--round-control);
+  background: transparent;
+  color: var(--ink-control, var(--ink));
+  cursor: pointer;
+}
+.sx-off-btn {
+  gap: 5px;
+  padding-inline: 8px;
+  border-color: var(--hairline-strong);
+  font-size: 11.5px;
+}
+.sx-off-icon {
+  width: 26px;
+  color: var(--ink-muted);
+}
+.sx-off-btn:hover:not(:disabled),
+.sx-off-icon:hover:not(:disabled) {
+  background: var(--row-hover);
+  color: var(--ink);
+}
+.sx-off-btn:focus-visible,
+.sx-off-icon:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+.sx-off-btn:disabled,
+.sx-off-icon:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+@container (max-width: 40rem) {
+  .sx-off-row {
+    grid-template-columns: minmax(0, 1fr) auto auto;
+  }
+  .sx-off-where,
+  .sx-off-time {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .sx-count,
+  .sx-cell-btn,
+  .sx-off-btn,
+  .sx-off-icon {
+    transition:
+      background-color var(--motion-fast) var(--motion-ease),
+      border-color var(--motion-fast) var(--motion-ease);
+  }
+}
+/* Reação ao mouse: a borda e a faixa do nome; a área da janela fica parada. */
+.sp-cell:hover,
+.sp-cell:focus-within {
+  border-color: var(--hairline-strong);
+  box-shadow: var(--depth-card);
+}
+.sp-cell:hover .sp-label,
+.sp-cell:focus-within .sp-label {
+  background-color: color-mix(in srgb, var(--panel-fg) 6%, transparent);
+}
+.sp-frame[data-mode="frozen"] .sp-shot {
+  opacity: 0.92;
+}
+/* Movimento só com no-preference; o interruptor de animações da onda 8
+   (`:root[data-motion="off"]`) zera as durações. */
+@media (prefers-reduced-motion: no-preference) {
+  .sp-cell {
+    animation: sp-cell-in 240ms var(--motion-ease) both;
+    transition:
+      border-color var(--motion-fast) var(--motion-ease),
+      box-shadow var(--motion-fast) var(--motion-ease);
+  }
+  .sp-label,
+  .sp-switch-item,
+  .tb-strip-btn {
+    transition:
+      background-color var(--motion-fast) var(--motion-ease),
+      color var(--motion-fast) var(--motion-ease);
+  }
+  .sp-shot {
+    transition: opacity var(--motion-fast) var(--motion-ease);
+  }
+}
+@keyframes sp-cell-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+/* front-a-session:end */
+/* set-group:start — subgrupos que abrem e fecham na página Settings (item 15
+   do lote de referência, 06/12/2026). Sem caixa (DESIGN.md, No
+   Dashboard Boxes): um fio acima do cabeçalho marca onde o grupo começa e um
+   fio de 2px à esquerda do corpo mostra até onde ele vai. */
+.set-group {
+  display: flow-root;
+}
+
+.set-group + .set-group,
+.set-group + .set-danger,
+.set-danger + .set-group {
+  margin-top: 22px;
+  border-top: 1px solid var(--hairline-strong);
+}
+
+.set-group + .set-group > .set-group-heading,
+.set-danger + .set-group > .set-group-heading {
+  margin-top: 16px;
+}
+
+.set-pane > .set-group:first-child > .set-group-heading {
+  margin-top: 18px;
+}
+
+.set-group-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 26px;
+  margin-inline-start: -6px;
+  padding: 2px 8px 2px 4px;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-fast) ease,
+    color var(--motion-fast) ease;
+}
+
+.set-group-toggle:hover {
+  background: color-mix(in srgb, var(--panel-fg) 5%, transparent);
+  color: var(--ink);
+}
+
+.set-group-toggle:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.set-group-chevron {
+  flex-shrink: 0;
+  transition: transform 180ms var(--motion-ease);
+}
+
+.set-group-toggle[aria-expanded="true"] .set-group-chevron {
+  transform: rotate(90deg);
+}
+
+[dir="rtl"] .set-group-toggle[aria-expanded="false"] .set-group-chevron {
+  transform: rotate(180deg);
+}
+
+.set-group-count {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.set-group-body {
+  margin-top: 4px;
+  margin-inline-start: 1px;
+  padding-inline-start: 14px;
+  border-inline-start: 2px solid color-mix(in srgb, var(--panel-fg) 6%, transparent);
+}
+
+.set-group-body > .set-pane > .set-heading:first-child,
+.set-group-body > .set-heading:first-child {
+  margin-top: 10px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .set-group-chevron,
+  .set-group-toggle {
+    transition: none;
+  }
+}
+/* set-group:end */
+/* ---- Remote access (PRO, components/remote-access/): página densa, sem caixas ---- */
+
+.ra-soon {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: 8px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ink) 9%, transparent);
+  color: var(--ink-muted);
+  font-size: 11px;
+  font-weight: 600;
+  vertical-align: 1px;
+}
+.ra-planned {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0 0 10px;
+  padding: 0;
+  list-style: none;
+}
+.ra-planned-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  opacity: 0.75;
+  cursor: default;
+}
+.set-choice:disabled {
+  cursor: not-allowed;
+}
+.set-choice:disabled .set-choice-title,
+.set-choice:disabled .set-choice-hint {
+  color: var(--ink-muted);
+}
+
+.ra-hint {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+.ra-lead {
+  margin: -2px 0 8px;
+  max-width: 66ch;
+}
+.ra-empty {
+  margin: 2px 0 6px;
+  font-size: 12.5px;
+  color: var(--ink-muted);
+}
+.ra-on {
+  color: var(--status-ingame-ink);
+  font-size: 12px;
+}
+.ra-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.ra-address {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 4px 8px;
+  border-radius: var(--round-chip);
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink);
+  user-select: all;
+}
+
+.ra-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0 -12px 4px;
+  padding: 0;
+  list-style: none;
+}
+.ra-list > li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 38px;
+  padding: 4px 12px;
+  font-size: 13px;
+  color: var(--ink);
+}
+.ra-list > li + li {
+  border-top: 1px solid var(--hairline);
+}
+.ra-profiles > li {
+  display: block;
+  padding: 0;
+}
+/* Remote access › Phones (dono, 07/12/2026): cada celular é um cartão com borda e fundo leve. */
+.ra-devices {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 4px;
+  padding: 0;
+  list-style: none;
+}
+.ra-device {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 42px;
+  padding: 5px 8px 5px 12px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--round-control);
+  background: color-mix(in srgb, var(--ink) 3%, transparent);
+  font-size: 13px;
+  color: var(--ink);
+}
+.ra-device-name {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.ra-device-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: start;
+  font-weight: 500;
+  color: var(--ink);
+  border-radius: var(--round-chip);
+}
+.ra-device-label:focus-visible,
+.ra-device-tool:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+.ra-device-tool {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--round-chip);
+  color: var(--ink-muted);
+}
+.ra-device-tool:hover:not(:disabled) {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+}
+.ra-device-input {
+  width: 18rem;
+  max-width: 100%;
+  min-height: 28px;
+  padding: 2px 8px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--round-control);
+  background: var(--surface-well);
+  font-size: 13px;
+  color: var(--ink);
+}
+.ra-device-input:focus {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+.ra-profile-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 40px;
+  padding: 6px 12px;
+  border-radius: var(--round-control);
+  text-align: start;
+  font-size: 13px;
+  color: var(--ink);
+}
+.ra-profile-head:hover {
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+}
+.ra-profile-head:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+.ra-tag {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  color: var(--ink-muted);
+}
+.ra-tag[data-state="locked"],
+.ra-tag[data-state="expired"],
+.ra-tag[data-state="used"] {
+  background: color-mix(in srgb, var(--status-invalid) 12%, transparent);
+  color: var(--status-invalid);
+}
+
+.ra-profile-name {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+.ra-chevron {
+  flex-shrink: 0;
+  color: var(--ink-muted);
+}
+
+/* Tela do perfil (revisão do dono, 07/12/2026): cabeçalho, abas e o formulário em grupos. */
+.ra-details {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 820px;
+  margin-inline: auto;
+}
+.ra-details-head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ra-back {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px 3px 4px;
+  margin-inline-start: -4px;
+  border-radius: var(--round-control);
+  font-size: 12.5px;
+  color: var(--ink-muted);
+}
+.ra-back:hover {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+}
+.ra-back:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+.ra-details-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.ra-details-title h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 650;
+  color: var(--ink);
+}
+.ra-details-history {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ra-group-title {
+  padding: 0;
+  margin: 4px 0 2px;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+.ra-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding-top: 4px;
+}
+/* Sem caixa (DESIGN.md: nada de seção de settings encaixotada): cada grupo é
+   um cabeçalho de seção como os das Settings, separado do anterior por um fio. */
+.ra-group {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.ra-group + .ra-group {
+  padding-top: 18px;
+  border-top: 1px solid var(--hairline);
+}
+.ra-group > .ra-group-title {
+  float: left;
+  width: 100%;
+  margin: 0 0 2px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--ink-muted);
+}
+.ra-field {
+  display: grid;
+  grid-template-columns: 168px minmax(0, 1fr);
+  gap: 6px 20px;
+  align-items: start;
+  clear: both;
+}
+@container page (max-width: 640px) {
+  .ra-field {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.ra-input {
+  width: 100%;
+  max-width: 360px;
+}
+.ra-label {
+  padding-top: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.ra-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.ra-sub {
+  margin-inline-start: 24px;
+}
+.ra-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+.ra-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--ink);
+  cursor: pointer;
+}
+.ra-check input {
+  accent-color: var(--accent-color);
+}
+/* Senha do perfil: "Add password", ou ●●●●●●●● com Change / Remove, ou o campo. */
+.ra-password {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-height: 30px;
+  font-size: 13px;
+  color: var(--ink);
+}
+.ra-password-label {
+  min-width: 64px;
+}
+.ra-password-saved,
+.ra-password-edit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ra-password-edit {
+  flex: 1 1 240px;
+}
+.ra-password-edit .ra-input {
+  flex: 1 1 200px;
+}
+.ra-password-dots {
+  margin-inline-end: 4px;
+  letter-spacing: 0.12em;
+  color: var(--ink-2, var(--ink));
+}
+.ra-seg {
+  display: inline-flex;
+  align-self: flex-start;
+  padding: 2px;
+  border-radius: var(--round-control);
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+.ra-seg > button {
+  padding: 4px 12px;
+  border-radius: calc(var(--round-control) - 2px);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+.ra-seg > button[aria-checked="true"] {
+  background: color-mix(in srgb, var(--ink) 13%, transparent);
+  color: var(--ink);
+}
+.ra-seg > button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.ra-seg > button:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+.ra-accounts {
+  display: flex;
+  flex-direction: column;
+  max-height: 260px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ra-accounts > li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  font-size: 13px;
+  color: var(--ink);
+}
+.ra-accounts > li + li {
+  border-top: 1px solid var(--hairline);
+}
+.ra-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 14px;
+  border-top: 1px solid var(--hairline);
+}
+.ra-problem {
+  font-size: 12.5px;
+  color: var(--status-invalid);
+}
+
+.ra-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  color: var(--ink);
+}
+.ra-table th {
+  padding: 4px 8px 6px 0;
+  text-align: start;
+  font-weight: 600;
+  color: var(--ink-muted);
+  border-bottom: 1px solid var(--hairline);
+}
+.ra-table td {
+  padding: 6px 8px 6px 0;
+  border-bottom: 1px solid var(--hairline);
+}
+.ra-table .ra-result {
+  color: var(--status-invalid);
+}
+.ra-table tr[data-ok] .ra-result {
+  color: var(--status-ingame-ink);
+}
+/* Filtro por tipo no histórico do perfil (Todos / Segurança / Conexões / Ações). */
+.ra-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 4px 0 8px;
+}
+.ra-filter {
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  background: transparent;
+}
+.ra-filter:hover {
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+}
+.ra-filter:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+.ra-filter[aria-pressed="true"] {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  border-color: color-mix(in srgb, var(--ink) 18%, transparent);
+}
+/* front-f-motion:start */
+/*
+ * Frente F (passada visual final): só o movimento que as outras frentes não cobriram, em CSS puro.
+ * Só propriedades de pintura (opacity, transform, cor, sombra); nada que mude layout. Tudo dentro de
+ * `prefers-reduced-motion: no-preference`; a chave de animações e o modo leve já zeram as durações por
+ * `:root[data-motion="off"]` (onda 8). Fora daqui de propósito: o preview da Sessão, a janela Live e o overlay.
+ */
+@media (prefers-reduced-motion: no-preference) {
+  /* Barra lateral: o ícone anda 2px na direção do texto no hover (espelhado em árabe). */
+  .nav-item > svg {
+    transition: transform var(--motion-fast) var(--motion-ease);
+  }
+
+  .nav-item:hover > svg {
+    transform: translateX(2px);
+  }
+
+  [dir="rtl"] .nav-item:hover > svg {
+    transform: translateX(-2px);
+  }
+
+  /* Botões: apertam até 0,97 e voltam com a curva do app. */
+  .ui-btn {
+    transition-timing-function: var(--motion-ease);
+  }
+
+  .ui-btn:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+
+  /* Linha de Settings: a lavagem do hover entra em transição, sem mexer no vizinho. */
+  .set-row {
+    transition: background-color var(--motion-fast) ease;
+  }
+
+  .set-row:hover {
+    background-color: color-mix(in srgb, var(--panel-fg) 4%, transparent);
+  }
+
+  /* Toasts entram do lado do fim da linha (a pilha fica no canto `end`). */
+  .app-toast {
+    animation: fx-toast-in 0.18s var(--motion-ease) both;
+  }
+
+  [dir="rtl"] .app-toast {
+    animation-name: fx-toast-in-rtl;
+  }
+}
+
+@keyframes fx-toast-in {
+  from {
+    opacity: 0;
+    transform: translateX(12px);
+  }
+}
+
+@keyframes fx-toast-in-rtl {
+  from {
+    opacity: 0;
+    transform: translateX(-12px);
+  }
+}
+/* front-f-motion:end */

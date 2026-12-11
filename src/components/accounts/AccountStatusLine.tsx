@@ -109,6 +109,8 @@ export function reconnectWord(entry: AutoReconnectEntry | undefined, now: number
     if (ms < NEXT_TRY_CLOCK_FROM_MS) return t("Reconnecting in {{minutes}} min", { minutes: Math.ceil(seconds / 60) });
     return t("Reconnecting at {{time}}", { time: nextTryClock(entry.nextAttemptAtMs) });
   }
+  // Um lote ou preset está com a fila de launch: sai assim que ele acabar.
+  if (entry?.phase === "waitingForLaunchQueue") return t("Reconnecting after the current launch");
   return t("Reconnecting");
 }
 

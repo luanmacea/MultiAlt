@@ -32,11 +32,9 @@ import { quickAddAccount } from "../../utils/quickAdd";
 import { useAccountListView, type AccountListView } from "../accounts/accountListView";
 import { useTr } from "../../i18n/text";
 import { TourButton } from "../tour/TourButton";
+import { StreamerModeButton } from "./StreamerModeButton";
 import { Button } from "../ui/Button";
 import { Tooltip } from "../ui/Tooltip";
-
-/** Classe do rótulo que some (vira só leitor de tela) quando a barra encolhe. */
-const SHRINK_LABEL = "@max-[52rem]:sr-only";
 
 function isTypingTarget(target: Element | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -65,15 +63,17 @@ export function Toolbar() {
   const searchRef = useRef<HTMLInputElement>(null);
   const addWrapRef = useRef<HTMLDivElement>(null);
 
-  const { searchQuery, setSearchQuery, selectedIds, hideUsernames, sidebarOpen, chooseGameOpen } = store;
+  const { searchQuery, setSearchQuery, selectedIds, sidebarOpen, chooseGameOpen } = store;
   const selectedCount = selectedIds.size;
   const invalidCount = store.accounts.filter((account) => account.Valid === false).length;
 
-  // Ctrl/Cmd+F: foca o filtro, menos com outra caixa de texto em uso ou com a
-  // Choose Game aberta (ela tem a própria busca).
+  // Ctrl/Cmd+F e Ctrl/Cmd+K: focam o filtro, menos com outra caixa de texto em
+  // uso ou com a Choose Game aberta (ela tem a própria busca).
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "f") return;
+      if (!(event.ctrlKey || event.metaKey)) return;
+      const key = event.key.toLowerCase();
+      if (key !== "f" && key !== "k") return;
       if (chooseGameOpen) return;
       if (isTypingTarget(document.activeElement) && document.activeElement !== searchRef.current) return;
       event.preventDefault();
@@ -178,10 +178,6 @@ export function Toolbar() {
         : null;
   const panelLabel = panelBlockedReason ?? (sidebarOpen ? t("Hide panel") : t("Show panel"));
   const selectLabel = selectedCount > 0 ? t("Clear selection ({{count}})", { count: selectedCount }) : t("Select all");
-  const namesLabel = hideUsernames ? t("Names hidden") : t("Names shown");
-  const namesHint = hideUsernames
-    ? t("Show the usernames in the list again")
-    : t("Mask the usernames in the list (for screenshots)");
 
   const viewOptions: { value: AccountListView; label: string; hint: string; icon: ReactNode }[] = [
     { value: "cards", label: t("Grid"), hint: t("Show the accounts as cards"), icon: <LayoutGrid size={14} /> },
@@ -291,18 +287,7 @@ export function Toolbar() {
           </Button>
         </Tooltip>
 
-        <Tooltip content={namesHint} side="bottom">
-          <Button
-            size="sm"
-            variant="ghost"
-            data-tour="toolbar-names"
-            aria-pressed={hideUsernames}
-            onClick={() => store.setHideUsernames(!hideUsernames)}
-          >
-            <span aria-hidden="true" className="ui-switch" data-on={hideUsernames ? "false" : "true"} />
-            <span className={SHRINK_LABEL}>{namesLabel}</span>
-          </Button>
-        </Tooltip>
+        <StreamerModeButton />
 
         <div
           role="group"

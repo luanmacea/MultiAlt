@@ -199,6 +199,73 @@ struct FocusFollowState {
     applied: HashMap<u32, ClientSpeed>,
     /// O perfil com que cada cliente abriu (o launch avisa).
     launch_profiles: HashMap<u32, LaunchClientProfile>,
+    /// O perfil com que a conta abriu da última vez: o cliente que o instalador
+    /// do Roblox reabre (PID novo) volta a ele em vez de ficar sem teto.
+    account_launch_profiles: HashMap<i64, LaunchClientProfile>,
+    /// O arquivo dos perfis das contas já foi lido (uma vez por execução).
+    account_profiles_loaded: bool,
+}
+
+const LAUNCH_PROFILES_FILE_NAME: &str = "RAMLaunchProfiles.json";
+
+fn launch_profiles_path() -> std::path::PathBuf {
+    crate::data::settings::get_runtime_data_dir().join(LAUNCH_PROFILES_FILE_NAME)
+}
+
+fn profile_to_text(profile: LaunchClientProfile) -> &'static str {
+    match profile {
+        LaunchClientProfile::Normal => "normal",
+        LaunchClientProfile::BottingPlayer => "player",
+        LaunchClientProfile::BottingBot => "bot",
+    }
+}
+
+fn profile_from_text(text: &str) -> Option<LaunchClientProfile> {
+    match text {
+        "normal" => Some(LaunchClientProfile::Normal),
+        "player" => Some(LaunchClientProfile::BottingPlayer),
+        "bot" => Some(LaunchClientProfile::BottingBot),
+        _ => None,
+    }
+}
+
+/// Lê o arquivo; arquivo ausente, quebrado ou com valor desconhecido nunca
+/// falha: o que não der para ler fica de fora (a conta cai no Normal).
+fn read_launch_profiles(path: &std::path::Path) -> HashMap<i64, LaunchClientProfile> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return HashMap::new();
+    };
+    let Ok(raw) = serde_json::from_str::<HashMap<String, String>>(&text) else {
+        return HashMap::new();
+    };
+    raw.into_iter()
+        .filter_map(|(id, p)| Some((id.parse::<i64>().ok()?, profile_from_text(&p)?)))
+        .collect()
+}
+
+/// Grava por arquivo temporário + troca atômica; falha de disco é ignorada
+/// (o perfil continua na memória, e o launch nunca para por isso).
+fn write_launch_profiles(path: &std::path::Path, map: &HashMap<i64, LaunchClientProfile>) {
+    let raw: std::collections::BTreeMap<String, &str> =
+        map.iter().map(|(id, p)| (id.to_string(), profile_to_text(*p))).collect();
+    let Ok(text) = serde_json::to_string(&raw) else {
+        return;
+    };
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, text).is_ok() {
+        let _ = crate::data::versions::atomic_replace_io(&tmp, path);
+    }
+}
+
+/// Completa a memória com o que estava no disco (o que já está na memória vale mais).
+fn ensure_account_profiles_loaded(state: &mut FocusFollowState) {
+    if state.account_profiles_loaded {
+        return;
+    }
+    state.account_profiles_loaded = true;
+    for (id, profile) in read_launch_profiles(&launch_profiles_path()) {
+        state.account_launch_profiles.entry(id).or_insert(profile);
+    }
 }
 
 static FOCUS_FOLLOW: LazyLock<Mutex<FocusFollowState>> =
@@ -212,6 +279,49 @@ fn focus_follow_state() -> std::sync::MutexGuard<'static, FocusFollowState> {
 /// sai a política de fundo e o estado a devolver.
 pub(crate) fn remember_launch_profile(pid: u32, profile: LaunchClientProfile) {
     focus_follow_state().launch_profiles.insert(pid, profile);
+}
+
+/// O perfil pedido no último launch da conta (antes de `effective_launch_profile`).
+pub(crate) fn remember_account_launch_profile(user_id: i64, profile: LaunchClientProfile) {
+    let mut state = focus_follow_state();
+    ensure_account_profiles_loaded(&mut state);
+    if state.account_launch_profiles.insert(user_id, profile) != Some(profile) {
+        write_launch_profiles(&launch_profiles_path(), &state.account_launch_profiles);
+    }
+}
+
+/// O perfil guardado da conta, se ela já abriu um cliente por aqui.
+pub(crate) fn account_launch_profile(user_id: i64) -> Option<LaunchClientProfile> {
+    let mut state = focus_follow_state();
+    ensure_account_profiles_loaded(&mut state);
+    state.account_launch_profiles.get(&user_id).copied()
+}
+
+/// Conta apagada: o perfil guardado dela sai da memória e do arquivo.
+pub(crate) fn forget_account_launch_profiles(user_ids: &[i64]) {
+    let mut state = focus_follow_state();
+    ensure_account_profiles_loaded(&mut state);
+    let mut changed = false;
+    for id in user_ids {
+        changed |= state.account_launch_profiles.remove(id).is_some();
+    }
+    if changed {
+        write_launch_profiles(&launch_profiles_path(), &state.account_launch_profiles);
+    }
+}
+
+/// Simula o app fechado e reaberto: a memória some, só o que foi para o disco volta.
+#[cfg(test)]
+pub(crate) fn simulate_app_restart_for_launch_profiles() {
+    let mut state = focus_follow_state();
+    state.account_launch_profiles.clear();
+    state.account_profiles_loaded = false;
+}
+
+/// O perfil que o launch registrou para este PID (para os testes).
+#[cfg(test)]
+pub(crate) fn launch_profile_of(pid: u32) -> Option<LaunchClientProfile> {
+    focus_follow_state().launch_profiles.get(&pid).copied()
 }
 
 /// O launch acabou de mexer no processo (criou o Job com teto): a próxima
@@ -243,6 +353,34 @@ fn launch_optimization_for(
     load_optimization_profile(settings, profile)
 }
 
+/// A política que o laço grava, sem apagar o modo de eficiência que o controle
+/// de CPU (commands/cpu_control.rs) ligou no cliente: a troca ao vivo sempre
+/// grava a máscara de power throttling, e sem isto cada troca de janela o
+/// desligaria por baixo do controle.
+fn policy_keeping_cpu_control_eco(process: &WindowsProcessPolicy, cpu_control_eco: bool) -> WindowsProcessPolicy {
+    WindowsProcessPolicy {
+        eco_qos: process.eco_qos || cpu_control_eco,
+        ..process.clone()
+    }
+}
+
+/// A máscara de power throttling que o launch deu a este cliente: é para ela
+/// que o modo de eficiência do controle de CPU volta quando desliga. Com a
+/// otimização que segue o foco ligada, o laço manda na política e as duas
+/// velocidades dele têm a máscara vazia.
+pub(crate) fn launch_power_throttling_mask(settings: &SettingsStore, pid: u32) -> u32 {
+    if focus_follow_enabled(settings) {
+        return 0;
+    }
+    let state = focus_follow_state();
+    let launch = launch_optimization_for(settings, &state, pid);
+    if launch.process.enabled {
+        power_throttling_mask(&launch.process)
+    } else {
+        0
+    }
+}
+
 /// Aplica uma velocidade num cliente. O PID é conferido antes (o Windows
 /// reaproveita PIDs: nunca mexer num processo que não é mais o Roblox).
 fn apply_client_speed(
@@ -254,6 +392,7 @@ fn apply_client_speed(
     if !alive.contains(&pid) {
         return;
     }
+    let process = &policy_keeping_cpu_control_eco(process, crate::cpu_control_owns_eco(pid));
     if let Err(err) = apply_process_policy_live(pid, process) {
         eprintln!("[focus] PID {pid}: {err}");
     }
@@ -264,6 +403,18 @@ fn apply_client_speed(
             eprintln!("[focus] PID {pid}: {err}");
         }
     }
+}
+
+/// O teto de CPU do Job que o launch deu a este cliente (perfil com "Enable
+/// job CPU limit"), em %: é para ele que o controle de CPU da Session devolve
+/// o cliente quando a pessoa volta ao normal. `None` = o perfil não tinha teto.
+pub(crate) fn launch_job_cpu_cap_percent(settings: &SettingsStore, pid: u32) -> Option<u32> {
+    let state = focus_follow_state();
+    let launch = launch_optimization_for(settings, &state, pid);
+    launch
+        .experimental
+        .enable_job_cpu_limit
+        .then_some(launch.experimental.job_cpu_limit_percent)
 }
 
 /// Devolve todo cliente que o laço mexeu ao estado do launch e para.
@@ -382,6 +533,21 @@ mod focus_follow_tests {
 
     fn set(pids: &[u32]) -> HashSet<u32> {
         pids.iter().copied().collect()
+    }
+
+    #[test]
+    fn the_saved_launch_profiles_round_trip_and_a_broken_file_reads_empty() {
+        let dir = std::env::temp_dir().join(format!("ram-lp-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("profiles.json");
+        let map = HashMap::from([(1, LaunchClientProfile::BottingBot), (2, LaunchClientProfile::BottingPlayer)]);
+        write_launch_profiles(&path, &map);
+        assert_eq!(read_launch_profiles(&path), map);
+        std::fs::write(&path, "{ not json").unwrap();
+        assert!(read_launch_profiles(&path).is_empty());
+        std::fs::write(&path, r#"{"7":"bot","8":"weird","x":"bot"}"#).unwrap();
+        assert_eq!(read_launch_profiles(&path), HashMap::from([(7, LaunchClientProfile::BottingBot)]));
+        assert!(read_launch_profiles(&dir.join("missing.json")).is_empty());
     }
 
     // ── cliente em uso ─────────────────────────────────────────────────────
@@ -563,6 +729,17 @@ mod focus_follow_tests {
 
         let off = launch_profile_under_focus_follow(profile, false);
         assert!(off.process.enabled);
+    }
+
+    /// O laço do foco não apaga o modo de eficiência do controle de CPU, e sem
+    /// ele grava a política como sempre.
+    #[test]
+    fn the_loop_keeps_the_efficiency_mode_the_cpu_control_turned_on() {
+        let full = full_speed_process_policy();
+        assert!(policy_keeping_cpu_control_eco(&full, true).eco_qos);
+        assert_eq!(policy_keeping_cpu_control_eco(&full, false), full);
+        let kept = policy_keeping_cpu_control_eco(&full, true);
+        assert!(!kept.ignore_timer_resolution && kept.priority_class == WindowsPriorityClass::Normal);
     }
 
     #[test]

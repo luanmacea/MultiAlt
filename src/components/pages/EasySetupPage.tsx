@@ -10,7 +10,6 @@ import { Button } from "../ui/Button";
 import { TaskChecklist, type TaskStep } from "../ui/TaskChecklist";
 import { IS_PRO_BUILD } from "../../pro/edition";
 import { ProBadge } from "../../pro/ProBadge";
-import { openUpgradeDialog } from "../../pro/upgradeDialogState";
 import { formatMemoryMb } from "../../utils/memoryLimit";
 import { readMeasuredClientMb } from "../../utils/measuredClientMemory";
 import {
@@ -25,17 +24,14 @@ import {
 import { ChangeList } from "../easy-setup/ChangeList";
 import { PlanUsage } from "../easy-setup/PlanUsage";
 import { LimitBadge, WhyDisclosure } from "../easy-setup/VerdictParts";
-import { driveLabel, freeUpSentence, manualMultiAltChanges, proOnlyChangesForFree, windowsChanges } from "../easy-setup/setupChanges";
+import { driveLabel, freeUpSentence, windowsChanges } from "../easy-setup/setupChanges";
+import { EasySetupProApply } from "../easy-setup/EasySetupProApply";
 import { useEasySetupApply, type EasySetupApply } from "../easy-setup/useEasySetupApply";
 import type { Account } from "../../types";
 import { UsageReportLocked } from "../easy-setup/UsageReportLocked";
+import { LiveMeasureCard } from "../easy-setup/LiveMeasureCard";
 import { formatWindowHours, type UsageStore } from "../../utils/usageData";
 import type { MeasuredCostLookup } from "../../utils/easySetup";
-
-/** O "Apply optimizations" de verdade: só existe no pacote PRO. */
-const EasySetupProApply = IS_PRO_BUILD
-  ? lazy(() => Promise.resolve({} as Record<string, import("react").ComponentType<any> & ((...args: any[]) => any) & Record<string, any>>).then((m) => ({ default: m.EasySetupProApply })))
-  : null;
 
 /** Easy setup › Usage report de verdade: só existe no pacote PRO (a grátis mostra a aba travada). */
 const UsageReportTab = IS_PRO_BUILD
@@ -61,24 +57,19 @@ const loadUsageLookup: (() => Promise<MeasuredCostLookup | null>) | null = IS_PR
   : null;
 
 /**
- * "Find my maximum" e "Extreme efficiency": o cálculo e as partes de tela só
- * existem no pacote PRO (import dinâmico atrás do `IS_PRO_BUILD`, que o Vite
- * descarta na grátis).
+ * "Find my maximum" e "Extreme efficiency": o cálculo e as partes de tela,
+ * carregados quando pedidos. Grátis nas duas builds desde 07/12/2026 (decisão
+ * do dono; foram PRO de 14/11 a 07/12).
  */
-type ProPlannerParts = any;
-type ProPlanner = ProPlannerParts & any;
-type MaxResult = any;
-/**
- * Os números do cálculo PRO vêm do servidor de licenças, assinados com o passe
- * (src/pro/featureData.ts): sem eles, `null` — a página avisa e não calcula.
- */
-const loadProPlanner: (() => Promise<ProPlanner | null>) | null = IS_PRO_BUILD
-  ? async () => {
-      const parts = await Promise.resolve({} as Record<string, import("react").ComponentType<any> & ((...args: any[]) => any) & Record<string, any>>);
-      const planner = await parts.loadProPlanner();
-      return planner ? { ...parts, ...planner } : null;
-    }
-  : null;
+type ProPlannerParts = typeof import("../easy-setup/EasySetupMaxParts");
+type ProPlanner = ProPlannerParts & import("../easy-setup/EasySetupMaxParts").ProPlanner;
+type MaxResult = import("../easy-setup/EasySetupMaxParts").MaxResult;
+/** Os números moram no app (utils/easySetupMaxData.ts; até 07/12/2026 vinham do servidor de licenças). */
+async function loadProPlanner(): Promise<ProPlanner | null> {
+  const parts = await import("../easy-setup/EasySetupMaxParts");
+  const planner = await parts.loadProPlanner();
+  return planner ? { ...parts, ...planner } : null;
+}
 
 /**
  * A "análise": uma lista de tarefas marcadas uma a uma (pedido do dono,
@@ -120,7 +111,7 @@ interface EasySetupPageState {
   mainUserId: number | null | undefined;
   extremeMainId: number | null;
   fastFlags: boolean;
-  /** "Ignore the reserve limit" (PRO). */
+  /** "Ignore the reserve limit". */
   ignoreReserve: boolean;
   /** O último resultado (com o do "Find my maximum"), como estava na tela. */
   result: { plan: SetupPlan; maxResult: MaxResult | null; planMainId: number | null; planFastFlags: boolean } | null;
@@ -217,8 +208,6 @@ function EasySetupBody({ onLeave, analyzeMs }: { onLeave: () => void; analyzeMs:
 
   // Voltando à página com um plano guardado: o resultado direto, sem a análise.
   const [phase, setPhase] = useState<"idle" | "analyzing" | "done">(() => (saved.result ? "done" : "idle"));
-  // "Find my maximum"/eficiência extrema pedidos sem os dados do servidor (PRO).
-  const [proDataMissing, setProDataMissing] = useState(false);
   const [steps, setSteps] = useState<AnalyzeStep[]>([]);
   const [stepIndex, setStepIndex] = useState(0);
   const [plan, setPlan] = useState<SetupPlan | null>(saved.result?.plan ?? null);
@@ -260,8 +249,8 @@ function EasySetupBody({ onLeave, analyzeMs }: { onLeave: () => void; analyzeMs:
     else if (measuredClientMb !== null) list.push({ id: "measure", label: t("Reading what Roblox windows used on this PC") });
     if (findMax) list.push({ id: "max", label: t("Finding the most accounts that fit") });
     list.push({ id: "window", label: t("Picking window size and frame rate") });
-    if (IS_PRO_BUILD) list.push({ id: "memoryLimit", label: t("Fitting memory limits") });
-    if (IS_PRO_BUILD && fastFlags) list.push({ id: "fastFlags", label: t("Checking FastFlags") });
+    list.push({ id: "memoryLimit", label: t("Fitting memory limits") });
+    if (fastFlags) list.push({ id: "fastFlags", label: t("Checking FastFlags") });
     list.push({ id: "plan", label: t("Building your plan") });
     return list;
   }
@@ -269,10 +258,9 @@ function EasySetupBody({ onLeave, analyzeMs }: { onLeave: () => void; analyzeMs:
   async function analyze(accountsOverride?: number) {
     if (timer.current !== null) window.clearTimeout(timer.current);
     const token = ++run.current;
-    // Só a build PRO chega aqui com "Find my maximum" ou a eficiência extrema
-    // (na grátis as duas abrem o upgrade e nunca ficam escolhidas).
-    const findMax = IS_PRO_BUILD && mode === "max";
-    const wantsPro = findMax || (IS_PRO_BUILD && preference === "extreme");
+    // "Find my maximum" e a eficiência extrema: grátis nas duas builds desde 07/12/2026.
+    const findMax = mode === "max";
+    const wantsPro = findMax || preference === "extreme";
     const list = analysisSteps(findMax);
     setSteps(list);
     setStepIndex(0);
@@ -281,7 +269,7 @@ function EasySetupBody({ onLeave, analyzeMs }: { onLeave: () => void; analyzeMs:
     window.requestAnimationFrame(() => checklistRef.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" }));
 
     let planner = proPlanner;
-    if (wantsPro && planner === null && loadProPlanner) {
+    if (wantsPro && planner === null) {
       try {
         planner = await loadProPlanner();
         if (token !== run.current) return;
@@ -290,31 +278,28 @@ function EasySetupBody({ onLeave, analyzeMs }: { onLeave: () => void; analyzeMs:
         planner = null;
       }
     }
-    // Sem os dados do servidor o cálculo PRO não existe: avisa, e a tela volta
-    // ao que mostrava (nada é chutado, nada trava).
+    // O pedaço não carregou (não devia acontecer): a tela volta ao que mostrava.
     if (wantsPro && planner === null) {
       if (token !== run.current) return;
-      setProDataMissing(true);
       setPhase(plan ? "done" : "idle");
       return;
     }
-    setProDataMissing(false);
 
     // PRO: o consumo medido neste PC, quando há dados suficientes (Usage report).
     const measuredCosts = loadUsageLookup ? await loadUsageLookup() : null;
     if (token !== run.current) return;
 
     const withMain = preference === "extreme" && extremeMainId !== null;
-    // O teto de memória só apara na build PRO (a grátis não o aplica): só ela conta com o corte.
-    // "Ignore the reserve limit" é PRO: na grátis a opção abre o upgrade e nunca fica ligada.
+    // O teto de memória é grátis desde 05/12/2026: as duas builds contam com o corte.
+    // "Ignore the reserve limit": grátis nas duas builds desde 07/12/2026.
     const input = {
       pc: pcSpecs,
       preference,
       withMain,
       measuredClientMb,
       runningClientsMb,
-      memoryLimitRuns: IS_PRO_BUILD,
-      ignoreCommitLimit: IS_PRO_BUILD && ignoreReserve,
+      memoryLimitRuns: true,
+      ignoreCommitLimit: ignoreReserve,
       measuredCosts,
     };
     let next: SetupPlan;
@@ -332,13 +317,13 @@ function EasySetupBody({ onLeave, analyzeMs }: { onLeave: () => void; analyzeMs:
       timer.current = null;
       pageState = {
         ...pageState,
-        result: { plan: next, maxResult: nextMax, planMainId: chosenMain, planFastFlags: IS_PRO_BUILD && fastFlags },
+        result: { plan: next, maxResult: nextMax, planMainId: chosenMain, planFastFlags: fastFlags },
         proPlanner: planner ?? pageState.proPlanner,
       };
       setPlan(next);
       setMaxResult(nextMax);
       setPlanMainId(chosenMain);
-      setPlanFastFlags(IS_PRO_BUILD && fastFlags);
+      setPlanFastFlags(fastFlags);
       setStepIndex(list.length);
       setPhase("done");
       window.requestAnimationFrame(() => {
@@ -381,14 +366,13 @@ function EasySetupBody({ onLeave, analyzeMs }: { onLeave: () => void; analyzeMs:
         <EasySetupTabs tab={tab} onChange={setTab} t={t} />
         {tab === "plan" ? (
           <div role="tabpanel" id="es-tab-plan-panel" aria-labelledby="es-tab-plan" className="es-tab-panel">
-            {/* Desfazer só na PRO: a grátis não aplica nada (14/11/2026). O que
-                uma versão antiga da grátis aplicou fica guardado para a PRO desfazer. */}
-            {IS_PRO_BUILD ? <UndoStrip applier={applier} lang={lang} placement="top" resultShown={phase === "done"} /> : null}
+            {/* Desfazer nas duas builds: a otimização de um clique é grátis desde 05/12/2026. */}
+            <UndoStrip applier={applier} lang={lang} placement="top" resultShown={phase === "done"} />
 
             <div className="es-setup">
               <PcCard state={specs} measuredClientMb={measuredClientMb} lang={lang} />
 
-              <section className="es-card es-plan" aria-labelledby="es-plan-title">
+              <section className="es-card es-plan" aria-labelledby="es-plan-title" data-tour="easy-setup-plan">
                 <h2 id="es-plan-title" className="es-card-title">
                   {t("Your plan")}
                 </h2>
@@ -458,11 +442,6 @@ function EasySetupBody({ onLeave, analyzeMs }: { onLeave: () => void; analyzeMs:
                     {phase === "done" ? t("Analyze again") : t("Analyze")}
                   </Button>
                 </div>
-                {proDataMissing ? (
-                  <p className="es-field-hint" role="status" data-testid="easy-setup-pro-data-missing">
-                    {t("This PRO feature needs your key confirmed online. Connect to the internet, or renew your key if it has ended.")}
-                  </p>
-                ) : null}
               </section>
             </div>
 
@@ -485,6 +464,9 @@ function EasySetupBody({ onLeave, analyzeMs }: { onLeave: () => void; analyzeMs:
                 t={t}
               />
             ) : null}
+
+            {/* Medir ao vivo: grátis nas duas builds, sem selo (docs/features/performance.md). */}
+            <LiveMeasureCard />
           </div>
         ) : (
           <div role="tabpanel" id="es-tab-usage-panel" aria-labelledby="es-tab-usage" className="es-tab-panel">
@@ -644,7 +626,7 @@ function CountStepper({ value, onChange, t }: { value: number; onChange: (n: num
 }
 
 function PreferencePicker({ value, onChange, t }: { value: SetupPreference; onChange: (p: SetupPreference) => void; t: Translate }) {
-  const options: { id: SetupPreference; title: string; hint: string; locked?: boolean }[] = [
+  const options: { id: SetupPreference; title: string; hint: string }[] = [
     { id: "most", title: t("Most accounts"), hint: t("The lightest settings: far less processor and video memory per account. Memory per account barely changes.") },
     { id: "balanced", title: t("Balanced"), hint: t("The best look that still fits every account.") },
     { id: "main", title: t("Quality on my main account"), hint: t("The account you play keeps its quality; the alts take the cuts.") },
@@ -652,11 +634,9 @@ function PreferencePicker({ value, onChange, t }: { value: SetupPreference; onCh
       id: "extreme",
       title: t("Extreme efficiency"),
       hint: t("1 FPS and the smallest windows, for alts standing AFK: almost no processor. Memory per account stays about the same."),
-      locked: !IS_PRO_BUILD,
     },
   ];
-  // Na grátis a eficiência extrema não se escolhe: o clique abre o upgrade e as setas a pulam.
-  const selectable = options.filter((o) => !o.locked);
+  const selectable = options;
   return (
     <div role="radiogroup" aria-labelledby="es-pref-label" className="es-prefs">
       {options.map((option) => {
@@ -669,9 +649,8 @@ function PreferencePicker({ value, onChange, t }: { value: SetupPreference; onCh
             aria-checked={checked}
             tabIndex={checked ? 0 : -1}
             className="es-pref"
-            data-locked={option.locked || undefined}
             data-testid={`easy-setup-pref-${option.id}`}
-            onClick={() => (option.locked ? openUpgradeDialog("easy_setup_max") : onChange(option.id))}
+            onClick={() => onChange(option.id)}
             onKeyDown={(e) => {
               const index = selectable.findIndex((o) => o.id === value);
               if (e.key === "ArrowDown" || e.key === "ArrowRight") {
@@ -685,10 +664,7 @@ function PreferencePicker({ value, onChange, t }: { value: SetupPreference; onCh
           >
             <span className="es-pref-mark" aria-hidden="true" />
             <span className="es-pref-text">
-              <span className="es-pref-title">
-                {option.title}
-                {option.id === "extreme" ? <ProBadge feature="easy_setup_max" /> : null}
-              </span>
+              <span className="es-pref-title">{option.title}</span>
               <span className="es-pref-hint">{option.hint}</span>
             </span>
           </button>
@@ -698,7 +674,7 @@ function PreferencePicker({ value, onChange, t }: { value: SetupPreference; onCh
   );
 }
 
-/** "A number" | "Find my maximum" (PRO; na grátis o segundo abre o upgrade). */
+/** "A number" | "Find my maximum" (grátis desde 07/12/2026). */
 function CountModeSwitch({ value, onChange, t }: { value: CountMode; onChange: (m: CountMode) => void; t: Translate }) {
   return (
     <div role="group" aria-label={t("Pick a number or find the maximum")} className="ui-seg es-count-mode" data-testid="easy-setup-count-mode">
@@ -709,33 +685,18 @@ function CountModeSwitch({ value, onChange, t }: { value: CountMode; onChange: (
         type="button"
         aria-pressed={value === "max"}
         className="ui-seg-item"
-        onClick={() => (IS_PRO_BUILD ? onChange("max") : openUpgradeDialog("easy_setup_max"))}
+        onClick={() => onChange("max")}
         data-testid="easy-setup-find-max"
       >
         {t("Find my maximum")}
-        <ProBadge feature="easy_setup_max" />
       </button>
     </div>
   );
 }
 
-/** "Also apply performance FastFlags" (PRO; na grátis abre o upgrade). */
+/** "Also apply performance FastFlags" (grátis desde 07/12/2026). */
 function FastFlagsOption({ checked, onChange, t }: { checked: boolean; onChange: (v: boolean) => void; t: Translate }) {
   const hint = t("A small extra: lighter graphics settings Roblox reads at launch save a little processor and video memory, almost no memory. Each one is listed before you apply.");
-  if (!IS_PRO_BUILD) {
-    return (
-      <button type="button" className="es-option" onClick={() => openUpgradeDialog("easy_setup_max")} data-testid="easy-setup-fastflags-locked">
-        <span className="ui-checkbox es-option-box" aria-hidden="true" />
-        <span className="es-option-text">
-          <span className="es-option-title">
-            {t("Also apply performance FastFlags")}
-            <ProBadge />
-          </span>
-          <span className="es-option-hint">{hint}</span>
-        </span>
-      </button>
-    );
-  }
   return (
     <label className="es-option">
       <input
@@ -746,10 +707,7 @@ function FastFlagsOption({ checked, onChange, t }: { checked: boolean; onChange:
         data-testid="easy-setup-fastflags"
       />
       <span className="es-option-text">
-        <span className="es-option-title">
-          {t("Also apply performance FastFlags")}
-          <ProBadge feature="easy_setup_max" />
-        </span>
+        <span className="es-option-title">{t("Also apply performance FastFlags")}</span>
         <span className="es-option-hint">{hint}</span>
       </span>
     </label>
@@ -757,27 +715,13 @@ function FastFlagsOption({ checked, onChange, t }: { checked: boolean; onChange:
 }
 
 /**
- * "Ignore the reserve limit" (PRO; na grátis abre o upgrade). Ligada, o plano
- * não conta com a reserva do Windows (RAM + arquivo de paginação): cabem mais
+ * "Ignore the reserve limit" (grátis desde 07/12/2026). Ligada, o plano não
+ * conta com a reserva do Windows (RAM + arquivo de paginação): cabem mais
  * contas, e janelas podem fechar quando ela acabar (o resultado avisa).
  */
 function IgnoreReserveOption({ checked, onChange, t }: { checked: boolean; onChange: (v: boolean) => void; t: Translate }) {
   const title = t("Ignore the reserve limit (more crashes possible)");
   const hint = t("Plans with memory, processor and video memory only, not what Windows sets aside for each window (memory plus page file). More accounts fit, but some windows may close when that runs out.");
-  if (!IS_PRO_BUILD) {
-    return (
-      <button type="button" className="es-option" onClick={() => openUpgradeDialog("easy_setup_max")} data-testid="easy-setup-ignore-reserve-locked">
-        <span className="ui-checkbox es-option-box" aria-hidden="true" />
-        <span className="es-option-text">
-          <span className="es-option-title">
-            {title}
-            <ProBadge />
-          </span>
-          <span className="es-option-hint">{hint}</span>
-        </span>
-      </button>
-    );
-  }
   return (
     <label className="es-option">
       <input
@@ -788,10 +732,7 @@ function IgnoreReserveOption({ checked, onChange, t }: { checked: boolean; onCha
         data-testid="easy-setup-ignore-reserve"
       />
       <span className="es-option-text">
-        <span className="es-option-title">
-          {title}
-          <ProBadge feature="easy_setup_max" />
-        </span>
+        <span className="es-option-title">{title}</span>
         <span className="es-option-hint">{hint}</span>
       </span>
     </label>
@@ -848,7 +789,7 @@ function ReserveIgnoredWarning({ t }: { t: Translate }) {
       <span aria-hidden="true" className="ui-dot" style={{ ["--dot" as string]: "var(--status-launching)" }} />
       <div className="es-warning-text">
         <p>
-          {t("You chose to ignore the reserve limit: these windows need more than Windows can set aside (memory plus page file). When it runs out, Windows may close some Roblox windows. If auto-reconnect (PRO) is on, it brings them back.")}
+          {t("You chose to ignore the reserve limit: these windows need more than Windows can set aside (memory plus page file). When it runs out, Windows may close some Roblox windows. If auto-reconnect is on, it brings them back.")}
         </p>
       </div>
     </div>
@@ -886,7 +827,7 @@ function Result({
   /** "Plan for 9 accounts": refaz o plano com o que cabe. */
   onPlanFor: (accounts: number) => void;
   plan: SetupPlan;
-  /** "Find my maximum" (só PRO): o número seguro e o porquê. */
+  /** "Find my maximum": o número seguro e o porquê. */
   maxResult: MaxResult | null;
   proPlanner: ProPlanner | null;
   fastFlags: boolean;
@@ -1003,48 +944,16 @@ function Result({
         )}
       </div>
 
-      {IS_PRO_BUILD && EasySetupProApply ? (
-        <Suspense fallback={null}>
-          <EasySetupProApply
-            plan={plan}
-            mainUserId={mainAccount?.UserID ?? null}
-            mainName={mainName}
-            applier={applier}
-            fastFlags={fastFlags}
-            status={<UndoStrip applier={applier} lang={lang} placement="inline" />}
-          />
-        </Suspense>
-      ) : (
-        // Build grátis (regra do dono de 14/11/2026): o Easy setup não aplica
-        // nada sozinho. As configurações grátis vêm como texto, com onde mudar
-        // cada uma; o que só o PRO faz aparece com o valor borrado (regra C).
-        <>
-          <ChangeList
-            testId="easy-setup-free-manual"
-            heading={t("Set these in MultiAlt")}
-            intro={t("Change these yourself where each one says. They take effect the next time each account opens.")}
-            rows={manualMultiAltChanges(plan, t)}
-          />
-          <ChangeList
-            testId="easy-setup-pro-locked"
-            heading={
-              <span className="es-heading-pro">
-                {t("MultiAlt PRO does the rest for you")}
-                <ProBadge />
-              </span>
-            }
-            intro={t("PRO applies the whole plan with one click, keeps your main account out of the cuts, and undoes it all with one click.")}
-            rows={proOnlyChangesForFree(plan, t, lang)}
-            blurred
-            footer={
-              <Button variant="tinted" size="lg" onClick={() => openUpgradeDialog("easy_setup")}>
-                {t("Apply optimizations")}
-                <ProBadge />
-              </Button>
-            }
-          />
-        </>
-      )}
+      {/* Grátis nas duas builds: o clique desde 05/12/2026, a eficiência
+          extrema e as FastFlags de desempenho desde 07/12/2026. */}
+      <EasySetupProApply
+        plan={plan}
+        mainUserId={mainAccount?.UserID ?? null}
+        mainName={mainName}
+        applier={applier}
+        fastFlags={fastFlags}
+        status={<UndoStrip applier={applier} lang={lang} placement="inline" />}
+      />
 
       <ChangeList
         tone="neutral"

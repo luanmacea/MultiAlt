@@ -1,28 +1,33 @@
 import { useTr } from "../../i18n/text";
-import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useStore } from "../../store";
-import { Activity, Bookmark, ChartColumn, History, Keyboard, WandSparkles } from "lucide-react";
+import { Activity, Bookmark, ChartColumn, History, SlidersHorizontal, WandSparkles } from "lucide-react";
 import { useCurrentSessions } from "../../hooks/useCurrentSessions";
 import { presetDraftFromRunning } from "../../utils/presets";
 import { SessionPanel } from "../session/SessionPanel";
 import { PageShell } from "./PageShell";
-import { Toggle } from "../ui/Toggle";
 import { Button } from "../ui/Button";
-type MemoryDefaultSelect = any; const MemoryDefaultSelect: any = undefined;
-import { MEMORY_LIMIT_SETTING, memoryLimitChoice } from "../../utils/memoryLimit";
-import { reconnectChoice } from "../../utils/autoReconnect";
-import { IS_PRO_BUILD } from "../../pro/edition";
-import { ProLockedRow } from "../../pro/ProLockedRow";
-import { ProLabel } from "../../pro/ProLabel";
 import { ProBadge } from "../../pro/ProBadge";
-import { ProLockedSetting } from "../../pro/ProLockedSetting";
 import { isWindowsPlatform as runsOnWindows } from "../../utils/platform";
-type RecordingsSummaryCard = any; const RecordingsSummaryCard: any = undefined;
 import { AwayDigestCard } from "../session/AwayDigest";
-type CpuControlCard = any; const CpuControlCard: any = undefined;
+import { SessionSettingsTab } from "../session/SessionSettingsTab";
+import { SessionPreviewGrid } from "../session/preview/SessionPreviewGrid";
+import { SessionViewSwitch } from "../session/preview/SessionViewSwitch";
+import { ShowMinimizedToggle } from "../session/preview/ShowMinimizedToggle";
+import { SESSION_VIEW_SETTING, readSessionView } from "../session/preview/previewLayout";
 import { SessionHistorySection } from "../session/SessionHistorySection";
 import { DropReasonsView } from "../session/DropReasonsView";
 import { ReportProblemButton } from "../dialogs/ReportProblemDialog";
+import { SessionOverviewLine } from "../session/SessionOverviewLine";
+import { AccountsOverTime } from "../session/AccountsOverTime";
+import { useSessionTally } from "../../hooks/useSessionTally";
+import {
+  SESSION_TABS,
+  SESSION_TAB_EVENT,
+  readSessionTab,
+  saveSessionTab,
+  type SessionTab,
+} from "../session/sessionTab";
 
 /**
  * "Save running as preset" (ideia 81, 02/12/2026): remonta a sessão de agora num clique depois. Abre o diálogo de
@@ -63,20 +68,7 @@ function SaveRunningAsPreset() {
  * aba; a grátis o vê borrado). History e Drop report só no Windows (é o
  * monitor de quedas que grava o histórico).
  */
-export type SessionTab = "now" | "history" | "drops";
-const SESSION_TABS: readonly SessionTab[] = ["now", "history", "drops"];
-/** A aba fica lembrada enquanto o app está aberto (sessionStorage), não para sempre. */
-const TAB_KEY = "multialt.session.tab";
-
-function readTab(): SessionTab {
-  try {
-    const saved = sessionStorage.getItem(TAB_KEY);
-    return (SESSION_TABS as readonly string[]).includes(saved ?? "") ? (saved as SessionTab) : "now";
-  } catch {
-    return "now";
-  }
-}
-
+export type { SessionTab };
 /**
  * Página Session, o centro de quem joga com muitas contas: as listas da sessão
  * (faixa de números, Entrando, Em jogo agrupado por jogo e servidor) são a área
@@ -103,26 +95,42 @@ function readTab(): SessionTab {
 export function SessionPage({ active, onLeave }: { active: boolean; onLeave: () => void }) {
   const t = useTr();
   const store = useStore();
-  const [savedTab, setSavedTab] = useState<SessionTab>(readTab);
-  if (!active) return null;
-
+  const [savedTab, setSavedTab] = useState<SessionTab>(readSessionTab);
+  // Outra tela pediu uma aba (sessionTab.ts): a página já montada troca.
+  useEffect(() => {
+    const onRequest = (event: Event) => {
+      const next = (event as CustomEvent<SessionTab>).detail;
+      if ((SESSION_TABS as readonly string[]).includes(next)) setSavedTab(next);
+    };
+    window.addEventListener(SESSION_TAB_EVENT, onRequest);
+    return () => window.removeEventListener(SESSION_TAB_EVENT, onRequest);
+  }, []);
   const isWindows = runsOnWindows(store.platformCapabilities ?? null);
   // Fora do Windows não há histórico: só a visão de agora, sem abas.
   const tab: SessionTab = isWindows ? savedTab : "now";
+  // Os eventos "While you were away" moram na aba History (06/12/2026; fora do
+  // Windows, sem abas, ficam na Now): olhar a aba é que os marca como vistos.
+  const awayShown = active && (isWindows ? tab === "history" : true);
+  const unreadAway = store.awayUnread ?? 0;
+  const { markAwaySeen } = store;
+  useEffect(() => {
+    if (awayShown && unreadAway > 0) markAwaySeen?.();
+  }, [awayShown, unreadAway, markAwaySeen]);
+  // Os contadores "desde que o app abriu" começam a contar aqui, com a página escondida também:
+  // o App a mantém montada (a linha de visão geral e as estatísticas do Modo AFK leem deles).
+  useSessionTally();
+  if (!active) return null;
+
   const chooseTab = (next: SessionTab) => {
     setSavedTab(next);
-    try {
-      sessionStorage.setItem(TAB_KEY, next);
-    } catch {
-      // sem sessionStorage: só não lembra
-    }
+    saveSessionTab(next);
   };
   // Conta voltando sozinha (reconexão) enquanto a pessoa olha outra aba: um
   // ponto âmbar no "Now" avisa que há algo acontecendo lá.
   const reconnecting = (store.autoReconnect ?? []).some((e) => e.phase !== "gaveUp" && e.phase !== "stopped");
-  // Teto de memória: PRO (13/11/2026), e só com a feature `memory-trim` no
-  // binário (vem pelo `pro`).
-  const memoryTrim = isWindows && store.platformCapabilities?.supportsMemoryTrim === true;
+  // Modo da aba Now (06/12/2026, frente A): Simplificada (as listas), Detalhada
+  // ou Compacta (preview ao vivo das janelas). Fora do Windows, sempre Simplificada.
+  const view = readSessionView(store.settings?.[SESSION_VIEW_SETTING.section]?.[SESSION_VIEW_SETTING.key], isWindows);
 
   return (
     <PageShell
@@ -132,7 +140,14 @@ export function SessionPage({ active, onLeave }: { active: boolean; onLeave: () 
       dataTour="session-page"
       tour="session"
       toolbar={
-        isWindows ? <SessionTabs tab={tab} onChange={chooseTab} nowAlert={reconnecting && tab !== "now"} /> : undefined
+        isWindows ? (
+          <SessionTabs
+            tab={tab}
+            onChange={chooseTab}
+            nowAlert={reconnecting && tab !== "now"}
+            historyAlert={unreadAway > 0 && tab !== "history"}
+          />
+        ) : undefined
       }
       actions={
         <>
@@ -151,43 +166,37 @@ export function SessionPage({ active, onLeave }: { active: boolean; onLeave: () 
       <div className="session-shell">
         {tab === "now" && (
           <TabPanel tab="now" active={isWindows}>
-            <div data-testid="session-layout" className="session-layout">
+            <SessionOverviewLine />
+            <div data-testid="session-layout" className="session-now">
+              {/* "While you were away" mora na aba History desde 06/12/2026 (pedido
+                  do dono). Fora do Windows não há abas: fica aqui. */}
+              {!isWindows && <AwayDigestCard />}
+              {isWindows && (
+                <div className="sp-toolbar">
+                  <SessionViewSwitch
+                    view={view}
+                    onChange={(next) =>
+                      void store.updateSetting(SESSION_VIEW_SETTING.section, SESSION_VIEW_SETTING.key, next)
+                    }
+                  />
+                  {/* Só os modos com tela têm o que mostrar minimizado. */}
+                  {view !== "simplified" && <ShowMinimizedToggle />}
+                </div>
+              )}
               <div data-testid="session-lists" className="min-w-0">
-                <SessionPanel showStats contained={false} />
+                {view === "simplified" ? (
+                  <SessionPanel showStats contained={false} dashboard />
+                ) : (
+                  <div className="flex flex-col gap-3">
+                    <SessionPreviewGrid view={view} />
+                    {/* A fila, quem precisa de atenção e os fechados continuam; a lista
+                        "In game" é a própria grade. */}
+                    <SessionPanel showStats contained={false} hideInGameList />
+                  </div>
+                )}
               </div>
-
-              <aside aria-label={t("Session settings")} data-tour="session-summary" className="session-rail">
-                {/* "While you were away": o que aconteceu enquanto ninguém olhava
-                    (quedas, reconexões, falhas do Modo AFK). Primeiro da trilha:
-                    é o que quem volta ao PC procura. */}
-                <AwayDigestCard />
-
-                <KeepInGameCard isWindows={isWindows} />
-
-                {/* Gravações: quando tocam (Modo AFK, depois da reconexão), à vista
-                    sem ir até a aba Recordings. Gravação é só Windows. */}
-                {IS_PRO_BUILD && isWindows && <RecordingsSummaryCard />}
-
-                {/* Teto de memória: PRO. Na build grátis, o cartão travado. */}
-                {IS_PRO_BUILD
-                  ? memoryTrim && <MemoryLimitCard />
-                  : isWindows && (
-                      <section className="session-card" data-testid="session-memory-limit-locked">
-                        <ProLockedRow feature="memory_limit" />
-                      </section>
-                    )}
-
-                {/* Controle de CPU (prioridade por peso, teto em núcleos): PRO,
-                    Windows (Job do Windows). Na build grátis, o cartão travado. */}
-                {isWindows &&
-                  (IS_PRO_BUILD ? (
-                    <CpuControlCard />
-                  ) : (
-                    <section className="session-card" data-testid="session-cpu-control-locked">
-                      <ProLockedRow feature="cpu_control" />
-                    </section>
-                  ))}
-              </aside>
+              {/* Fora do Windows não há abas: os ajustes ficam embaixo das listas. */}
+              {!isWindows && <SessionSettingsTab isWindows={false} />}
             </div>
           </TabPanel>
         )}
@@ -196,6 +205,12 @@ export function SessionPage({ active, onLeave }: { active: boolean; onLeave: () 
             conta; a grátis, a última. */}
         {tab === "history" && (
           <TabPanel tab="history" active>
+            {/* O que aconteceu enquanto ninguém olhava (quedas, reconexões,
+                falhas do Modo AFK): antes um cartão na aba Now. */}
+            <div className="mb-4">
+              <AwayDigestCard />
+            </div>
+            <AccountsOverTime />
             <SessionHistorySection />
           </TabPanel>
         )}
@@ -203,6 +218,14 @@ export function SessionPage({ active, onLeave }: { active: boolean; onLeave: () 
         {tab === "drops" && (
           <TabPanel tab="drops" active>
             <DropReasonsView />
+          </TabPanel>
+        )}
+
+        {/* Session settings (06/12/2026): reconectar, memória, CPU, gravações,
+            desempenho e o preview das minimizadas. Tudo continua também em Settings. */}
+        {tab === "settings" && (
+          <TabPanel tab="settings" active>
+            <SessionSettingsTab isWindows={isWindows} />
           </TabPanel>
         )}
       </div>
@@ -223,18 +246,27 @@ function SessionTabs({
   tab,
   onChange,
   nowAlert,
+  historyAlert = false,
 }: {
   tab: SessionTab;
   onChange: (tab: SessionTab) => void;
   nowAlert: boolean;
+  /** Evento novo do "While you were away" ainda não visto (ele mora na aba History). */
+  historyAlert?: boolean;
 }) {
   const t = useTr();
   const refs = useRef(new Map<SessionTab, HTMLButtonElement>());
-  const labels: Record<SessionTab, string> = { now: t("Now"), history: t("History"), drops: t("Drop report") };
+  const labels: Record<SessionTab, string> = {
+    now: t("Now"),
+    history: t("History"),
+    drops: t("Drop report"),
+    settings: t("Session settings"),
+  };
   const icons: Record<SessionTab, ReactNode> = {
     now: <Activity size={14} strokeWidth={1.75} />,
     history: <History size={14} strokeWidth={1.75} />,
     drops: <ChartColumn size={14} strokeWidth={1.75} />,
+    settings: <SlidersHorizontal size={14} strokeWidth={1.75} />,
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -272,7 +304,7 @@ function SessionTabs({
             aria-selected={selected}
             aria-controls={`${tabId(id)}-panel`}
             tabIndex={selected ? 0 : -1}
-            data-tour={tabId(id)}
+            data-tour={`session-tab-${id}`}
             onClick={() => onChange(id)}
             className="session-tab"
           >
@@ -282,6 +314,11 @@ function SessionTabs({
             {labels[id]}
             {/* O relatório de quedas é PRO (`drop_report`): o selo nas duas builds. */}
             {id === "drops" && <ProBadge feature="drop_report" />}
+            {id === "history" && historyAlert && (
+              <span data-testid="session-tab-history-alert" className="session-tab-alert" title={t("While you were away")}>
+                <span className="sr-only">{t("While you were away")}</span>
+              </span>
+            )}
             {id === "now" && nowAlert && (
               <span data-testid="session-tab-now-alert" className="session-tab-alert" title={t("Reconnecting")}>
                 <span className="sr-only">{t("Reconnecting")}</span>
@@ -301,138 +338,5 @@ function TabPanel({ tab, active, children }: { tab: SessionTab; active: boolean;
     <div role="tabpanel" id={`${tabId(tab)}-panel`} aria-labelledby={tabId(tab)}>
       {children}
     </div>
-  );
-}
-
-/**
- * Quem mantém as contas no jogo agora (Auto Rejoin, Modo AFK, reconexão) e o
- * padrão de reconexão de todas as contas (`General.AutoReconnect` — o único
- * interruptor dele; Settings › Keep in game só leva até aqui). Cada conta muda
- * o seu na lista "Em jogo" (SessionPanel).
- */
-function KeepInGameCard({ isWindows }: { isWindows: boolean }) {
-  const t = useTr();
-  const store = useStore();
-  const reconnectDefault = store.settings?.General?.AutoReconnect === "true";
-  const bottingOn = store.bottingStatus?.active === true;
-  const afkOn = store.afkStatus?.active === true;
-  // Reconexão automática em andamento (commands/reconnect.rs).
-  const reconnecting = (store.autoReconnect ?? []).filter(
-    (entry) => entry.phase !== "gaveUp" && entry.phase !== "stopped"
-  ).length;
-  // Singular à parte, como o resto do app ("1 account" / "{{count}} accounts"):
-  // o catálogo não usa o plural do i18next (chave = frase em inglês).
-  // Contas em jogo que a reconexão vigia (o padrão ou a escolha da própria
-  // conta, a regra do chip da linha): elas também ficam no jogo. Só no PRO,
-  // onde a reconexão existe (E2E de 15/11/2026).
-  const watching = IS_PRO_BUILD
-    ? store.accounts.filter(
-        (a) => store.launchedByProgram.has(a.UserID) && reconnectChoice(a.Fields, reconnectDefault, false).effective
-      ).length
-    : 0;
-  const rejoinCount = store.bottingStatus?.userIds.length ?? 0;
-  const afkCount = store.afkStatus?.accounts.length ?? 0;
-  const keepAliveText = bottingOn
-    ? rejoinCount === 1
-      ? t("Auto Rejoin is running for 1 account.")
-      : t("Auto Rejoin is running for {{count}} accounts.", { count: rejoinCount })
-    : afkOn
-      ? afkCount === 1
-        ? t("AFK Mode is on for 1 account.")
-        : t("AFK Mode is on for {{count}} accounts.", { count: afkCount })
-      : reconnecting === 1
-        ? t("Auto-reconnect is bringing back 1 account.")
-        : reconnecting > 1
-          ? t("Auto-reconnect is bringing back {{count}} accounts.", { count: reconnecting })
-          : watching === 1
-            ? t("Auto-reconnect is watching 1 account.")
-            : watching > 1
-              ? t("Auto-reconnect is watching {{count}} accounts.", { count: watching })
-              : t("Nothing is keeping accounts in game right now.");
-  const keeping = bottingOn || afkOn || reconnecting > 0 || watching > 0;
-
-  return (
-    <section className="session-card">
-      <div className="session-card-head">
-        <span
-          aria-hidden="true"
-          className="ui-dot"
-          style={{ ["--dot" as string]: keeping ? "var(--status-ingame)" : "var(--status-idle)" }}
-        />
-        <h2 className="session-card-title">{t("Keep accounts in game")}</h2>
-      </div>
-      <p className="session-card-text">{keepAliveText}</p>
-      {isWindows && (
-        <div className="session-card-body -mx-2">
-          {/* PRO (`auto_reconnect`, 14/11/2026): na grátis, a opção travada no
-              lugar; o padrão gravado fica como está. */}
-          {IS_PRO_BUILD ? (
-            <Toggle
-              proFeature="auto_reconnect"
-              checked={reconnectDefault}
-              onChange={(v) => void store.updateSetting("General", "AutoReconnect", v ? "true" : "false")}
-              label="Reconnect accounts that drop"
-              description="Reopens an account in the same game after a lost connection, a kick or a crash. Only windows MultiAlt opened, never ones opened from the website. Each account can change this in its row of the In game list."
-            />
-          ) : (
-            <ProLockedSetting
-              feature="auto_reconnect"
-              label="Reconnect accounts that drop"
-              description="Reopens an account in the same game after a lost connection, a kick or a crash. Only windows MultiAlt opened, never ones opened from the website. Each account can change this in its row of the In game list."
-            />
-          )}
-        </div>
-      )}
-      <div className="session-card-foot">
-        <Button size="sm" onClick={() => store.setActivePage("afk")}>
-          <Keyboard size={14} strokeWidth={1.8} aria-hidden="true" />
-          {t("Open AFK Mode")}
-        </Button>
-      </div>
-    </section>
-  );
-}
-
-/**
- * O mesmo `Optimization.MemoryLimit` de Settings › Optimization, para todos os
- * clientes; cada conta muda o seu na lista "Em jogo" (SessionPanel).
- */
-function MemoryLimitCard() {
-  const t = useTr();
-  const store = useStore();
-  const memoryDefaultMb = memoryLimitChoice(
-    undefined,
-    store.settings?.[MEMORY_LIMIT_SETTING.section]?.[MEMORY_LIMIT_SETTING.key]
-  ).defaultMb;
-
-  return (
-    <section className="session-card">
-      <div className="session-card-head">
-        <h2 className="session-card-title">
-          <ProLabel code="memory_limit">{t("Memory limit")}</ProLabel>
-        </h2>
-      </div>
-      <p className="session-card-text">
-        {t(
-          "A client over this limit: MultiAlt asks Windows to free its memory first. Only windows MultiAlt opened; each account can change it in the In game list."
-        )}
-      </p>
-      <div className="session-card-body">
-        <MemoryDefaultSelect
-          valueMb={memoryDefaultMb}
-          onChange={(mb: any) =>
-            void store.updateSetting(MEMORY_LIMIT_SETTING.section, MEMORY_LIMIT_SETTING.key, String(mb))
-          }
-        />
-      </div>
-      <div className="mt-2 -mx-1">
-        <Toggle
-          checked={store.settings?.Optimization?.CloseOverMemoryLimit === "true"}
-          onChange={(v) => void store.updateSetting("Optimization", "CloseOverMemoryLimit", v ? "true" : "false")}
-          label="Close a client that stays over its limit"
-          description="If a client is still over its limit a minute after MultiAlt freed its memory, it is closed. Only that client, only windows MultiAlt opened. Off: MultiAlt only frees memory and never closes."
-        />
-      </div>
-    </section>
   );
 }

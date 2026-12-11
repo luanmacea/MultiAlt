@@ -969,6 +969,18 @@ pub fn checkup_monitors() -> Vec<CheckupMonitor> {
     data.list
 }
 
+/// Os monitores como a grade os usa: com "cobrir a barra de tarefas"
+/// (`General.GridCoverTaskbar`, lote RAM+ onda 2) a área útil passa a ser o
+/// monitor inteiro, para a prévia e o checkup verem a mesma grade do botão.
+pub fn checkup_grid_monitors(mut monitors: Vec<CheckupMonitor>, cover_taskbar: bool) -> Vec<CheckupMonitor> {
+    if cover_taskbar {
+        for m in monitors.iter_mut() {
+            m.work = m.bounds;
+        }
+    }
+    monitors
+}
+
 /// As janelas do Roblox (visíveis e minimizadas). `own_size_pids`: contas com
 /// janela própria. `label_of`: o nome da conta do PID, para a tela do app.
 pub fn checkup_windows(
@@ -1037,6 +1049,18 @@ mod window_checkup_tests {
             work: CheckupRect::new(x, y, w, h - 48),
             scale_percent: scale,
         }
+    }
+
+    #[test]
+    fn covering_the_taskbar_makes_the_grid_use_the_whole_monitor() {
+        let monitors = vec![mon(1, 0, 0, 1920, 1080, 100), mon(2, 1920, 0, 2560, 1440, 100)];
+        let same = checkup_grid_monitors(monitors.clone(), false);
+        assert_eq!(same, monitors);
+        let covered = checkup_grid_monitors(monitors, true);
+        assert!(covered.iter().all(|m| m.work == m.bounds));
+        assert_eq!(covered[1].work, CheckupRect::new(1920, 0, 2560, 1440));
+        // A ordem e o índice não mudam.
+        assert_eq!(covered.iter().map(|m| m.index).collect::<Vec<_>>(), vec![1, 2]);
     }
 
     fn win(n: usize, x: i32, y: i32, w: i32, h: i32) -> CheckupRawWindow {

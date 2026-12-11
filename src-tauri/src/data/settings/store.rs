@@ -65,6 +65,10 @@ fn run_one_time_migrations(ini: &mut IniFile, existed: bool) {
     }
     put_if_missing(general, "EncryptionOnboardingState", onboarding);
     put_if_missing(general, "FirstRunWalkthroughState", onboarding);
+    // Idioma do sistema só na primeira abertura: instalação nova marca
+    // "pending" (o front grava o idioma detectado e vira "done"); quem já tinha
+    // o arquivo nunca é tocado.
+    put_if_missing(general, "LanguageAutoDetect", if existed { "done" } else { "pending" });
     // O navegador de login passou a abrir sem perfil guardado: desliga uma vez.
     let login = ini.section("Login");
     if put_if_missing(login, "PrivateBrowserDefaultV1", "true") {
@@ -216,5 +220,77 @@ mod settings_store_tests {
         let _ = fs::remove_file(&path);
         assert_eq!(value.as_deref(), Some("31"));
         assert!(!text.starts_with(&[0xEF, 0xBB, 0xBF]), "saved without the BOM");
+    }
+}
+
+#[cfg(test)]
+mod language_detection_tests {
+    use super::*;
+
+    fn run(existing: Option<&str>) -> IniFile {
+        let mut ini = IniFile::new();
+        if let Some(text) = existing {
+            ini.parse(text);
+        }
+        fill_defaults(&mut ini, existing.is_some());
+        ini
+    }
+
+    #[test]
+    fn new_install_marks_language_detection_pending() {
+        let ini = run(None);
+        assert_eq!(ini.get_section("General").unwrap().get("LanguageAutoDetect"), Some("pending"));
+    }
+
+    #[test]
+    fn upgrade_marks_it_done() {
+        let ini = run(Some("[General]
+Language=de
+"));
+        let general = ini.get_section("General").unwrap();
+        assert_eq!(general.get("LanguageAutoDetect"), Some("done"));
+        assert_eq!(general.get("Language"), Some("de"));
+    }
+
+    #[test]
+    fn a_pending_mark_survives_a_second_load() {
+        // A janela pode fechar entre abrir e o front gravar: continua pendente.
+        let ini = run(Some("[General]
+LanguageAutoDetect=pending
+"));
+        assert_eq!(ini.get_section("General").unwrap().get("LanguageAutoDetect"), Some("pending"));
+    }
+}
+
+#[cfg(test)]
+mod multi_roblox_default_tests {
+    use super::*;
+
+    fn multi(existing: Option<&str>) -> Option<String> {
+        let mut ini = IniFile::new();
+        if let Some(text) = existing {
+            ini.parse(text);
+        }
+        fill_defaults(&mut ini, existing.is_some());
+        ini.get_section("General").unwrap().get("EnableMultiRbx").map(str::to_string)
+    }
+
+    #[test]
+    fn fresh_install_has_multi_roblox_on() {
+        assert_eq!(multi(None).as_deref(), Some("true"));
+    }
+
+    #[test]
+    fn existing_file_without_the_key_turns_it_on() {
+        assert_eq!(multi(Some("[General]
+AccountJoinDelay=8
+")).as_deref(), Some("true"));
+    }
+
+    #[test]
+    fn a_saved_false_stays_off() {
+        assert_eq!(multi(Some("[General]
+EnableMultiRbx=false
+")).as_deref(), Some("false"));
     }
 }

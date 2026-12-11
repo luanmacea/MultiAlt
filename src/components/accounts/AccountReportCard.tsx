@@ -6,6 +6,7 @@ import { useConfirm } from "../../hooks/usePrompt";
 import { useStore } from "../../store";
 import type { Account } from "../../types";
 import { PanelCheckRow } from "./PanelCheckRow";
+import { publishAccountReport } from "./accountReportStore";
 import {
   checkedAgo,
   reportLines,
@@ -83,6 +84,7 @@ export function AccountReportCard({ account }: { account: Account }) {
       const next = await requestReport(userId, fresh);
       if (!isCurrent()) return;
       setReport(next);
+      publishAccountReport(next);
       setNow(new Date());
       // O backend acertou o `Valid` da conta (200 = válida, 401 = inválida).
       const valid = next.session.value === "valid" ? true : next.session.value === "invalid" ? false : null;
@@ -101,7 +103,10 @@ export function AccountReportCard({ account }: { account: Account }) {
     invoke<AccountReport | null>("get_account_report", { userId })
       .then((cached) => {
         if (!current) return;
-        if (cached) setReport(cached);
+        if (cached) {
+          setReport(cached);
+          publishAccountReport(cached);
+        }
         else void run(false, () => current);
       })
       .catch((e) => {

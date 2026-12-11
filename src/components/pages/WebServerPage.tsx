@@ -3,6 +3,7 @@ import { ArrowRight, Check, Copy, Eye, EyeOff, Power, RefreshCw } from "lucide-r
 import { useSettings, type UseSettingsReturn } from "../../hooks/useSettings";
 import { useTr } from "../../i18n/text";
 import { PageShell } from "./PageShell";
+import { ModeStatusBar, BAR_DANGER_ACTION, TURN_ON_ACTION } from "../afk-mode/ModeStatusBar";
 import { Button } from "../ui/Button";
 import { Toggle } from "../ui/Toggle.tsx";
 import { SetupGuide, type SetupStep } from "../ui/SetupGuide";
@@ -153,23 +154,28 @@ function WebServerPageBody({ onLeave }: { onLeave: () => void }) {
       dataTour="webserver-page"
       onLeave={onLeave}
       bodyClassName="nx-pane"
-      actions={
-        <>
-          <span role="status" className="nx-status" data-on={status.running ? "true" : "false"}>
-            <span
-              aria-hidden="true"
-              className={`h-2 w-2 rounded-full ${status.running ? "bg-emerald-400" : "bg-zinc-500"}`}
-            />
-            {status.running ? t("Listening on port {{port}}", { port }) : t("Offline")}
-          </span>
-          <Button variant={status.running ? "danger" : "success"} disabled={busy} onClick={() => void toggleServer()}>
-            <Power size={15} aria-hidden="true" />
-            {status.running ? t("Stop") : t("Start")}
-          </Button>
-        </>
-      }
       toolbar={
         <div className="nx-tabs">
+          {/* O liga/desliga é o cartão padrão (o do Discord alerts e do Modo AFK; revisão do dono, 07/12/2026). */}
+          <div className="nx-bar">
+            <ModeStatusBar
+              testId="webserver-status"
+              running={status.running}
+              title={status.running ? t("Web Server is on") : t("Web Server is off")}
+              facts={[status.running ? t("Listening on port {{port}}", { port }) : t("Offline")]}
+              actions={
+                status.running ? (
+                  <button type="button" disabled={busy} onClick={() => void toggleServer()} className={BAR_DANGER_ACTION}>
+                    {t("Turn off the Web Server")}
+                  </button>
+                ) : (
+                  <button type="button" disabled={busy} onClick={() => void toggleServer()} className={TURN_ON_ACTION}>
+                    {t("Turn on the Web Server")}
+                  </button>
+                )
+              }
+            />
+          </div>
           <div className="ui-seg">
             {tabs.map(([id, label]) => (
               <button

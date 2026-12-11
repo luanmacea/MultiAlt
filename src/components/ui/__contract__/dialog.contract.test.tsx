@@ -407,12 +407,12 @@ describe("DialogSection", () => {
 
   it("proFeature puts the PRO badge next to the title", () => {
     render(
-      <DialogSection title="Sessions" proFeature="auto_reconnect">
+      <DialogSection title="Sessions" proFeature="session_history">
         x
       </DialogSection>,
     );
     const heading = screen.getByRole("heading", { level: 3 });
     expect(heading).toHaveTextContent("Sessions");
-    expect(within(heading).getByTestId("pro-badge")).toHaveAttribute("data-pro-feature", "auto_reconnect");
+    expect(within(heading).getByTestId("pro-badge")).toHaveAttribute("data-pro-feature", "session_history");
   });
 });

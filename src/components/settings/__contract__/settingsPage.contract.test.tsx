@@ -27,15 +27,22 @@ import type { StoreValue } from "../../../store";
  */
 
 /** The full section table: id, label (translation key), Advanced group, build switch. */
-const SECTIONS: Array<{ id: TabId; label: string; advanced: boolean; shown: boolean }> = [
-  { id: "launch", label: "Launch", advanced: false, shown: true },
-  { id: "keep-in-game", label: "Keep in game", advanced: false, shown: true },
-  { id: "accounts", label: "Accounts", advanced: false, shown: true },
-  { id: "privacy", label: "Privacy & security", advanced: false, shown: true },
-  { id: "updates", label: "Updates", advanced: false, shown: true },
-  { id: "app", label: "App", advanced: false, shown: true },
-  { id: "backups", label: "Backups", advanced: false, shown: true },
-  { id: "checks", label: "Checks", advanced: false, shown: true },
+// Itens 4, 5, 15 e 18 do lote de referência (design de 06/12/2026):
+// a página abre na Home; Startup, Performance e Shortcuts são seções novas e a
+// barra ganhou os grupos Play, You e App. Os ids antigos continuam valendo.
+const SECTIONS: Array<{ id: TabId; label: string; advanced: boolean; shown: boolean; group?: string }> = [
+  { id: "home", label: "Home", advanced: false, shown: true },
+  { id: "startup", label: "Startup", advanced: false, shown: true, group: "play" },
+  { id: "launch", label: "Launch", advanced: false, shown: true, group: "play" },
+  { id: "keep-in-game", label: "Keep in game", advanced: false, shown: true, group: "play" },
+  { id: "performance", label: "Performance", advanced: false, shown: true, group: "play" },
+  { id: "accounts", label: "Accounts", advanced: false, shown: true, group: "you" },
+  { id: "privacy", label: "Privacy & security", advanced: false, shown: true, group: "you" },
+  { id: "shortcuts", label: "Shortcuts", advanced: false, shown: true, group: "you" },
+  { id: "app", label: "App", advanced: false, shown: true, group: "app" },
+  { id: "updates", label: "Updates", advanced: false, shown: true, group: "app" },
+  { id: "backups", label: "Backups", advanced: false, shown: true, group: "app" },
+  { id: "checks", label: "Checks and cleanup", advanced: false, shown: true, group: "app" },
   { id: "developer", label: "Developer", advanced: true, shown: true },
   { id: "webserver", label: "Web Server", advanced: true, shown: true },
   { id: "watcher", label: "Watcher", advanced: true, shown: true },
@@ -99,9 +106,9 @@ afterEach(() => {
 
 describe("tabs.tsx", () => {
   it("keeps the section table", () => {
-    expect(SETTINGS_TABS.map((t) => ({ id: t.id, label: t.label, advanced: t.advanced === true }))).toEqual(
-      SECTIONS.map(({ id, label, advanced }) => ({ id, label, advanced }))
-    );
+    expect(
+      SETTINGS_TABS.map((t) => ({ id: t.id, label: t.label, advanced: t.advanced === true, group: t.group }))
+    ).toEqual(SECTIONS.map(({ id, label, advanced, group }) => ({ id, label, advanced, group })));
     expect(SETTINGS_TABS.filter((t) => !t.hidden).map((t) => t.id)).toEqual(VISIBLE.map((s) => s.id));
     expect(TAB_ORDER).toEqual(VISIBLE.map((s) => s.id));
   });
@@ -135,10 +142,10 @@ describe("Settings page", () => {
     expect(firstAdvanced.closest("li")!.contains(headings[0])).toBe(true);
   });
 
-  it("opens on Launch and switches sections from the list", async () => {
+  it("opens on Home and switches sections from the list", async () => {
     renderPage();
-    expect(current()).toHaveAccessibleName("Launch");
-    expect(screen.getByRole("heading", { level: 2, name: "Launch" })).toBeInTheDocument();
+    expect(current()).toHaveAccessibleName("Home");
+    expect(screen.getByRole("heading", { level: 2, name: "Home" })).toBeInTheDocument();
 
     await userEvent.click(within(nav()).getByRole("button", { name: "App" }));
     expect(current()).toHaveAccessibleName("App");
@@ -151,11 +158,11 @@ describe("Settings page", () => {
     for (const id of TAB_ORDER) {
       const pane = document.querySelector(`[data-settings-pane="${id}"]`) as HTMLElement;
       expect(pane, id).not.toBeNull();
-      expect(pane.style.display, id).toBe(id === "launch" ? "block" : "none");
+      expect(pane.style.display, id).toBe(id === "home" ? "block" : "none");
     }
-    await userEvent.click(within(nav()).getByRole("button", { name: "Checks" }));
+    await userEvent.click(within(nav()).getByRole("button", { name: "Checks and cleanup" }));
     expect((document.querySelector('[data-settings-pane="checks"]') as HTMLElement).style.display).toBe("block");
-    expect((document.querySelector('[data-settings-pane="launch"]') as HTMLElement).style.display).toBe("none");
+    expect((document.querySelector('[data-settings-pane="home"]') as HTMLElement).style.display).toBe("none");
   });
 
   it("shows a loading state until the settings arrive", async () => {
@@ -208,8 +215,9 @@ describe("Settings page", () => {
       return handler(cmd);
     });
     renderPage();
-    await userEvent.click(within(nav()).getByRole("button", { name: "App" }));
-    const pane = document.querySelector('[data-settings-pane="app"]') as HTMLElement;
+    // A bandeja mora em Startup desde 06/12/2026.
+    await userEvent.click(within(nav()).getByRole("button", { name: "Startup" }));
+    const pane = document.querySelector('[data-settings-pane="startup"]') as HTMLElement;
     await userEvent.click(within(pane).getByRole("switch", { name: "Minimize to the tray" }));
     expect(screen.getByRole("status")).toHaveTextContent("saving...");
     await waitFor(() =>
@@ -233,15 +241,19 @@ describe("Settings › App", () => {
     return document.querySelector('[data-settings-pane="app"]') as HTMLElement;
   }
 
+  // Abrir com o Windows e a bandeja foram para Startup (06/12/2026): no lugar fica o caminho até lá.
   it("groups the options under Window, Overlay, Recent games and servers and Help", async () => {
     const pane = await openApp();
-    for (const text of ["Language", "Interface size", "Window", "Open when Windows starts", "Minimize to the tray", "Overlay", "Recent games and servers", "Recent games to keep", "Max Recent Servers", "Region Format", "Help", "First-Time Walkthrough"]) {
+    for (const text of ["Language", "Interface size", "Window", "Open with Windows and the tray", "Overlay", "Recent games and servers", "Recent games to keep", "Max Recent Servers", "Region Format", "Help", "First-Time Walkthrough"]) {
       expect(within(pane).getAllByText(text).length, text).toBeGreaterThan(0);
     }
   });
 
   it("Run on Windows Startup writes the key and turns the OS autostart on and off", async () => {
-    const pane = await openApp();
+    renderPage();
+    await userEvent.click(within(nav()).getByRole("button", { name: "Startup" }));
+    const pane = document.querySelector('[data-settings-pane="startup"]') as HTMLElement;
+    await within(pane).findByRole("switch", { name: "Open when Windows starts" });
     const toggle = within(pane).getByRole("switch", { name: "Open when Windows starts" });
     await userEvent.click(toggle);
     await waitFor(() =>
@@ -262,7 +274,7 @@ describe("Settings › App", () => {
 describe("Settings › Checks", () => {
   it("opens the launch check and the login browser check", async () => {
     const { store } = renderPage();
-    await userEvent.click(within(nav()).getByRole("button", { name: "Checks" }));
+    await userEvent.click(within(nav()).getByRole("button", { name: "Checks and cleanup" }));
     const pane = document.querySelector('[data-settings-pane="checks"]') as HTMLElement;
     expect(within(pane).getByText("Launch does nothing?")).toBeInTheDocument();
     expect(within(pane).getByText("Login browser does nothing?")).toBeInTheDocument();

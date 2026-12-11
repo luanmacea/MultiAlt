@@ -32,6 +32,7 @@ import {
   clampZoom,
   clipRect,
   darkModeEnabled,
+  isPlainPlay,
   launchCall,
   loadExpanded,
   loadZoom,
@@ -90,7 +91,8 @@ function measure(element: HTMLElement | null): WebviewBounds {
  * **primeira conta selecionada**. O site roda numa janela nativa (filha da
  * principal) posta em cima de `.wv-viewport`; esta tela só manda o retângulo,
  * esconde a janela quando algo abre por cima e lança pelo `launchAll` da
- * Choose Game o que o site pedir (Play, Join). Ver docs/features/roblox-webview.md.
+ * Choose Game o que o site pedir (Join num servidor, privado, seguir). O "Jogar"
+ * puro abre a nossa página do jogo (`onOpenGame`). Ver docs/features/roblox-webview.md.
  */
 export function RobloxWebviewTab({
   account,
@@ -98,6 +100,7 @@ export function RobloxWebviewTab({
   onLaunchStarted,
   goTo = null,
   onGoToDone,
+  onOpenGame,
 }: {
   account: Account | undefined;
   launchAll: LaunchAll;
@@ -109,6 +112,11 @@ export function RobloxWebviewTab({
    */
   goTo?: { url: string } | null;
   onGoToDone?: () => void;
+  /**
+   * "Jogar" puro no site (só o place): abre a nossa página do jogo em vez de
+   * entrar (item 1). Link de servidor, privado ou "seguir" entra direto.
+   */
+  onOpenGame?: (placeId: number) => void;
 }) {
   const t = useTr();
   const store = useStore();
@@ -196,8 +204,8 @@ export function RobloxWebviewTab({
   visibleRef.current = visible;
 
   // O que os avisos do site usam: sempre o valor de agora.
-  const latest = useRef({ userId, launchAll, onLaunchStarted, store });
-  latest.current = { userId, launchAll, onLaunchStarted, store };
+  const latest = useRef({ userId, launchAll, onLaunchStarted, store, onOpenGame });
+  latest.current = { userId, launchAll, onLaunchStarted, store, onOpenGame };
 
   // Abre (ou troca de conta). Trocar a primeira conta = outro webview.
   useEffect(() => {
@@ -305,6 +313,10 @@ export function RobloxWebviewTab({
         return;
       }
       if (notice.kind === "launch") {
+        if (now.onOpenGame && isPlainPlay(notice.target)) {
+          now.onOpenGame(notice.target.placeId);
+          return;
+        }
         const call = launchCall(notice.target);
         setNote({ tone: "accent", text: tr("Opening the game through MultiAlt...") });
         void now

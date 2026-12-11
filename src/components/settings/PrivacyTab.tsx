@@ -5,10 +5,8 @@ import { IS_PRO_BUILD } from "../../pro/edition";
 import { ProBadge } from "../../pro/ProBadge";
 import { ProLockedSetting } from "../../pro/ProLockedSetting";
 import { useStore } from "../../store";
-import { Divider } from "../ui/Divider";
 import { NumberField } from "../ui/NumberField";
 import { Select } from "../ui/Select";
-import { SectionLabel } from "../ui/SectionLabel";
 import { Toggle } from "../ui/Toggle";
 import { normalizeUnlockBackdropStyle } from "../layout/UnlockBackdrop";
 type HideFromCaptureSetting = any; const HideFromCaptureSetting: any = undefined;
@@ -16,6 +14,7 @@ import { SettingRow, SettingsPane } from "./settingsLayout";
 import { ActionCard, isWindowsUserAgent } from "./settingsParts";
 import { UsageRecordingSetting } from "./UsageRecordingSetting";
 import { type UseSettingsReturn } from "../../hooks/useSettings";
+import { SettingsGroup } from "./SettingsGroup";
 
 /** O que `remembered_unlock_state` diz sobre a senha lembrada neste Windows. */
 interface RememberedUnlock {
@@ -101,7 +100,7 @@ export function PrivacyTab({
 
   return (
     <SettingsPane>
-      <SectionLabel>Hidden names</SectionLabel>
+      <SettingsGroup id="privacy-hidden-names" title={t("Hidden names")}>
       <NumberField
         label="Preview Letters"
         description="First letters kept visible while names are hidden; the rest turns into asterisks. 0 hides the whole name."
@@ -125,8 +124,8 @@ export function PrivacyTab({
         />
       ) : null}
 
-      <Divider />
-      <SectionLabel>Recordings and streams</SectionLabel>
+      </SettingsGroup>
+      <SettingsGroup id="privacy-recordings-and-streams" title={t("Recordings and streams")}>
       {IS_PRO_BUILD ? (
         <HideFromCaptureSetting s={s} />
       ) : (
@@ -137,12 +136,12 @@ export function PrivacyTab({
         />
       )}
 
-      <Divider />
-      <SectionLabel>Usage measurements</SectionLabel>
+      </SettingsGroup>
+      <SettingsGroup id="privacy-usage-measurements" title={t("Usage measurements")}>
       <UsageRecordingSetting s={s} />
 
-      <Divider />
-      <SectionLabel>Account file</SectionLabel>
+      </SettingsGroup>
+      <SettingsGroup id="privacy-account-file" title={t("Account file")}>
       <ActionCard
         title={t("Change account protection")}
         description={t("Encrypts your AccountData.json again with the method you pick.")}
@@ -156,8 +155,8 @@ export function PrivacyTab({
         onChange={(on) => s.setBool("General", "WarnOnCopyCredential", on)}
       />
 
-      <Divider />
-      <SectionLabel>Password screen</SectionLabel>
+      </SettingsGroup>
+      <SettingsGroup id="privacy-password-screen" title={t("Password screen")}>
       <Toggle
         label="Lock after inactivity"
         description={
@@ -215,6 +214,7 @@ export function PrivacyTab({
           />
         }
       />
+      </SettingsGroup>
     </SettingsPane>
   );
 }

@@ -156,10 +156,12 @@ fn versions_list_installed(
     Ok(installed_versions_view(catalog.list()))
 }
 
-/// O catálogo de builds do weao.xyz: `{ current, past, pastError?,
-/// catalogWarning? }`. A falha da passada só vira `pastError`; com o weao fora
-/// de alcance, a atual vem do clientsettings do Roblox e o erro do weao vira
-/// `catalogWarning`. Só falha quando nenhum dos dois responde.
+/// A lista de versões do Roblox: `{ current, past, pastError?,
+/// catalogWarning? }`. A build atual vem do clientsettings e a lista com
+/// número e data do DeployHistory.txt; build com o hash escondido pelo Roblox
+/// chega com `versionHash: null`. Sem o DeployHistory, só a atual e
+/// `pastError`; sem o clientsettings, só o histórico e `catalogWarning`. Só
+/// falha quando nenhum dos dois responde. Nunca fala com a lista de terceiros.
 #[tauri::command]
 async fn versions_list_remote() -> Result<serde_json::Value, String> {
     #[cfg(target_os = "windows")]
@@ -183,10 +185,28 @@ async fn versions_list_remote() -> Result<serde_json::Value, String> {
     }
 }
 
-/// Os executores do weao.xyz com a build do Roblox de cada um (ideia 75,
-/// 02/12/2026): a tela "My executor needs a specific version" deixa escolher
-/// o executor em vez de colar o hash. Fora do ar, erro: a tela fica com o
-/// campo de colar.
+/// Os hashes das builds antigas que o Roblox esconde, pela lista de
+/// terceiros. Só o botão "Load hashes of older builds" do Browse chama
+/// (decisão do dono, 09/12/2026): `[{ binaryType, versionHash,
+/// displayVersion, ... }]`, que a tela casa pelo número.
+#[tauri::command]
+async fn versions_third_party_hashes() -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let list = platform::windows::fetch_third_party_past_hashes().await?;
+        serde_json::to_value(list).map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("Available on Windows only".to_string())
+    }
+}
+
+/// Os executores da lista de terceiros com a build do Roblox de cada um
+/// (ideia 75, 02/12/2026): a tela "My executor needs a specific version" deixa
+/// escolher o executor em vez de colar o hash. Só quando a pessoa clica para
+/// carregar a lista (09/12/2026), nunca ao abrir a tela. Fora do ar, erro: a
+/// tela fica com o campo de colar.
 #[tauri::command]
 async fn versions_executor_list() -> Result<serde_json::Value, String> {
     #[cfg(target_os = "windows")]
@@ -269,7 +289,7 @@ fn versions_uninstall(
         let recorded = entry.as_ref().map(|e| e.install_path.as_str());
         if !platform::windows::uninstall_version_folder(recorded, &channel, &version_hash)? {
             eprintln!(
-                "The files of {version_id} were left in place: its folder is outside the app's Roblox versions folder."
+                "The files of {version_id} were left in place: its folder is outside the app's Roblox versions folder, or the Roblox website's Play button opens it and no other build could take its place."
             );
         }
     }

@@ -31,6 +31,12 @@ pub enum ServerPreference {
     Emptiest,
     /// Mais jogadores primeiro (sem contar os lotados).
     Fullest,
+    /// Menor ping primeiro (o `ping` que a lista de servidores traz). Sem
+    /// ping nenhum na resposta vira [`ServerPreference::BestFit`]: nunca falha.
+    LowestPing,
+    /// Equilíbrio entre ping baixo e servidor vazio (soma das duas posições).
+    /// Sem ping nenhum, também vira `BestFit`.
+    PingEmptiest,
 }
 
 impl ServerPreference {
@@ -41,7 +47,7 @@ impl ServerPreference {
     /// antes de chegar lá.
     pub fn sort_order(self) -> &'static str {
         match self {
-            ServerPreference::Fullest | ServerPreference::BestFit => "Desc",
+            ServerPreference::Fullest | ServerPreference::BestFit | ServerPreference::LowestPing => "Desc",
             _ => "Asc",
         }
     }
@@ -58,6 +64,8 @@ pub fn parse_server_preference(value: &str) -> ServerPreference {
         "random" | "shuffle" => ServerPreference::Random,
         "emptiest" | "empty" | "fewest" => ServerPreference::Emptiest,
         "fullest" | "full" | "most" => ServerPreference::Fullest,
+        "lowestping" | "ping" | "lowest-ping" => ServerPreference::LowestPing,
+        "pingemptiest" | "ping-emptiest" => ServerPreference::PingEmptiest,
         _ => ServerPreference::BestFit,
     }
 }
@@ -96,6 +104,60 @@ pub fn best_fit_score(server: &ServerData, accounts: usize) -> (i32, i32, i32) {
         // Não cabe: quem leva mais contas primeiro, depois o mais cheio.
         (1, -free, -server.playing)
     }
+}
+
+/// O ping que conta: só número positivo. A API manda `null` (ou 0) para
+/// servidor que ainda não mediu.
+fn usable_ping(server: &ServerData) -> Option<f64> {
+    server.ping.filter(|p| p.is_finite() && *p > 0.0)
+}
+
+/// Algum servidor que cabe o lote inteiro tem ping? Sem isso as preferências
+/// de ping viram `BestFit` (decisão: sem dado de ping, nunca falha o launch).
+pub fn has_ping_data(servers: &[ServerData], accounts: usize) -> bool {
+    let needed = accounts.max(1) as i32;
+    servers
+        .iter()
+        .any(|s| s.max_players > 0 && s.playing + needed <= s.max_players && usable_ping(s).is_some())
+}
+
+/// Ordena por ping: quem tem ping primeiro (menor antes), empate pelo
+/// encaixe; sem ping, pelo encaixe.
+fn sort_by_ping(candidates: &mut [&ServerData], accounts: usize) {
+    candidates.sort_by(|a, b| match (usable_ping(a), usable_ping(b)) {
+        (Some(x), Some(y)) => x
+            .total_cmp(&y)
+            .then_with(|| best_fit_score(a, accounts).cmp(&best_fit_score(b, accounts))),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => best_fit_score(a, accounts).cmp(&best_fit_score(b, accounts)),
+    });
+}
+
+/// "Melhor ping + mais vazio": nota = ping normalizado (0 = o menor da lista,
+/// 1 = o maior) + ocupação (`playing / maxPlayers`). Menor é melhor; empate vai
+/// para o ping menor. Quem não tem ping vem depois, do mais vazio para o mais
+/// cheio.
+fn sort_by_ping_and_emptiness(candidates: &mut Vec<&ServerData>) {
+    let (mut with_ping, mut without): (Vec<&ServerData>, Vec<&ServerData>) =
+        candidates.iter().copied().partition(|s| usable_ping(s).is_some());
+    let pings: Vec<f64> = with_ping.iter().filter_map(|s| usable_ping(s)).collect();
+    let low = pings.iter().copied().fold(f64::INFINITY, f64::min);
+    let high = pings.iter().copied().fold(0.0, f64::max);
+    let span = (high - low).max(1.0);
+    let score = |s: &ServerData| {
+        let ping = (usable_ping(s).unwrap_or(high) - low) / span;
+        let fill = f64::from(s.playing.max(0)) / f64::from(s.max_players.max(1));
+        ping + fill
+    };
+    with_ping.sort_by(|a, b| {
+        score(a)
+            .total_cmp(&score(b))
+            .then_with(|| usable_ping(a).unwrap_or(0.0).total_cmp(&usable_ping(b).unwrap_or(0.0)))
+    });
+    without.sort_by_key(|s| s.playing);
+    with_ping.extend(without);
+    *candidates = with_ping;
 }
 
 /// Servidores que cabem o lote inteiro, na ordem da preferência.
@@ -143,6 +205,14 @@ pub fn rank_servers(
         // (encher o servidor ou entrar num quase vazio), pior; empate vai para
         // o mais cheio, que é o servidor mais vivo.
         ServerPreference::BestFit => candidates.sort_by_key(|s| best_fit_score(s, accounts)),
+        // Ping: sem ping nenhum entre os que cabem, ordena como o Best fit.
+        ServerPreference::LowestPing | ServerPreference::PingEmptiest
+            if !candidates.iter().any(|s| usable_ping(s).is_some()) =>
+        {
+            candidates.sort_by_key(|s| best_fit_score(s, accounts))
+        }
+        ServerPreference::LowestPing => sort_by_ping(&mut candidates, accounts),
+        ServerPreference::PingEmptiest => sort_by_ping_and_emptiness(&mut candidates),
         // Aleatório e "não escolhe" mantêm a ordem da API; quem sorteia é
         // `pick_from_list`.
         ServerPreference::Random | ServerPreference::None => {}
@@ -255,6 +325,259 @@ pub async fn pick_server(
     Ok(picked_from(ranked[0], None, true))
 }
 
+// ---------------------------------------------------------------------------
+// Servidor do lote durante a fila (relato de 04/12/2026)
+// ---------------------------------------------------------------------------
+//
+// A escolha acima roda UMA vez, antes da fila. Um lote de 15 contas leva
+// minutos para abrir (intervalo anti-captcha + espera de entrar no jogo), e
+// nesse tempo estranhos entram no servidor: a partir da 6ª conta o cliente
+// abria num servidor lotado e ficava na tela de carregamento. E quando nenhum
+// servidor cabia o lote inteiro, todas iam para o que tinha mais vagas, mesmo
+// sem caber.
+//
+// Agora a fila confere, antes de cada conta depois da primeira, se o servidor
+// do lote ainda leva esta conta com a folga. A conta das vagas é dupla:
+// - um **orçamento local** (vagas na hora da escolha menos as contas já
+//   mandadas): a lista do Roblox demora a mostrar as nossas contas entrando,
+//   então ela sozinha diria que ainda há vaga;
+// - a **lista nova** só pode baixar esse orçamento (estranhos entraram), nunca
+//   subir. Servidor que **comprovadamente** sumiu da lista (ela vem sem os
+//   lotados) conta como cheio; "não apareceu nas páginas lidas" sem prova é
+//   desconhecido e vale só o orçamento local (senão um lote que cabe era
+//   dividido à toa: o servidor muda de página conforme as contas entram).
+// Sem vaga, escolhe outro servidor para as contas que faltam, com a mesma
+// preferência. Isso também divide o lote quando nada cabe inteiro: enche o
+// melhor servidor até a folga e passa para outro.
+
+/// Teto da leitura de conferência (todas as páginas juntas). Passou disso, a
+/// conta entra sem Job ID e o Roblox escolhe: a conferência nunca segura o
+/// launch (regra nº 1).
+pub const BATCH_RECHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(6);
+
+/// Margem para gente que saiu do servidor: na lista `Desc`, só depois de
+/// passar por servidores com menos jogadores do que o atual tinha (menos
+/// esta margem) dá para dizer que ele não está na lista.
+const ABSENCE_MARGIN: i32 = 2;
+
+/// Páginas da conferência na ordem `Asc` (Emptiest, Random, Ping + mais
+/// vazio): lá não há como provar que o servidor sumiu antes de a lista
+/// acabar, então ler mais só serve para achá-lo. Na `Desc`, até
+/// [`BEST_FIT_MAX_PAGES`].
+const ASC_RECHECK_PAGES: usize = 2;
+
+/// O servidor que um lote está usando e quantas contas ainda cabem nele
+/// deixando a folga.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatchServer {
+    pub job_id: String,
+    pub seats_left: i32,
+    /// Jogadores que a escolha ou a lista mostraram por último (sem contar as
+    /// contas que mandamos e a lista ainda não mostrou). 0 = desconhecido.
+    pub seen_playing: i32,
+}
+
+impl BatchServer {
+    /// Estado inicial a partir de um servidor escolhido. Nunca menos de uma
+    /// vaga (quem escolheu o servidor já mandou ao menos uma conta para ele);
+    /// sem tamanho conhecido, quem decide é a lista da próxima conferência.
+    pub fn from_pick(job_id: &str, playing: i32, max_players: i32) -> Self {
+        let seats_left = if max_players > 0 {
+            (max_players - playing.max(0) - FREE_SEAT_BUFFER).max(1)
+        } else {
+            i32::MAX
+        };
+        Self { job_id: job_id.to_string(), seats_left, seen_playing: playing.max(0) }
+    }
+
+    /// Tamanho do servidor desconhecido (a escolha veio sem `max_players`):
+    /// `seats_left` começa em `i32::MAX` e só desce de um em um, então não é
+    /// uma conta de vagas de verdade.
+    pub fn size_unknown(&self) -> bool {
+        self.seats_left > i32::MAX / 2
+    }
+
+    /// Uma conta foi mandada para este servidor.
+    pub fn take_seat(&mut self) {
+        self.seats_left = self.seats_left.saturating_sub(1);
+    }
+}
+
+/// Vagas que a lista mostra para um servidor, já descontada a folga.
+fn listed_seats(server: &ServerData) -> i32 {
+    if server.max_players <= 0 {
+        return 0;
+    }
+    server.max_players - server.playing.max(0) - FREE_SEAT_BUFFER
+}
+
+/// O que a conferência leu: os servidores e se a lista acabou (sem próxima
+/// página), o que prova que quem não apareceu está lotado.
+#[derive(Debug, Clone, Default)]
+pub struct RecheckRead {
+    pub servers: Vec<ServerData>,
+    pub exhausted: bool,
+}
+
+/// O servidor atual não está na lista **e** a leitura prova isso: a lista
+/// acabou, ou (na ordem `Desc`) ela já passou por servidores com menos
+/// jogadores do que ele tinha.
+fn absence_proven(servers: &[ServerData], exhausted: bool, current: &BatchServer, preference: ServerPreference) -> bool {
+    if servers.iter().any(|s| s.id == current.job_id) {
+        return false;
+    }
+    if exhausted {
+        return true;
+    }
+    preference.sort_order() == "Desc"
+        && current.seen_playing > 0
+        && servers.iter().any(|s| s.max_players > 0 && s.playing < current.seen_playing - ABSENCE_MARGIN)
+}
+
+/// O que fazer com a próxima conta do lote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BatchServerStep {
+    /// O servidor ainda leva esta conta; vem o estado atualizado (orçamento
+    /// antes de a conta entrar).
+    Keep(BatchServer),
+    /// Sem vaga: este é o servidor novo para as contas que faltam.
+    Repick(BatchServer),
+    /// Nenhum servidor com vaga e folga na lista: a conta entra sem Job ID.
+    NoRoom,
+}
+
+/// Decide o servidor da próxima conta a partir da lista recém-lida. Puro.
+///
+/// `remaining` conta esta conta e as do lote que ainda esperam a vez: é para
+/// elas que o servidor novo é escolhido. `used` são os servidores que o lote
+/// já encheu: a lista atrasada ainda os mostra com vaga, e voltar para eles
+/// lotaria o servidor (achado pelo teste de 15 contas).
+pub fn next_batch_server(
+    current: &BatchServer,
+    read: &RecheckRead,
+    preference: ServerPreference,
+    remaining: usize,
+    used: &[String],
+    nanos: u128,
+) -> BatchServerStep {
+    let fresh = &read.servers;
+    let mut updated = current.clone();
+    match fresh.iter().find(|s| s.id == current.job_id) {
+        Some(listed) => {
+            updated.seats_left = current.seats_left.min(listed_seats(listed));
+            updated.seen_playing = current.seen_playing.max(listed.playing);
+        }
+        // Comprovadamente fora da lista (que vem sem os lotados): cheio.
+        None if absence_proven(fresh, read.exhausted, current, preference) => updated.seats_left = 0,
+        // Não apareceu nas páginas lidas, sem prova: vale o orçamento local.
+        None => {}
+    }
+    if updated.seats_left >= 1 {
+        return BatchServerStep::Keep(updated);
+    }
+
+    // Servidor novo: só quem leva ao menos uma conta deixando a folga. Um
+    // servidor com uma vaga só lotaria na hora; aí é melhor o Roblox escolher.
+    let candidates: Vec<ServerData> = fresh
+        .iter()
+        .filter(|s| {
+            s.id != current.job_id && !used.contains(&s.id) && !s.id.trim().is_empty() && listed_seats(s) >= 1
+        })
+        .cloned()
+        .collect();
+    let ranked = rank_servers(&candidates, preference, remaining.max(1));
+    if ranked.is_empty() {
+        return BatchServerStep::NoRoom;
+    }
+    let chosen = match preference {
+        ServerPreference::Random | ServerPreference::None => ranked[(nanos as usize) % ranked.len()],
+        _ => ranked[0],
+    };
+    BatchServerStep::Repick(BatchServer::from_pick(&chosen.id, chosen.playing, chosen.max_players))
+}
+
+/// A lista lida até aqui já basta para decidir? Para quando o servidor atual
+/// aparece e ainda leva a conta, ou quando ele está cheio (visto cheio, sem
+/// orçamento, ou comprovadamente fora da lista) e já há outro que cabe as
+/// contas que faltam.
+pub fn recheck_list_is_enough(
+    servers: &[ServerData],
+    current: &BatchServer,
+    remaining: usize,
+    preference: ServerPreference,
+) -> bool {
+    let listed = servers.iter().find(|s| s.id == current.job_id);
+    if listed.is_some_and(|s| current.seats_left.min(listed_seats(s)) >= 1) {
+        return true;
+    }
+    let full = listed.is_some() || current.seats_left < 1 || absence_proven(servers, false, current, preference);
+    full && servers
+        .iter()
+        .any(|s| s.id != current.job_id && fits_with_buffer(s, remaining.max(1)))
+}
+
+/// Lê a lista pública para conferir o servidor do lote (sem refresh de
+/// sessão: é leitura opcional). Pagina na ordem da preferência até
+/// [`recheck_list_is_enough`] ou o limite de páginas da ordem.
+pub async fn fetch_batch_recheck(
+    place_id: i64,
+    security_token: Option<&str>,
+    preference: ServerPreference,
+    current: &BatchServer,
+    remaining: usize,
+) -> Result<RecheckRead, String> {
+    let max_pages = if preference.sort_order() == "Desc" { BEST_FIT_MAX_PAGES } else { ASC_RECHECK_PAGES };
+    let mut read = RecheckRead::default();
+    let mut cursor: Option<String> = None;
+    for _ in 0..max_pages {
+        let page = get_servers_page(
+            place_id,
+            "Public",
+            cursor.as_deref(),
+            security_token,
+            preference.sort_order(),
+            true,
+        )
+        .await?;
+        let next = page.next_page_cursor.clone();
+        for server in page.data {
+            if !server.id.trim().is_empty() && !read.servers.iter().any(|s| s.id == server.id) {
+                read.servers.push(server);
+            }
+        }
+        match next {
+            Some(c) if !c.trim().is_empty() => cursor = Some(c),
+            _ => {
+                read.exhausted = true;
+                break;
+            }
+        }
+        if recheck_list_is_enough(&read.servers, current, remaining, preference) {
+            break;
+        }
+    }
+    Ok(read)
+}
+
+/// Conferência completa com teto de tempo: lê a lista e decide. Erro (rede,
+/// 429, teto estourado) volta como `Err` e quem chama entra sem Job ID.
+pub async fn recheck_batch_server(
+    place_id: i64,
+    security_token: Option<&str>,
+    preference: ServerPreference,
+    current: &BatchServer,
+    remaining: usize,
+    used: &[String],
+    timeout: std::time::Duration,
+) -> Result<BatchServerStep, String> {
+    let read = fetch_batch_recheck(place_id, security_token, preference, current, remaining);
+    let read = match tokio::time::timeout(timeout, read).await {
+        Ok(result) => result?,
+        Err(_) => return Err(format!("no answer in {} s", timeout.as_secs().max(1))),
+    };
+    Ok(next_batch_server(current, &read, preference, remaining, used, server_draw_entropy()))
+}
+
 /// Páginas que a busca do "melhor encaixe" percorre antes de desistir.
 pub const BEST_FIT_MAX_PAGES: usize = 6;
 
@@ -275,11 +598,27 @@ pub async fn collect_servers_for(
     accounts: usize,
     max_pages: usize,
 ) -> Result<Vec<ServerData>, String> {
-    let pages = if preference == ServerPreference::BestFit {
-        max_pages.clamp(1, BEST_FIT_MAX_PAGES)
-    } else {
-        1
-    };
+    let all = collect_pages(place_id, security_token, preference, accounts, max_pages).await?;
+    // "Ping + mais vazio" pede a lista `Asc` (uma página). Sem ping nela, a
+    // escolha vira Best fit — e o Best fit precisa da coleta dele (`Desc`,
+    // várias páginas), senão ranquearia os servidores errados.
+    if preference == ServerPreference::PingEmptiest && !has_ping_data(&all, accounts) {
+        return collect_pages(place_id, security_token, ServerPreference::BestFit, accounts, max_pages).await;
+    }
+    Ok(all)
+}
+
+/// Coleta paginada: o Best fit e o menor ping descem as páginas até achar
+/// onde o lote cabe com folga; as outras pedem uma página só.
+async fn collect_pages(
+    place_id: i64,
+    security_token: Option<&str>,
+    preference: ServerPreference,
+    accounts: usize,
+    max_pages: usize,
+) -> Result<Vec<ServerData>, String> {
+    let paged = matches!(preference, ServerPreference::BestFit | ServerPreference::LowestPing);
+    let pages = if paged { max_pages.clamp(1, BEST_FIT_MAX_PAGES) } else { 1 };
 
     let mut all: Vec<ServerData> = Vec::new();
     let mut cursor: Option<String> = None;
@@ -303,7 +642,7 @@ pub async fn collect_servers_for(
             }
         }
 
-        if preference != ServerPreference::BestFit {
+        if !paged {
             break;
         }
         if all.iter().any(|s| fits_with_buffer(s, accounts)) {
@@ -632,6 +971,338 @@ mod server_preference_tests {
             .collect();
         assert_eq!(ids, vec!["c", "a", "b"]);
     }
+
+    fn pinged(id: &str, playing: i32, max_players: i32, ping: f64) -> ServerData {
+        ServerData { ping: Some(ping), ..server(id, playing, max_players) }
+    }
+
+    #[test]
+    fn the_ping_preferences_are_parsed_from_the_ui_text() {
+        assert_eq!(parse_server_preference("lowestping"), ServerPreference::LowestPing);
+        assert_eq!(parse_server_preference("ping"), ServerPreference::LowestPing);
+        assert_eq!(parse_server_preference("pingemptiest"), ServerPreference::PingEmptiest);
+    }
+
+    #[test]
+    fn lowest_ping_puts_the_fastest_server_that_fits_on_top() {
+        let servers = vec![
+            pinged("lento", 10, 30, 180.0),
+            pinged("rapido", 20, 30, 40.0),
+            pinged("rapido-cheio", 29, 30, 10.0),
+            pinged("medio", 5, 30, 90.0),
+        ];
+        let ids: Vec<&str> = rank_servers(&servers, ServerPreference::LowestPing, 2)
+            .into_iter()
+            .map(|s| s.id.as_str())
+            .collect();
+        // O de 10 ms não cabe as 2 contas: fica de fora (a regra de vaga vale).
+        assert_eq!(ids, vec!["rapido", "medio", "lento"]);
+    }
+
+    #[test]
+    fn a_server_without_ping_goes_after_the_ones_with_ping() {
+        let servers = vec![server("sem-ping", 10, 30), pinged("com-ping", 10, 30, 300.0)];
+        let ids: Vec<&str> = rank_servers(&servers, ServerPreference::LowestPing, 1)
+            .into_iter()
+            .map(|s| s.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["com-ping", "sem-ping"]);
+    }
+
+    #[test]
+    fn without_any_ping_the_ping_preferences_rank_like_best_fit() {
+        let servers = vec![server("a", 2, 30), server("b", 26, 30), server("c", 15, 30)];
+        let best: Vec<&str> =
+            rank_servers(&servers, ServerPreference::BestFit, 3).into_iter().map(|s| s.id.as_str()).collect();
+        for pref in [ServerPreference::LowestPing, ServerPreference::PingEmptiest] {
+            let ids: Vec<&str> = rank_servers(&servers, pref, 3).into_iter().map(|s| s.id.as_str()).collect();
+            assert_eq!(ids, best, "{pref:?}");
+            assert!(!has_ping_data(&servers, 3));
+        }
+    }
+
+    #[test]
+    fn a_zero_ping_is_no_ping_data() {
+        let servers = vec![pinged("zero", 3, 30, 0.0)];
+        assert!(!has_ping_data(&servers, 1));
+        assert!(has_ping_data(&[pinged("ok", 3, 30, 50.0)], 1));
+    }
+
+    #[test]
+    fn best_ping_plus_emptiest_balances_both() {
+        let servers = vec![
+            // Mais vazio, mas o ping é o pior.
+            pinged("vazio-lento", 1, 30, 400.0),
+            // Ping ótimo, mas cheio.
+            pinged("cheio-rapido", 26, 30, 20.0),
+            // Segundo em ping e segundo em vazio: o melhor equilíbrio.
+            pinged("equilibrado", 4, 30, 35.0),
+        ];
+        let ranked = rank_servers(&servers, ServerPreference::PingEmptiest, 1);
+        assert_eq!(ranked[0].id, "equilibrado");
+    }
+
+    #[test]
+    fn ping_preferences_never_leave_the_batch_without_room() {
+        // Nenhum cabe as 6 contas: vale o ramo de "alguma vaga", como antes.
+        let servers = vec![pinged("a", 27, 30, 10.0), pinged("b", 25, 30, 300.0)];
+        let ranked = rank_servers(&servers, ServerPreference::LowestPing, 6);
+        assert_eq!(ranked[0].id, "b", "quem leva mais contas vem primeiro");
+    }
+}
+
+/// Servidor do lote durante a fila: orçamento de vagas, troca de servidor
+/// quando enche e divisão do lote quando nada cabe inteiro (relato de
+/// 04/12/2026: "a partir da 6ª conta o jogo não carrega").
+#[cfg(test)]
+mod batch_server_tests {
+    use super::*;
+
+    fn server(id: &str, playing: i32, max_players: i32) -> ServerData {
+        ServerData {
+            id: id.to_string(),
+            max_players,
+            playing,
+            player_tokens: Vec::new(),
+            fps: 60.0,
+            ping: None,
+            name: None,
+            vip_server_id: None,
+            access_code: None,
+        }
+    }
+
+    fn batch(job: &str, seats_left: i32, seen_playing: i32) -> BatchServer {
+        BatchServer { job_id: job.into(), seats_left, seen_playing }
+    }
+
+    /// Lista lida até o fim (sem próxima página).
+    fn whole(servers: Vec<ServerData>) -> RecheckRead {
+        RecheckRead { servers, exhausted: true }
+    }
+
+    /// Só parte da lista (há mais páginas que não foram lidas).
+    fn partial(servers: Vec<ServerData>) -> RecheckRead {
+        RecheckRead { servers, exhausted: false }
+    }
+
+    /// Roda um lote de `size` contas como a fila faz: a primeira vai para o
+    /// servidor escolhido, as outras passam pela conferência com `fresh_for`
+    /// (a lista que o Roblox devolveria antes da conta `i`). Devolve o Job ID
+    /// de cada conta ("" = sem Job ID).
+    fn run_batch(
+        size: usize,
+        first: &ServerData,
+        preference: ServerPreference,
+        fresh_for: impl Fn(usize) -> RecheckRead,
+    ) -> Vec<String> {
+        let mut current = BatchServer::from_pick(&first.id, first.playing, first.max_players);
+        current.take_seat();
+        let mut jobs = vec![first.id.clone()];
+        let mut used: Vec<String> = Vec::new();
+        for i in 1..size {
+            let remaining = size - i;
+            match next_batch_server(&current, &fresh_for(i), preference, remaining, &used, 0) {
+                BatchServerStep::Keep(kept) => {
+                    current = kept;
+                    current.take_seat();
+                    jobs.push(current.job_id.clone());
+                }
+                BatchServerStep::Repick(next) => {
+                    used.push(current.job_id.clone());
+                    current = next;
+                    current.take_seat();
+                    jobs.push(current.job_id.clone());
+                }
+                BatchServerStep::NoRoom => jobs.push(String::new()),
+            }
+        }
+        jobs
+    }
+
+    fn count(jobs: &[String], id: &str) -> usize {
+        jobs.iter().filter(|j| j.as_str() == id).count()
+    }
+
+    /// O caso do relato: 15 contas, servidores de 20 com 15 a 19 jogadores. O
+    /// melhor tem 5 vagas. Antes as 15 iam para ele (10 ficavam carregando);
+    /// agora ele leva 4 (as 5 vagas menos a folga) e o resto vai para outros.
+    #[test]
+    fn a_batch_that_fits_nowhere_is_split_instead_of_overfilling_one_server() {
+        let servers: Vec<ServerData> =
+            (0..600).map(|i| server(&format!("s{i}"), 15 + (i % 5) as i32, 20)).collect();
+        let ranked = rank_servers(&servers, ServerPreference::BestFit, 15);
+        let first = ranked[0].clone();
+        assert_eq!(first.max_players - first.playing, 5, "a escolha de hoje: o de mais vagas");
+
+        let jobs = run_batch(15, &first, ServerPreference::BestFit, |_| whole(servers.clone()));
+        assert_eq!(jobs.len(), 15);
+        assert!(jobs.iter().all(|j| !j.is_empty()), "há vaga de sobra no jogo: {jobs:?}");
+        for job in jobs.iter().collect::<std::collections::HashSet<_>>() {
+            let s = servers.iter().find(|s| &s.id == job).unwrap();
+            let free = (s.max_players - s.playing) as usize;
+            assert!(
+                count(&jobs, job) < free,
+                "{job} tinha {free} vagas e recebeu {} contas: sem a folga",
+                count(&jobs, job)
+            );
+        }
+    }
+
+    /// A lista do Roblox demora a mostrar as nossas contas entrando: a lista
+    /// velha diz que ainda há vaga, mas o orçamento local sabe que não há.
+    #[test]
+    fn a_stale_list_never_raises_the_seat_budget() {
+        let picked = server("a", 10, 15); // 5 vagas, 4 com a folga
+        let other = server("b", 5, 15);
+        let jobs = run_batch(6, &picked, ServerPreference::BestFit, |_| whole(vec![picked.clone(), other.clone()]));
+        assert_eq!(count(&jobs, "a"), 4, "{jobs:?}");
+        assert_eq!(count(&jobs, "b"), 2, "{jobs:?}");
+    }
+
+    /// Um lote que cabe fica junto mesmo quando a conferência não acha o
+    /// servidor nas páginas lidas (ele muda de página conforme as contas
+    /// entram): sem prova de que sumiu, vale o orçamento local.
+    #[test]
+    fn a_batch_that_fits_stays_together_when_the_server_is_off_the_pages_read() {
+        let picked = server("alvo", 8, 20); // 12 vagas, 11 com a folga
+        let jobs = run_batch(10, &picked, ServerPreference::BestFit, |_| {
+            partial(vec![server("cheio-1", 19, 20), server("cheio-2", 18, 20), server("cabe", 9, 20)])
+        });
+        assert!(jobs.iter().all(|j| j == "alvo"), "{jobs:?}");
+        let emptiest = run_batch(5, &server("vazio", 1, 20), ServerPreference::Emptiest, |_| {
+            partial(vec![server("v0", 0, 20), server("v1", 0, 20)])
+        });
+        assert!(emptiest.iter().all(|j| j == "vazio"), "{emptiest:?}");
+    }
+
+    /// Um servidor que o lote já encheu não volta: a lista atrasada ainda o
+    /// mostra com vaga.
+    #[test]
+    fn a_server_the_batch_already_filled_is_not_picked_again() {
+        let current = batch("b", 0, 10);
+        let fresh = whole(vec![server("a", 10, 15), server("b", 10, 15), server("c", 2, 15)]);
+        assert!(matches!(
+            next_batch_server(&current, &fresh, ServerPreference::BestFit, 3, &["a".to_string()], 0),
+            BatchServerStep::Repick(next) if next.job_id == "c"
+        ));
+    }
+
+    /// Estranhos enchem o servidor durante a fila: a lista mostra menos vagas
+    /// e a próxima conta vai para outro servidor.
+    #[test]
+    fn strangers_filling_the_server_move_the_rest_of_the_batch() {
+        let current = batch("a", 3, 10);
+        let fresh = partial(vec![server("a", 14, 15), server("b", 2, 15)]);
+        match next_batch_server(&current, &fresh, ServerPreference::BestFit, 3, &[], 0) {
+            BatchServerStep::Repick(next) => {
+                assert_eq!(next.job_id, "b");
+                assert_eq!(next.seats_left, 12);
+            }
+            other => panic!("esperava troca, veio {other:?}"),
+        }
+    }
+
+    /// A lista vem sem os lotados (`excludeFullGames`): sumiu **com prova**
+    /// = cheio. Prova: a lista acabou, ou (Desc) ela já desceu abaixo dos
+    /// jogadores que o servidor tinha.
+    #[test]
+    fn a_server_proven_missing_from_the_list_counts_as_full() {
+        let current = batch("a", 5, 12);
+        let ended = whole(vec![server("b", 3, 15)]);
+        assert!(matches!(
+            next_batch_server(&current, &ended, ServerPreference::BestFit, 2, &[], 0),
+            BatchServerStep::Repick(next) if next.job_id == "b"
+        ));
+        // Desc já passou por um servidor com 3 jogadores (o atual tinha 12).
+        let passed = partial(vec![server("x", 14, 15), server("b", 3, 15)]);
+        assert!(matches!(
+            next_batch_server(&current, &passed, ServerPreference::BestFit, 2, &[], 0),
+            BatchServerStep::Repick(next) if next.job_id == "b"
+        ));
+        // Desc ainda não chegou na faixa dele: desconhecido, fica.
+        let above = partial(vec![server("x", 14, 15), server("y", 13, 15)]);
+        assert!(matches!(
+            next_batch_server(&current, &above, ServerPreference::BestFit, 2, &[], 0),
+            BatchServerStep::Keep(kept) if kept.job_id == "a" && kept.seats_left == 5
+        ));
+        // Asc nunca prova sumiço antes de a lista acabar.
+        let asc = partial(vec![server("v", 0, 15)]);
+        assert!(matches!(
+            next_batch_server(&current, &asc, ServerPreference::Emptiest, 2, &[], 0),
+            BatchServerStep::Keep(_)
+        ));
+    }
+
+    #[test]
+    fn a_server_with_room_is_kept_with_the_lower_budget() {
+        let current = batch("a", 5, 10);
+        // A lista mostra 3 vagas (2 com a folga): o orçamento cai para 2.
+        let fresh = partial(vec![server("a", 12, 15)]);
+        assert_eq!(
+            next_batch_server(&current, &fresh, ServerPreference::BestFit, 4, &[], 0),
+            BatchServerStep::Keep(batch("a", 2, 12))
+        );
+    }
+
+    /// Nenhum outro servidor leva uma conta com a folga: a conta entra sem
+    /// Job ID (o Roblox escolhe), nunca num servidor que lota na hora.
+    #[test]
+    fn no_server_with_a_spare_seat_means_no_job_id() {
+        let current = batch("a", 0, 14);
+        let fresh = whole(vec![server("a", 14, 15), server("b", 14, 15), server("c", 15, 15)]);
+        assert_eq!(
+            next_batch_server(&current, &fresh, ServerPreference::BestFit, 3, &[], 0),
+            BatchServerStep::NoRoom
+        );
+        assert_eq!(
+            next_batch_server(&current, &whole(Vec::new()), ServerPreference::BestFit, 3, &[], 0),
+            BatchServerStep::NoRoom
+        );
+    }
+
+    /// O servidor novo segue a mesma preferência, para as contas que faltam.
+    #[test]
+    fn the_new_server_follows_the_same_preference() {
+        let current = batch("a", 0, 14);
+        let fresh = whole(vec![server("a", 14, 15), server("cheio", 10, 15), server("vazio", 1, 15)]);
+        let pick = |p| match next_batch_server(&current, &fresh, p, 3, &[], 0) {
+            BatchServerStep::Repick(next) => next.job_id,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(pick(ServerPreference::Emptiest), "vazio");
+        assert_eq!(pick(ServerPreference::BestFit), "cheio");
+    }
+
+    #[test]
+    fn the_first_pick_always_takes_at_least_one_account() {
+        assert_eq!(BatchServer::from_pick("a", 14, 15).seats_left, 1);
+        assert_eq!(BatchServer::from_pick("a", 10, 15), batch("a", 4, 10));
+        // Sem tamanho: quem decide é a lista da próxima conferência.
+        let unknown = BatchServer::from_pick("a", 0, 0);
+        assert_eq!(unknown.seats_left, i32::MAX);
+        let fresh = partial(vec![server("a", 13, 15)]);
+        assert!(matches!(
+            next_batch_server(&unknown, &fresh, ServerPreference::BestFit, 2, &[], 0),
+            BatchServerStep::Keep(kept) if kept.seats_left == 1
+        ));
+    }
+
+    #[test]
+    fn the_recheck_stops_reading_pages_as_soon_as_it_can_decide() {
+        let bf = ServerPreference::BestFit;
+        let current = batch("a", 3, 10);
+        assert!(recheck_list_is_enough(&[server("a", 10, 15)], &current, 3, bf));
+        // O atual cheio e outro que cabe: decide.
+        assert!(recheck_list_is_enough(&[server("a", 14, 15), server("b", 5, 15)], &current, 3, bf));
+        // O atual não apareceu e a lista Desc ainda não chegou na faixa dele:
+        // segue lendo, mesmo havendo outro que cabe.
+        assert!(!recheck_list_is_enough(&[server("x", 14, 15), server("b", 9, 15)], &current, 3, bf));
+        // Já desceu abaixo dele (sumiu = cheio) e há outro que cabe: decide.
+        assert!(recheck_list_is_enough(&[server("x", 14, 15), server("b", 5, 15)], &current, 3, bf));
+        // Nada que caiba: segue lendo.
+        assert!(!recheck_list_is_enough(&[server("a", 14, 15)], &current, 3, bf));
+    }
 }
 
 /// `pick_server` contra o mock: ordenação vinda da API, filtro de região e o
@@ -851,6 +1522,160 @@ mod server_pick_http_tests {
         assert_eq!(picked.playing, 7);
     }
 
+    /// Conferência do servidor do lote contra o mock: a lista mostra o atual
+    /// cheio e a próxima conta vai para outro.
+    #[tokio::test]
+    async fn the_batch_recheck_moves_on_when_the_list_shows_the_server_full() {
+        mount_servers(7301, "Desc", vec![server_json("atual", 14, 15), server_json("outro", 5, 15)]).await;
+        let current = BatchServer { job_id: "atual".into(), seats_left: 3, seen_playing: 10 };
+        let step = recheck_batch_server(
+            7301,
+            None,
+            ServerPreference::BestFit,
+            &current,
+            3,
+            &[],
+            std::time::Duration::from_secs(5),
+        )
+        .await
+        .expect("leitura");
+        assert!(matches!(step, BatchServerStep::Repick(ref next) if next.job_id == "outro"), "{step:?}");
+    }
+
+    /// Lista paginada daquele place: `pages[0]` sem cursor, `pages[i]` com o
+    /// cursor `p{i}`; a última página volta sem próximo cursor.
+    async fn mount_pages(place_id: i64, sort_order: &str, pages: Vec<Vec<serde_json::Value>>) {
+        let server = mock_server().await;
+        let route = mock_path("games", &format!("/v1/games/{}/servers/Public", place_id));
+        let total = pages.len();
+        for (i, data) in pages.into_iter().enumerate() {
+            let next = if i + 1 < total { serde_json::json!(format!("p{}", i + 1)) } else { serde_json::Value::Null };
+            let body = serde_json::json!({ "data": data, "nextPageCursor": next });
+            let mock = Mock::given(method("GET")).and(path(route.clone())).and(query_param("sortOrder", sort_order));
+            if i == 0 {
+                mock.and(|req: &wiremock::Request| !req.url.query_pairs().any(|(k, _)| k == "cursor"))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                    .mount(server)
+                    .await;
+            } else {
+                mock.and(query_param("cursor", format!("p{i}").as_str()))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                    .mount(server)
+                    .await;
+            }
+        }
+    }
+
+    async fn recheck(place_id: i64, preference: ServerPreference, current: &BatchServer, remaining: usize) -> BatchServerStep {
+        recheck_batch_server(place_id, None, preference, current, remaining, &[], std::time::Duration::from_secs(5))
+            .await
+            .expect("leitura")
+    }
+
+    /// Best fit (Desc) num jogo popular: com uma conta a menos, um servidor
+    /// que cabe aparece antes do nosso, na página 2. A leitura não pode parar
+    /// ali e concluir que o nosso sumiu: ele está na página 3, com vaga.
+    #[tokio::test]
+    async fn a_desc_recheck_keeps_reading_until_it_finds_the_batch_server() {
+        mount_pages(
+            7311,
+            "Desc",
+            vec![
+                vec![server_json("c1", 20, 21), server_json("c2", 19, 20)],
+                vec![server_json("c3", 17, 20), server_json("cabe", 14, 20)],
+                vec![server_json("atual", 13, 20), server_json("vazio", 2, 20)],
+            ],
+        )
+        .await;
+        let current = BatchServer { job_id: "atual".into(), seats_left: 4, seen_playing: 13 };
+        let step = recheck(7311, ServerPreference::BestFit, &current, 4).await;
+        assert!(matches!(step, BatchServerStep::Keep(ref kept) if kept.job_id == "atual"), "{step:?}");
+    }
+
+    /// Emptiest (Asc): conforme as contas entram, o nosso servidor desce para
+    /// páginas depois das de servidores vazios. Não achar não prova que
+    /// encheu: vale o orçamento local e o lote fica junto.
+    #[tokio::test]
+    async fn an_asc_recheck_that_does_not_find_the_server_keeps_the_batch_together() {
+        mount_pages(
+            7312,
+            "Asc",
+            vec![
+                vec![server_json("v1", 0, 20), server_json("v2", 1, 20)],
+                vec![server_json("v3", 1, 20), server_json("v4", 2, 20)],
+                vec![server_json("atual", 6, 20)],
+            ],
+        )
+        .await;
+        let current = BatchServer { job_id: "atual".into(), seats_left: 10, seen_playing: 3 };
+        let step = recheck(7312, ServerPreference::Emptiest, &current, 5).await;
+        assert!(matches!(step, BatchServerStep::Keep(ref kept) if kept.job_id == "atual"), "{step:?}");
+    }
+
+    /// O caso de verdade de "encheu": na lista Desc o nosso servidor não
+    /// aparece e ela já desceu para servidores com menos jogadores do que ele
+    /// tinha. Lotado (a lista vem sem os lotados): troca.
+    #[tokio::test]
+    async fn a_desc_recheck_that_passed_the_server_moves_the_batch() {
+        mount_pages(
+            7313,
+            "Desc",
+            vec![
+                vec![server_json("c1", 19, 20), server_json("c2", 18, 20)],
+                vec![server_json("outro", 9, 20), server_json("vazio", 2, 20)],
+                vec![server_json("v", 1, 20)],
+            ],
+        )
+        .await;
+        let current = BatchServer { job_id: "atual".into(), seats_left: 4, seen_playing: 15 };
+        let step = recheck(7313, ServerPreference::BestFit, &current, 3).await;
+        assert!(matches!(step, BatchServerStep::Repick(ref next) if next.job_id == "outro"), "{step:?}");
+    }
+
+    /// Erro da lista vira `Err` (quem chama entra sem Job ID), nunca pânico
+    /// nem espera.
+    #[tokio::test]
+    async fn a_failed_batch_recheck_is_an_error_for_the_caller_to_skip() {
+        Mock::given(method("GET"))
+            .and(path(mock_path("games", "/v1/games/7302/servers/Public")))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(mock_server().await)
+            .await;
+        let current = BatchServer { job_id: "atual".into(), seats_left: 3, seen_playing: 10 };
+        let result =
+            recheck_batch_server(7302, None, ServerPreference::BestFit, &current, 3, &[], std::time::Duration::from_secs(5))
+                .await;
+        assert!(result.is_err(), "{result:?}");
+    }
+
+    /// A conferência tem teto: resposta lenta não segura o launch.
+    #[tokio::test]
+    async fn a_slow_batch_recheck_gives_up_at_the_timeout() {
+        Mock::given(method("GET"))
+            .and(path(mock_path("games", "/v1/games/7303/servers/Public")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "data": [server_json("atual", 1, 15)], "nextPageCursor": null }))
+                    .set_delay(std::time::Duration::from_secs(5)),
+            )
+            .mount(mock_server().await)
+            .await;
+        let current = BatchServer { job_id: "atual".into(), seats_left: 3, seen_playing: 10 };
+        let started = std::time::Instant::now();
+        let result = recheck_batch_server(
+            7303,
+            None,
+            ServerPreference::BestFit,
+            &current,
+            3,
+            &[],
+            std::time::Duration::from_millis(300),
+        )
+        .await;
+        assert!(result.is_err(), "{result:?}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(3), "esperou {:?}", started.elapsed());
+    }
+
     #[tokio::test]
     async fn a_place_without_room_is_an_error_instead_of_a_silent_launch() {
         mount_csrf("pick-vazio", "csrf-pick-vazio").await;
@@ -860,5 +1685,37 @@ mod server_pick_http_tests {
             .await
             .unwrap_err();
         assert_eq!(err, "No public server with room was found");
+    }
+
+    fn pinged_json(id: &str, playing: i32, max_players: i32, ping: f64) -> serde_json::Value {
+        serde_json::json!({ "id": id, "playing": playing, "maxPlayers": max_players, "ping": ping })
+    }
+
+    #[tokio::test]
+    async fn lowest_ping_picks_the_fastest_server() {
+        mount_csrf("pick-ping", "csrf-pick-ping").await;
+        mount_servers(
+            7201,
+            "Desc",
+            vec![pinged_json("lento", 20, 30, 200.0), pinged_json("rapido", 18, 30, 30.0)],
+        )
+        .await;
+        let picked = pick_server("pick-ping", 7201, ServerPreference::LowestPing, 2, "", TEMPLATE, 10)
+            .await
+            .expect("servidor");
+        assert_eq!(picked.job_id, "rapido");
+    }
+
+    /// Sem ping na resposta, cai no Best fit — com a coleta do Best fit
+    /// (`Desc`), e nunca falha o launch.
+    #[tokio::test]
+    async fn without_ping_data_the_emptiest_ping_preference_falls_back_to_best_fit() {
+        mount_csrf("pick-noping", "csrf-pick-noping").await;
+        mount_servers(7202, "Asc", vec![server_json("vazio", 1, 30), server_json("vazio2", 2, 30)]).await;
+        mount_servers(7202, "Desc", vec![server_json("encaixe", 26, 30), server_json("vazio", 1, 30)]).await;
+        let picked = pick_server("pick-noping", 7202, ServerPreference::PingEmptiest, 2, "", TEMPLATE, 10)
+            .await
+            .expect("servidor");
+        assert_eq!(picked.job_id, "encaixe", "o Best fit escolhe o mais cheio que cabe com folga");
     }
 }

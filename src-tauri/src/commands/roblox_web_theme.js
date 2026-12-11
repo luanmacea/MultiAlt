@@ -145,23 +145,37 @@
         if (!list.contains(c)) list.add(c);
       });
     };
-    var fixInner = function () {
-      if (typeof document.querySelectorAll !== "function") return;
-      var found = document.querySelectorAll(opposite);
-      for (var i = 0; i < found.length; i++) {
-        var el = found[i];
-        if (el === document.body || el === document.documentElement) continue;
-        swap.forEach(function (pair) {
-          if (!el.classList.contains(pair[0])) return;
-          el.classList.remove(pair[0]);
-          if (!el.classList.contains(pair[1])) el.classList.add(pair[1]);
-        });
-      }
+    var fixEl = function (el) {
+      if (!el || !el.classList || el === document.body || el === document.documentElement) return;
+      swap.forEach(function (pair) {
+        if (!el.classList.contains(pair[0])) return;
+        el.classList.remove(pair[0]);
+        if (!el.classList.contains(pair[1])) el.classList.add(pair[1]);
+      });
     };
-    var keep = function () {
+    var fixTree = function (node) {
+      if (!node || node.nodeType !== 1) return;
+      fixEl(node);
+      if (typeof node.querySelectorAll !== "function") return;
+      var found = node.querySelectorAll(opposite);
+      for (var i = 0; i < found.length; i++) fixEl(found[i]);
+    };
+    var keep = function (records) {
       fixRoot(document.documentElement);
       fixRoot(document.body);
-      fixInner();
+      // Sem a lista do vigia (primeira passada): o documento inteiro, uma vez.
+      if (!records || !records.length) {
+        fixTree(document.documentElement);
+        return;
+      }
+      // Depois, só o que mudou: o elemento que trocou de classe e os que
+      // entraram (com os filhos). Varrer o documento a cada lote pesava na
+      // montagem da página (06/12/2026, comparação com outro gerenciador).
+      for (var r = 0; r < records.length; r++) {
+        var rec = records[r];
+        if (rec.type === "attributes") fixEl(rec.target);
+        else if (rec.addedNodes) for (var n = 0; n < rec.addedNodes.length; n++) fixTree(rec.addedNodes[n]);
+      }
     };
     keep();
     // O documento inteiro (o script roda antes de existir <html>/<body>):

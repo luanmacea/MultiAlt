@@ -33,6 +33,8 @@ export interface ManagedScript {
   source: string;
   permissions: ScriptPermissions;
   autoStart: boolean;
+  /** Phone remote (PRO): the owner lets a paired phone start this saved script by its id. Off by default. */
+  canRunFromPhone?: boolean;
   trusted: boolean;
   enabled: boolean;
   createdAtMs: number;

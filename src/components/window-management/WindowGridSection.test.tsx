@@ -55,7 +55,8 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe("WindowGridSection", () => {
-  it("lives on the Window management page; the Console keeps Arrange in grid and a link to the options", async () => {
+  // Desde 07/12/2026 (dono) o Console não mostra mais o Arrange in grid: ele fica só na página Windows.
+  it("lives on the Window management page; the Console no longer shows Arrange in grid", async () => {
     liveStore();
     render(<WindowManagementPage active onLeave={vi.fn()} />);
     expect(await screen.findByTestId("window-grid-card")).toBeInTheDocument();
@@ -64,10 +65,7 @@ describe("WindowGridSection", () => {
     cleanup();
     render(<ConsolePage active onLeave={vi.fn()} />);
     expect(screen.queryByTestId("window-grid-card")).not.toBeInTheDocument();
-    const bar = screen.getByTestId("arrange-now-bar");
-    expect(bar).toHaveTextContent("Arrange in grid");
-    await userEvent.click(screen.getByRole("button", { name: /Window settings/ }));
-    expect(getStore().setActivePage).toHaveBeenCalledWith("windows");
+    expect(screen.queryByTestId("arrange-now-bar")).not.toBeInTheDocument();
   });
 
   it("is not shown outside Windows", () => {
@@ -148,6 +146,20 @@ describe("WindowGridSection", () => {
       expect(invokeMock).toHaveBeenCalledWith("arrange_windows_grid", { monitorIndices: [1], gap: 12 })
     );
     expect(getStore().addToast).toHaveBeenCalledWith("3 window(s) arranged in grid");
+  });
+
+  /** Lote RAM+, onda 2: as duas nascem desligadas e gravam no INI. */
+  it("covers the taskbar and keeps windows in their cells only when turned on", async () => {
+    liveStore();
+    render(<WindowGridSection />);
+    const cover = screen.getByRole("switch", { name: /Cover the taskbar/ });
+    const keep = screen.getByRole("switch", { name: /Keep windows in their cells/ });
+    expect(cover).toHaveAttribute("aria-checked", "false");
+    expect(keep).toHaveAttribute("aria-checked", "false");
+    await userEvent.click(cover);
+    expect(getStore().updateSetting).toHaveBeenCalledWith("General", "GridCoverTaskbar", "true");
+    await userEvent.click(keep);
+    expect(getStore().updateSetting).toHaveBeenCalledWith("General", "GridKeepInSlots", "true");
   });
 
   /** Vem ligada: quem nunca salvou a opção vê o interruptor ligado. */

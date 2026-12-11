@@ -404,6 +404,15 @@ async fn check_update_for_channel(
 ) -> Result<Option<PendingUpdate>, String> {
     let endpoint = update_endpoint(release, edition)?;
     let mut builder = tauri_plugin_updater::UpdaterExt::updater_builder(handle);
+    // No Windows o plugin sai com `process::exit(0)` depois deste gancho, sem
+    // `RunEvent::Exit`: grava aqui o que estiver pendente das contas (RAM+ item
+    // B; auditoria, 05/12/2026). O gancho padrão do plugin era só o
+    // `cleanup_before_exit`, que continua.
+    let exit_app = handle.clone();
+    builder = builder.on_before_exit(move || {
+        flush_accounts_on_exit(&exit_app);
+        exit_app.cleanup_before_exit();
+    });
 
     if is_pro_channel(edition) {
         let pass = crate::license::init()

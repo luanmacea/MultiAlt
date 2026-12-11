@@ -7,7 +7,7 @@ import { MenuItemView, type MenuItem } from "../MenuItemView";
 /**
  * Contract of MenuItemView (B14 spec §17): one entry of the account menu
  * (`role="menuitem"`), separators, and submenus that are always in the DOM and
- * open by hover (CSS) or keyboard.
+ * open by hover (with a close delay and an intent triangle) or keyboard.
  */
 
 afterEach(cleanup);
@@ -147,7 +147,7 @@ describe("MenuItemView — submenu", () => {
     expect(sub).toHaveAttribute("data-side", "right");
     expect(within(sub).getAllByRole("menuitem").map((el) => el.textContent)).toEqual(["Cookie", "User ID"]);
     expect(within(sub).getByRole("separator")).toBeInTheDocument();
-    // The trigger and its submenu share a wrapper the stylesheet opens on hover.
+    // The trigger and its submenu share a wrapper; hovering it opens the submenu.
     expect(trigger.parentElement).toHaveClass("submenu-trigger");
     expect(trigger.parentElement).toContainElement(sub);
   });
