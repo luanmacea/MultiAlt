@@ -1,8 +1,20 @@
-import { useState, useRef, useLayoutEffect, useEffect } from "react";
+import { useState, useRef, useLayoutEffect, useEffect, type ReactNode } from "react";
 import { useTr } from "../../i18n/text";
 import { createPortal } from "react-dom";
 import { Crosshair, MoreHorizontal, PowerOff } from "lucide-react";
 import { useEscapeStack } from "../../hooks/useEscapeStack";
+
+/** Item a mais no topo do menu (07/12/2026: Try now / Stop / Dismiss da reconexão). */
+export interface RowMenuItem {
+  key: string;
+  label: string;
+  icon: ReactNode;
+  onSelect: () => void;
+  title?: string;
+  /** Nome acessível, quando o texto à vista não basta ("Dismiss alpha"). */
+  ariaLabel?: string;
+  disabled?: boolean;
+}
 
 /**
  * Menu "⋯" no fim de cada linha da lista "Em jogo": Focus e Close. Antes eram
@@ -21,6 +33,7 @@ export function RowActionsMenu({
   onArmClose,
   onConfirmClose,
   onDismiss,
+  extraItems = [],
 }: {
   name: string;
   closeArmed: boolean;
@@ -30,6 +43,8 @@ export function RowActionsMenu({
   onConfirmClose: () => void;
   /** O menu fechou: a linha desarma o "Close?". */
   onDismiss: () => void;
+  /** Ações do estado da linha, antes de Focus e Close (separadas por um fio). */
+  extraItems?: RowMenuItem[];
 }) {
   const t = useTr();
   const [open, setOpen] = useState(false);
@@ -136,8 +151,32 @@ export function RowActionsMenu({
             aria-label={t("Actions for {{name}}", { name })}
             onKeyDown={onMenuKey}
             className="theme-modal-scope theme-panel fixed z-[999] min-w-[170px] max-w-[260px] rounded-lg border theme-border p-1 shadow-xl animate-scale-in"
-            style={pos ? { top: pos.top, left: pos.left } : { top: 0, left: 0, visibility: "hidden" }}
+            // Teto da janela e rolagem por dentro (regra em ui/fitToViewport.ts).
+            style={
+              pos
+                ? { top: pos.top, left: pos.left, maxHeight: "calc(100vh - 16px)", overflowY: "auto" }
+                : { top: 0, left: 0, visibility: "hidden" }
+            }
           >
+            {extraItems.map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                role="menuitem"
+                title={item.title}
+                aria-label={item.ariaLabel}
+                disabled={item.disabled}
+                onClick={() => {
+                  close();
+                  item.onSelect();
+                }}
+                className={`${itemClass} text-[var(--panel-fg)]`}
+              >
+                {item.icon}
+                {item.label}
+              </button>
+            ))}
+            {extraItems.length > 0 && <div role="separator" className="my-1 border-t theme-border" />}
             <button
               type="button"
               role="menuitem"

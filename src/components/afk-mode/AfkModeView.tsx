@@ -1,9 +1,11 @@
 import { lazy, Suspense, useRef, useState, type KeyboardEvent } from "react";
-import { Clapperboard, MousePointerClick, Repeat, X, type LucideIcon } from "lucide-react";
+import { Clapperboard, MousePointer2, MousePointerClick, Repeat, X, type LucideIcon } from "lucide-react";
 import { useStore, type AfkModeTab } from "../../store";
 import { useTr } from "../../i18n/text";
 import { RejoinTab } from "./RejoinTab";
 import { ClicksTab } from "./ClicksTab";
+import { AutoClickerTab } from "./AutoClickerTab";
+import { useAutoClickerStatus } from "./autoClicker";
 type ShakeStopNotice = any; const ShakeStopNotice: any = undefined;
 import { AwayDigestLine } from "../session/AwayDigest";
 type recordingsTabHint = any; const recordingsTabHint: any = undefined;
@@ -55,7 +57,8 @@ export function AfkModeView({
   const t = useTr();
   const store = useStore();
   const [tab, setTab] = useState<AfkModeTab>(initialTab);
-  const tabRefs = useRef<Record<AfkModeTab, HTMLButtonElement | null>>({ rejoin: null, clicks: null, recordings: null });
+  const autoClicker = useAutoClickerStatus();
+  const tabRefs = useRef<Record<AfkModeTab, HTMLButtonElement | null>>({ rejoin: null, clicks: null, recordings: null, autoClicker: null });
   const page = variant === "page";
   // A linha "quando a gravação toca" vai na barra da aba Recordings (antes,
   // em 11 px embaixo do nome da aba, cortava em janela estreita).
@@ -80,6 +83,13 @@ export function AfkModeView({
       label: t("Recordings"),
       Icon: Clapperboard,
       running: IS_PRO_BUILD && store.afkStatus?.active === true && store.afkStatus?.mode === "recording",
+    },
+    {
+      // Auto clicker (onda 10): grátis com um ponto; posições e revezar são PRO.
+      id: "autoClicker",
+      label: t("Auto clicker"),
+      Icon: MousePointer2,
+      running: autoClicker?.running === true,
     },
     {
       id: "rejoin",
@@ -215,6 +225,15 @@ export function AfkModeView({
         className="min-h-0 flex-1"
       >
         <ClicksTab targetUserIds={targetUserIds} onNavigate={onClose} />
+      </div>
+      <div
+        role="tabpanel"
+        id="afk-mode-panel-autoClicker"
+        aria-labelledby="afk-mode-tab-autoClicker"
+        hidden={tab !== "autoClicker"}
+        className="min-h-0 flex-1"
+      >
+        <AutoClickerTab targetUserIds={targetUserIds} />
       </div>
       <div
         role="tabpanel"

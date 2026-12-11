@@ -1,8 +1,19 @@
-/// Captcha-safety floor. Roblox issues a "verify you're not a robot" challenge
-/// when authentication-ticket redemptions from the same IP arrive too close
-/// together, so never let the target spacing drop below this, regardless of
-/// AccountJoinDelay / EnableMultiRbx.
-const MIN_JOIN_GAP_SECS: u64 = 8;
+/// Piso técnico do espaçamento entre duas contas (item 14, dono 06/12): o
+/// atraso segue o valor salvo em `AccountJoinDelay`, nunca abaixo de 1 s. O
+/// antigo piso fixo de 8 s saiu; abaixo de 6 s a tela só avisa que o Roblox
+/// pode pedir mais captchas (docs/features/launch.md).
+const MIN_JOIN_GAP_SECS: u64 = 1;
+
+/// Atraso usado quando `AccountJoinDelay` falta ou é inválido.
+const DEFAULT_JOIN_DELAY_SECS: u64 = 8;
+
+/// Teto de um `AccountJoinDelay` aceito (um dia). Acima disso o valor é tido
+/// como inválido: `f64 as u64` satura em `u64::MAX` e congelaria a fila.
+const MAX_JOIN_DELAY_SECS: u64 = 86_400;
+
+/// O máximo a que "a conta já entrou no jogo" pode cortar a espera entre duas
+/// contas. Um atraso menor que isto nunca é esticado até ele.
+const JOIN_SIGNAL_FLOOR_SECS: u64 = 8;
 
 /// Minimum residual gap between two consecutive account launches, even when the
 /// account's own work (auth + PID wait) already ate the whole join delay.
@@ -10,7 +21,9 @@ const MIN_RESIDUAL_GAP_MS: u64 = 5000;
 
 /// Human-readable launch target for the console log line.
 fn launch_target_description(join_vip: bool, link_code: &str, job_id: &str) -> LogMsg {
-    if join_vip || !link_code.trim().is_empty() {
+    // Job ID `vip:`/link privado é a chave do servidor (auditoria V1): nunca
+    // vai para o Console, que fica 24 h no `RAMConsole.jsonl`.
+    if join_vip || !link_code.trim().is_empty() || crate::log_msg::mentions_private_server_code(job_id) || job_id.contains("://") {
         log_msg!("private/VIP server")
     } else if !job_id.trim().is_empty() {
         log_msg!("server {{job}}", job = job_id.trim())
@@ -147,6 +160,13 @@ fn previous_client_still_open_log() -> LogMsg {
     log_msg!("The previous Roblox window of this account did not close, so another one is opening anyway")
 }
 
+/// Os padrões por grupo (`General.GroupDefaults`) não puderam ser lidos: o
+/// launch segue com o global e o log avisa (regra nº 1).
+#[cfg(target_os = "windows")]
+fn group_defaults_unreadable_log() -> LogMsg {
+    log_msg!("Group defaults are unreadable; this launch uses the global settings")
+}
+
 /// Marca no catálogo a hora em que uma versão `canal:hash` foi aberta.
 #[cfg(target_os = "windows")]
 fn touch_catalog_version(catalog: &data::versions::VersionsCatalogStore, version_id: Option<&str>) {
@@ -157,17 +177,26 @@ fn touch_catalog_version(catalog: &data::versions::VersionsCatalogStore, version
 
 /// `AccountJoinDelay` as seconds, with no floor applied yet.
 ///
-/// A negative value (a hand-edited INI, or a UI that wrote one) used to wrap
-/// around in the `i64 -> u64` cast and become `u64::MAX`, freezing the
-/// multi-launch queue between two accounts. An invalid value falls back to the
-/// default, exactly like a missing key.
-fn configured_join_delay_seconds(configured: Option<i64>) -> u64 {
-    configured.filter(|value| *value >= 0).unwrap_or(8) as u64
+/// The raw INI text is parsed as a number: a fraction ("2.5", left by the old
+/// `step=0.5` field) rounds up instead of silently falling back to 8 s. A
+/// negative, non-finite, unreadable or absurdly large value (a hand-edited
+/// INI) falls back to the default, exactly like a missing key — it used to
+/// wrap around to `u64::MAX` and freeze the multi-launch queue.
+fn configured_join_delay_seconds(raw: Option<&str>) -> u64 {
+    raw.and_then(|text| text.trim().parse::<f64>().ok())
+        .filter(|value| value.is_finite() && *value >= 0.0 && *value <= MAX_JOIN_DELAY_SECS as f64)
+        .map(|value| value.ceil() as u64)
+        .unwrap_or(DEFAULT_JOIN_DELAY_SECS)
 }
 
-/// Seconds to space multi-account launches by, never below the captcha floor.
-fn effective_join_delay_seconds(configured: Option<i64>) -> u64 {
-    configured_join_delay_seconds(configured).max(MIN_JOIN_GAP_SECS)
+/// Seconds to space multi-account launches by, never below the technical floor.
+fn effective_join_delay_seconds(raw: Option<&str>) -> u64 {
+    configured_join_delay_seconds(raw).max(MIN_JOIN_GAP_SECS)
+}
+
+/// `AccountJoinDelay` cru do INI (vazio = ausente).
+fn join_delay_setting(settings: &SettingsStore) -> String {
+    settings.get_string("General", "AccountJoinDelay")
 }
 
 /// The range of the gap between two accounts (Random option,
@@ -223,11 +252,14 @@ enum JoinSignal {
     Loading,
     /// O log diz que a conta entrou no jogo.
     InGame,
+    /// O log diz que o Roblox recusou a entrada (403/429/525): não vai entrar,
+    /// e a fila desacelera (commands/launch_rate_limit.rs).
+    Refused,
 }
 
 /// Os três prazos da espera pelo jogo, todos contados como a espera fixa (do
 /// início do launch da conta, com o mesmo resíduo mínimo e o mesmo jitter):
-/// `floor` é o piso anti-captcha (nunca segue antes), `fixed` é a espera de
+/// `floor` é o piso (o atraso salvo, no máximo 8 s; nunca segue antes), `fixed` é a espera de
 /// sempre (vale sem log) e `cap` é o teto.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct JoinWaitPlan {
@@ -238,7 +270,7 @@ struct JoinWaitPlan {
 
 fn join_wait_plan(delay_seconds: u64, elapsed: std::time::Duration, jitter_ms: u64) -> JoinWaitPlan {
     JoinWaitPlan {
-        floor: next_account_wait(MIN_JOIN_GAP_SECS, elapsed, jitter_ms),
+        floor: next_account_wait(delay_seconds.min(JOIN_SIGNAL_FLOOR_SECS), elapsed, jitter_ms),
         fixed: next_account_wait(delay_seconds, elapsed, jitter_ms),
         cap: next_account_wait(JOIN_WAIT_CAP_SECS.max(delay_seconds), elapsed, jitter_ms),
     }
@@ -252,10 +284,20 @@ fn join_wait_done(waited: std::time::Duration, plan: JoinWaitPlan, signal: JoinS
         return false;
     }
     match signal {
-        JoinSignal::InGame => true,
+        JoinSignal::InGame | JoinSignal::Refused => true,
         JoinSignal::NoLog => waited >= plan.fixed,
         JoinSignal::Loading => waited >= plan.cap,
     }
+}
+
+/// O sinal do log para o cliente `pid` da conta, com a recusa do Roblox lida
+/// no log (`refused`) valendo só enquanto a conta não está em jogo.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn join_signal_with_refusal(view: Option<&ClientHealthView>, refused: bool) -> JoinSignal {
+    if refused && !view.is_some_and(|v| v.in_game) {
+        return JoinSignal::Refused;
+    }
+    join_signal_from(view)
 }
 
 /// O sinal do log para o cliente `pid` da conta. Queda também vira `NoLog`:
@@ -420,23 +462,24 @@ async fn wait_before_next_account(
 /// Espera a conta que acabou de abrir entrar no jogo (`General.WaitForGameJoin`):
 /// segue assim que o log disser que ela entrou, sem passar do piso
 /// anti-captcha nem do teto. Sai também quando a fila para ou é cancelada,
-/// como `wait_before_next_account`. Devolve se a conta entrou no jogo.
+/// como `wait_before_next_account`. Devolve o último sinal do log (`InGame`:
+/// entrou; `Refused`: o Roblox recusou a entrada).
 async fn wait_for_game_join(
     sequence: &LaunchSequenceGuard,
     plan: JoinWaitPlan,
     signal: impl Fn() -> JoinSignal,
     cancelled: impl Fn() -> bool,
-) -> bool {
+) -> JoinSignal {
     let started = std::time::Instant::now();
     loop {
         let waited = started.elapsed();
         let now = signal();
         if join_wait_done(waited, plan, now) {
-            return now == JoinSignal::InGame;
+            return now;
         }
         let remaining = plan.cap.saturating_sub(waited);
         if !keep_waiting_for_next_account(remaining, cancelled(), sequence.queued_count()) {
-            return false;
+            return now;
         }
         tokio::time::sleep(next_wait_slice(remaining)).await;
     }
@@ -605,6 +648,33 @@ struct LaunchRequest {
     unattended: bool,
     /// O clique que pediu (`next_launch_batch`): as contas dele recebem uma pergunta por versão velha.
     batch: u64,
+    /// Pedido vindo do acesso remoto (celular): nunca fecha cliente de outra
+    /// conta, nem pelo opt-in `AutoCloseRobloxForMultiRbx` (`effective_auto_close`).
+    remote: bool,
+    /// O Job ID foi escolhido sozinho pela tela (preferência de servidor): a
+    /// fila confere a vaga antes de cada conta e troca de servidor quando
+    /// enche (commands/launch_batch_server.rs). `None` = Job ID como veio.
+    auto_server: Option<AutoServerPick>,
+    /// A escolha de build deste pedido (item 17, launch_shared.rs): "No" na
+    /// pergunta de atualização = abrir a build instalada. Padrão = o fluxo de hoje.
+    build: LaunchBuildChoice,
+}
+
+tokio::task_local! {
+    /// O lote do launch pedido pelo celular (`phone_remote.rs`): `launch_multiple`
+    /// o lê no começo e marca as entradas dele como remotas, com este id de lote.
+    static REMOTE_LAUNCH_BATCH: u64;
+}
+
+/// O lote do pedido remoto em andamento nesta tarefa, se houver.
+fn remote_launch_batch() -> Option<u64> {
+    REMOTE_LAUNCH_BATCH.try_with(|batch| *batch).ok()
+}
+
+/// O opt-in `AutoCloseRobloxForMultiRbx` vale para o clique da pessoa no PC, nunca
+/// para um pedido remoto: o perfil do celular pode não ter direito às outras contas.
+fn effective_auto_close(setting: bool, request: &LaunchRequest) -> bool {
+    setting && !request.remote
 }
 
 impl LaunchRequest {
@@ -639,6 +709,10 @@ struct LaunchQueueEntry {
     /// para a tela (launch data e código de servidor privado ficam no backend).
     #[serde(skip)]
     request: LaunchRequest,
+    /// Quantas vezes a conta voltou para a fila por um 429 do ticket
+    /// (commands/launch_rate_limit.rs).
+    #[serde(skip)]
+    rate_limit_tries: u32,
 }
 
 impl LaunchQueueEntry {
@@ -651,6 +725,7 @@ impl LaunchQueueEntry {
             place_id: request.place_id,
             job_id: request.job_id.clone(),
             request: request.clone(),
+            rate_limit_tries: 0,
         }
     }
 }
@@ -724,6 +799,11 @@ struct LaunchQueue {
     /// Fila pausada pela pessoa (ideia 52): o laço não pega a próxima conta
     /// até retomar. Ninguém sai do lugar; a pausa acaba com a sequência.
     paused: bool,
+    /// 429 do Roblox nesta sequência (commands/launch_rate_limit.rs): até
+    /// quando a próxima conta espera, quantos 429 seguidos e se o aviso já saiu.
+    rate_limit_until_ms: u64,
+    rate_limit_streak: u32,
+    rate_limit_noticed: bool,
 }
 
 impl LaunchQueue {
@@ -770,6 +850,9 @@ impl LaunchQueue {
         self.generation = self.generation.wrapping_add(1);
         self.reserved = true;
         self.paused = false;
+        self.rate_limit_until_ms = 0;
+        self.rate_limit_streak = 0;
+        self.rate_limit_noticed = false;
         self.appendable = appendable;
         self.accepting = appendable;
         self.start(user_ids, request, now_ms);
@@ -920,6 +1003,8 @@ impl LaunchQueue {
                 entry.error = Some("The launch stopped before it finished".to_string());
                 LaunchQueueState::Failed
             } else {
+                // A nota do 429 (launch_rate_limit.rs) não fica numa linha cancelada.
+                entry.error = None;
                 LaunchQueueState::Cancelled
             };
             entry.updated_at_ms = now_ms;
@@ -978,6 +1063,26 @@ impl LaunchQueue {
         true
     }
 
+    /// Item 17: o cliente aberto na build velha fechou antes do jogo e o Roblox
+    /// foi (ou vai ser) atualizado. A conta volta para `queued` para entrar de
+    /// novo, agora na build atual. Só o dono da sequência, e só uma conta que
+    /// já saiu da vez (`done`/`failed`); nunca fecha cliente.
+    fn requeue_for_roblox_update(&mut self, generation: u64, user_id: i64, now_ms: u64) -> bool {
+        if !self.is_owner(generation) {
+            return false;
+        }
+        let Some(entry) = self.entries.iter_mut().find(|entry| entry.user_id == user_id) else {
+            return false;
+        };
+        if !matches!(entry.state, LaunchQueueState::Done | LaunchQueueState::Failed) {
+            return false;
+        }
+        entry.state = LaunchQueueState::Queued;
+        entry.error = Some(ROBLOX_UPDATE_QUEUE_NOTE.to_string());
+        entry.updated_at_ms = now_ms;
+        true
+    }
+
     /// Cancelamento pedido pelo usuário para UMA conta. Só vale para quem ainda
     /// não foi lançada: `launching` não dá para abortar no meio do auth e
     /// `done` já tem cliente aberto — cancelar **nunca** fecha cliente.
@@ -994,6 +1099,29 @@ impl LaunchQueue {
         let mut cancelled = 0;
         for entry in self.entries.iter_mut() {
             if entry.state == LaunchQueueState::Queued {
+                entry.state = LaunchQueueState::Cancelled;
+                entry.error = None;
+                entry.updated_at_ms = now_ms;
+                cancelled += 1;
+            }
+        }
+        cancelled
+    }
+
+    /// Cancela só quem ainda está `queued` **neste lote** (revogar um celular).
+    /// Entrada de outro lote para a mesma conta (um clique no PC) fica. Não toca
+    /// na conta em andamento nem fecha cliente.
+    #[allow(dead_code)]
+    fn cancel_queued_in_batch(&mut self, batch: u64, now_ms: u64) -> usize {
+        self.cancel_queued_in_batch_where(batch, now_ms, |_| true)
+    }
+
+    /// Como `cancel_queued_in_batch`, mas só as contas em que `drop` diz sim
+    /// (a conta deixou de ser do perfil enquanto esperava; auditoria A3).
+    fn cancel_queued_in_batch_where(&mut self, batch: u64, now_ms: u64, drop: impl Fn(i64) -> bool) -> usize {
+        let mut cancelled = 0;
+        for entry in self.entries.iter_mut() {
+            if entry.state == LaunchQueueState::Queued && entry.request.batch == batch && drop(entry.user_id) {
                 entry.state = LaunchQueueState::Cancelled;
                 entry.error = None;
                 entry.updated_at_ms = now_ms;
@@ -1045,6 +1173,18 @@ impl LaunchQueue {
         self.entries
             .iter()
             .filter(|entry| entry.state == LaunchQueueState::Queued)
+            .count()
+    }
+
+    /// Quantas contas **deste lote** (`LaunchRequest::batch`) ainda esperam a
+    /// vez: é para elas que o servidor novo do lote é escolhido.
+    fn queued_in_batch_for(&self, generation: u64, batch: u64) -> usize {
+        if !self.is_owner(generation) {
+            return 0;
+        }
+        self.entries
+            .iter()
+            .filter(|entry| entry.state == LaunchQueueState::Queued && entry.request.batch == batch)
             .count()
     }
 
@@ -1194,7 +1334,23 @@ impl Drop for LaunchSequenceGuard {
     }
 }
 
+/// O que o Painel de Sessão mostra para a conta que voltou para a fila depois
+/// de a build velha fechar antes do jogo (item 17).
+const ROBLOX_UPDATE_QUEUE_NOTE: &str = "Roblox was updated; trying again";
+
 impl LaunchSequenceGuard {
+    /// `LaunchQueue::requeue_for_roblox_update` desta sequência, com o evento.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    fn requeue_for_roblox_update(&self, user_id: i64) -> bool {
+        let (changed, payload) = with_launch_queue(|queue| {
+            queue.requeue_for_roblox_update(self.generation, user_id, launch_queue_now_ms())
+        });
+        if changed {
+            emit_launch_queue(&self.app, &payload);
+        }
+        changed
+    }
+
     /// Aplica uma transição desta sequência e publica o evento. Devolve `false`
     /// quando a transição foi recusada (conta fora da fila, conta já num estado
     /// final, ou a fila já é de outro lote).
@@ -1252,6 +1408,11 @@ impl LaunchSequenceGuard {
     /// Quantas contas desta sequência ainda esperam a vez.
     fn queued_count(&self) -> usize {
         with_launch_queue(|queue| queue.queued_count_for(self.generation)).0
+    }
+
+    /// Quantas contas deste lote ainda esperam a vez.
+    fn queued_in_batch(&self, batch: u64) -> usize {
+        with_launch_queue(|queue| queue.queued_in_batch_for(self.generation, batch)).0
     }
 
     /// A próxima conta da fila compartilhada, ou o fim da sequência (ver
@@ -1327,6 +1488,14 @@ fn launch_queue_start(
         app: app.clone(),
         generation,
     })
+}
+
+/// Há uma sequência de launch rodando (um lote, um preset, outra reconexão)?
+/// Só olha, não reserva: a reconexão automática pergunta isto antes de qualquer
+/// pedido ao Roblox, para esperar o lote sem gastar rede.
+#[allow(dead_code)]
+fn launch_sequence_reserved() -> bool {
+    lock_or_recover(&LAUNCH_QUEUE).reserved
 }
 
 /// O que um launch pedido pelo usuário fez, para a tela avisar do jeito certo.
@@ -1492,6 +1661,28 @@ fn cancel_account_launch(app: tauri::AppHandle, user_id: i64) -> bool {
     cancelled
 }
 
+/// Tira da fila só as contas ainda `queued` do lote `batch` (o pedido remoto
+/// revogado). Nunca aborta launch em andamento nem fecha cliente.
+#[allow(dead_code)]
+fn cancel_batch_launch(app: tauri::AppHandle, batch: u64) -> usize {
+    let (cancelled, payload) = with_launch_queue(|queue| queue.cancel_queued_in_batch(batch, launch_queue_now_ms()));
+    if cancelled > 0 {
+        emit_launch_queue(&app, &payload);
+    }
+    cancelled
+}
+
+/// Tira da fila só as contas ainda `queued` do lote `batch` em que `drop` diz
+/// sim. Nunca aborta launch em andamento nem fecha cliente.
+#[allow(dead_code)]
+fn cancel_batch_launch_where(app: tauri::AppHandle, batch: u64, drop: impl Fn(i64) -> bool) -> usize {
+    let (cancelled, payload) = with_launch_queue(|queue| queue.cancel_queued_in_batch_where(batch, launch_queue_now_ms(), &drop));
+    if cancelled > 0 {
+        emit_launch_queue(&app, &payload);
+    }
+    cancelled
+}
+
 /// Para o resto da fila: cancela só quem ainda está `queued` e devolve quantas
 /// contas foram canceladas. A conta em andamento termina e quem já entrou
 /// continua aberto — ao contrário do "Close All Roblox".
@@ -1531,7 +1722,20 @@ async fn launch_roblox(
     // Opcional para aceitar chamadas que não mandam o campo (Tauri trata a
     // chave ausente como `None`); `None` = não sortear.
     shuffle_job: Option<bool>,
+    // Item 17: `Some(true)` só no clique da pessoa (Play da linha, Choose Game).
+    // Ausente = nunca pergunta sobre a atualização do Roblox.
+    ask_roblox_update: Option<bool>,
 ) -> Result<LaunchOutcome, String> {
+    // "Atualizar o Roblox?": uma vez por pedido, antes de entrar na fila; com
+    // uma fila já rodando, nada pergunta (launch_shared.rs).
+    let build = decide_launch_build_choice(
+        &app,
+        &settings,
+        ask_roblox_update == Some(true),
+        launch_sequence_reserved(),
+        Some(user_id),
+    )
+    .await;
     // O launch de uma conta única também alimenta a fila (com uma entrada só),
     // para a UI mostrar e cancelar do mesmo jeito que num lote — e por isso ele
     // reserva a sequência igual a um lote: um launch avulso disparado durante
@@ -1549,6 +1753,9 @@ async fn launch_roblox(
         follow_user_id: None,
         unattended: false,
         batch: next_launch_batch(),
+        remote: false,
+        auto_server: None,
+        build,
     };
     let sequence = match launch_queue_admit(&app, &[user_id], &request).await? {
         Admitted::Appended(added) => return Ok(LaunchOutcome::appended(added)),
@@ -1585,11 +1792,15 @@ async fn launch_roblox(
             link_code,
             shuffle_job,
             request.outdated_prompt(),
+            request.build,
             true,
         )
         .await
     };
-    if let Err(err) = &result {
+    // 429 no ticket: a conta voltou para a fila e o laço abaixo a tenta de
+    // novo depois da espera. Não é falha nem launch que terminou.
+    let deferred = matches!(&result, Err(err) if err == RATE_LIMIT_DEFERRED);
+    if let (false, Err(err)) = (deferred, &result) {
         // `set_state` ignora quem já está num estado final, então isto só pega
         // os erros que escaparam do corpo sem marcar nada.
         sequence.mark(user_id, LaunchQueueState::Failed, Some(err.clone()));
@@ -1598,17 +1809,21 @@ async fn launch_roblox(
     // lança, em segundo plano — quem clicou nesta conta não espera as outras.
     // Sem nenhuma, a fila fecha aqui mesmo (sob o lock, sem brecha para um lote
     // entrar num laço que já saiu).
-    let previous = PreviousLaunch {
+    let previous = (!deferred).then(|| PreviousLaunch {
         user_id,
         started,
         pid: result.is_ok().then(|| tracker.get_pid(user_id)).flatten(),
-    };
+    });
     if sequence.has_queued_or_finish() {
         tokio::spawn(async move {
-            let _ = run_launch_queue_windows(&sequence, Some(previous)).await;
+            let _ = run_launch_queue_windows(&sequence, previous).await;
             sequence.finish();
             let _ = sequence.app.emit("launch-complete", serde_json::json!({}));
         });
+    }
+    if deferred {
+        // A conta espera a vez na fila (o Painel de Sessão mostra o porquê).
+        return Ok(LaunchOutcome::appended(1));
     }
     let opened = usize::from(memory != LowMemoryOutcome::Cancelled);
     result.map(|()| LaunchOutcome::ran(opened))
@@ -1633,6 +1848,8 @@ async fn launch_roblox_windows(
     shuffle_job: Option<bool>,
     // Quem abre, para a versão velha do catálogo: o clique pergunta; a reconexão usa a última resposta.
     outdated: OutdatedPrompt,
+    // Item 17: a build escolhida pelo pedido (a reconexão manda o padrão).
+    build: LaunchBuildChoice,
     // `false` na reconexão automática (reconnect.rs): ninguém está olhando, e
     // o refresh da sessão desloga a conta de todo lugar. Sessão expirada vira
     // erro e a reconexão para.
@@ -1675,10 +1892,16 @@ async fn launch_roblox_windows(
         .map(|raw| raw.trim().to_owned())
         .filter(|version| !version.is_empty());
     // Exceções desta conta (FPS, volume, qualidade, tela cheia, minimizar).
-    // Lidas antes do `start_minimized` porque podem trocá-lo.
+    // Lidas antes do `start_minimized` porque podem trocá-lo. Os padrões do
+    // grupo da conta vêm por baixo (data/accounts/group_defaults.rs); padrão
+    // ilegível vira aviso e vale o global (regra nº 1).
+    let (group_defaults, group_defaults_broken) = data::accounts::GroupDefaults::load_with_warning(&settings);
+    if group_defaults_broken.is_some() {
+        emit_launch_log(&app, user_id, "warn", "group-defaults", group_defaults_unreadable_log());
+    }
     let account_overrides = account_snapshot_for_version
         .as_ref()
-        .and_then(|a| account_client_overrides(&a.fields));
+        .and_then(|a| account_client_overrides(&group_defaults.resolve(a)));
 
     let start_minimized = account_overrides
         .as_ref()
@@ -1735,7 +1958,7 @@ async fn launch_roblox_windows(
 
     if settings.get_bool("General", "EnableMultiRbx") {
         if let Some(notice) =
-            ensure_multi_roblox_enabled(auto_close_multi_conflicts, reserve_singleton_event, Some(&app)).await?
+            ensure_multi_roblox_enabled(auto_close_multi_conflicts, reserve_singleton_event, Some(&app), QuestionOwner::Pc).await?
         {
             emit_launch_log(&app, user_id, "warn", "multi-roblox", multi_roblox_notice_log(notice));
         }
@@ -1748,8 +1971,20 @@ async fn launch_roblox_windows(
     // fast flags) e o spawn do old join usam esta mesma — antes o patch ia
     // para `resolved_base_path` e o old join sem versão do catálogo abria a
     // build do canal do registro.
-    let (use_old_join, client_dir) =
-        resolve_client_dir(&app, user_id, use_old_join, resolved_version_id.as_deref(), &resolved_base_path).await;
+    // Item 17: "No" na pergunta de atualização abre a build instalada (com a
+    // checagem de suporte); o resto segue o caminho de sempre.
+    let kept = plan_kept_build_for_account(&app, user_id, build, use_old_join, resolved_version_id.is_some()).await;
+    if kept == KeptBuildPlan::Skip {
+        sequence.mark(user_id, LaunchQueueState::Failed, Some(SKIPPED_FOR_ROBLOX_UPDATE.to_string()));
+        return Err(SKIPPED_FOR_ROBLOX_UPDATE.to_string());
+    }
+    let (use_old_join, client_dir) = match kept.dir() {
+        Some(dir) => {
+            kept_build_folder_line(&app, user_id, &dir);
+            (false, dir)
+        }
+        None => resolve_client_dir(&app, user_id, use_old_join, resolved_version_id.as_deref(), &resolved_base_path).await,
+    };
 
     // Só o cliente anterior **desta** conta, e só com AutoCloseLastProcess.
     // Se ele não fechar, o launch segue com um aviso (D2): é o que a pessoa
@@ -1788,21 +2023,48 @@ async fn launch_roblox_windows(
     } else {
         auth_ticket_without_refresh(state.inner(), user_id).await
     };
+    // 403 seco: pede de novo depois de esperar, com token novo e sem refresh
+    // (commands/launch_retry.rs). Outro erro volta como veio.
+    let ticket_result = match ticket_result {
+        Err(e) if api::auth::is_plain_ticket_refusal(&e) => {
+            let retries = ticket_403_retries(launch_retry_limit(&settings));
+            recover_ticket_403(&app, state.inner(), user_id, e, retries, || tracker.is_launch_cancelled()).await
+        }
+        other => other,
+    };
+    // 429 num launch pedido pela pessoa: a conta volta para a fila e o laço
+    // da fila a tenta de novo depois da espera (commands/launch_rate_limit.rs).
+    // A reconexão automática (`allow_session_refresh = false`) tem o
+    // esfriamento dela e segue como antes.
+    if let (true, Err(e)) = (allow_session_refresh, &ticket_result) {
+        if let Some(limit) = api::auth::ticket_rate_limit(e) {
+            if let Some(pause) = sequence.defer_rate_limited(user_id, limit.retry_after_secs, launch_retry_limit(&settings)) {
+                for (level, line) in rate_limit_pause_lines(pause, true) {
+                    emit_launch_log(&app, user_id, level, "auth", line);
+                }
+                return Err(RATE_LIMIT_DEFERRED.to_string());
+            }
+        }
+    }
     let ticket = match ticket_result {
         Ok(t) => {
             emit_launch_log(&app, user_id, "success", "auth", "Authentication ticket obtained");
             t
         }
         Err(e) => {
-            for (level, step, line) in auth_ticket_failure_lines(&e) {
+            let known = cached_moderation(user_id, std::time::Instant::now());
+            for (level, step, line) in auth_ticket_failure_lines(&e, known.as_ref()) {
                 emit_launch_log(&app, user_id, level, step, line);
             }
             mark_account_session_dead(state.inner(), &app, user_id, &e);
-            notify_webhook(&app, WebhookEventKind::LaunchFailed, user_id, Some(auth_ticket_webhook_reason(&e)), None);
-            if is_moderated_error(&e) {
-                mark_account_moderated(state.inner(), &app, user_id);
-                emit_launch_log(&app, user_id, "warn", "moderated", "Account moved to the Moderated group");
-                refresh_moderation_after_ticket_failure(&app, user_id);
+            if api::auth::is_account_moderated_error(&e) {
+                // Ban ou trava de captcha? Quem decide é o estado lido do
+                // Roblox: `fetch_moderation` move para `moderadas` toda moderação
+                // lida (só o ban valendo é chamado de banido), e o aviso do
+                // Discord sai depois da leitura.
+                refresh_moderation_after_ticket_failure(&app, user_id, e.clone());
+            } else {
+                notify_webhook(&app, WebhookEventKind::LaunchFailed, user_id, Some(auth_ticket_webhook_reason(&e, known.as_ref())), None);
             }
             return Err(e);
         }
@@ -1835,6 +2097,7 @@ async fn launch_roblox_windows(
         account_overrides.as_ref(),
         Some(&client_dir),
     );
+    warn_client_settings_not_applied(&app, user_id, &resolved_window);
 
     // O "quem entrou por último" do Roblox sai antes do spawn (ideia 63).
     clear_roblox_sign_in_before_launch(&app, &settings, user_id);
@@ -1846,6 +2109,7 @@ async fn launch_roblox_windows(
         resolved_version_id.clone(),
         std::time::Duration::from_secs(pid_wait_secs + 30),
     );
+    let fallbacks_before = windows::protocol_fallback_count();
     let spawned = if use_old_join {
         windows::launch_old_join_from(
             &client_dir,
@@ -1872,8 +2136,14 @@ async fn launch_roblox_windows(
             &private_join.link_code,
             teleport_join,
         );
-        windows::launch_url(&url).await
+        match &kept {
+            KeptBuildPlan::Open { exe, .. } => windows::launch_url_from(&url, exe),
+            _ => windows::launch_url(&url).await,
+        }
     };
+    if windows::protocol_fallback_count() != fallbacks_before && spawned.is_ok() {
+        warn_player_protocol_fallback(&app, user_id);
+    }
     if let Err(err) = spawned {
         emit_launch_log(&app, user_id, "error", "spawn", log_msg!("Could not open the client: {{error}}", error = err.to_string()));
         notify_webhook(&app, WebhookEventKind::LaunchFailed, user_id, Some(WebhookReason::ClientDidNotOpen), None);
@@ -1883,7 +2153,7 @@ async fn launch_roblox_windows(
 
     let detected_pid = wait_for_new_roblox_pid(&pids_before, std::time::Duration::from_secs(pid_wait_secs)).await;
     // Ideia 41: o instalador do Roblox assumiu este launch? Só avisa.
-    warn_if_installer_took_over(&app, user_id);
+    warn_if_installer_took_over(&app, user_id, detected_pid);
     if detected_pid.is_none() && !isolation_will_wipe_install {
         emit_launch_log(&app, user_id, "warn", "pid", "PID not detected in the expected time");
         tracker.clear_pending_launch(pending_launch);
@@ -1945,6 +2215,11 @@ async fn launch_roblox_windows(
         if start_minimized {
             tauri::async_runtime::spawn(minimize_new_roblox_windows(pids_before, std::time::Duration::from_secs(14)));
         }
+        // Item 17: build velha sem garantia e nenhum outro cliente aberto:
+        // vigia se ela chega ao jogo (até 90 s) antes de liberar a fila.
+        if let KeptBuildPlan::Open { version, watch: true, .. } = &kept {
+            watch_old_build_start(sequence, user_id, pid, version, build.may_ask).await;
+        }
     }
     Ok(())
 }
@@ -1966,7 +2241,10 @@ async fn launch_roblox(
     // Opcional para aceitar chamadas que não mandam o campo (Tauri trata a
     // chave ausente como `None`); `None` = não sortear.
     shuffle_job: Option<bool>,
+    // Item 17: só o Windows pergunta sobre a atualização do Roblox.
+    ask_roblox_update: Option<bool>,
 ) -> Result<LaunchOutcome, String> {
+    let _ = ask_roblox_update;
     // Ver o caminho Windows: com uma fila rodando, a conta entra no fim dela
     // (com o alvo e as opções dela) e o comando volta na hora.
     let request = LaunchRequest {
@@ -1980,6 +2258,9 @@ async fn launch_roblox(
         follow_user_id: None,
         unattended: false,
         batch: next_launch_batch(),
+        remote: false,
+        auto_server: None,
+        build: LaunchBuildChoice::default(),
     };
     let sequence = match launch_queue_admit(&app, &[user_id], &request).await? {
         Admitted::Appended(added) => return Ok(LaunchOutcome::appended(added)),
@@ -2075,7 +2356,7 @@ async fn launch_roblox_other(
             .get_all()
             .ok()
             .and_then(|list| list.into_iter().find(|a| a.user_id == user_id))
-            .and_then(|a| account_client_overrides(&a.fields));
+            .and_then(|a| account_client_overrides(&data::accounts::effective_account_fields(&a, &settings)));
         patch_client_settings_for_launch(
             &settings,
             LaunchClientProfile::Normal,
@@ -2190,6 +2471,12 @@ async fn launch_multiple(
     follow_user_id: Option<i64>,
     // `Some(true)`: ninguém clicou (preset agendado). A tela não manda o campo: é um clique.
     unattended: Option<bool>,
+    // Servidor escolhido pela tela (preferência): a fila confere a vaga a
+    // cada conta. Ausente = Job ID como veio (digitado, link, preset).
+    auto_server: Option<AutoServerPick>,
+    // Item 17: `Some(true)` só no Play da Choose Game. Presets, scripts, Nexus
+    // e o servidor web não mandam: nunca perguntam.
+    ask_roblox_update: Option<bool>,
 ) -> Result<LaunchOutcome, String> {
     let tracker = platform::windows::tracker();
     if user_ids.is_empty() {
@@ -2197,6 +2484,16 @@ async fn launch_multiple(
         // e rodaria o isolamento pré-launch para não abrir nada.
         return Ok(LaunchOutcome::ran(0));
     }
+
+    // "Atualizar o Roblox?": uma vez por pedido, antes da fila (launch_shared.rs).
+    let build = decide_launch_build_choice(
+        &app,
+        &settings,
+        ask_roblox_update == Some(true) && !unattended.unwrap_or(false),
+        launch_sequence_reserved(),
+        user_ids.first().copied(),
+    )
+    .await;
 
     // O lote entra na fila com o alvo e as opções dele. Fila livre: este
     // comando é o dono e roda a sequência. Fila rodando: o lote vai para o fim
@@ -2215,7 +2512,10 @@ async fn launch_multiple(
         shuffle_job: shuffle_job_requested(shuffle_job),
         follow_user_id,
         unattended: unattended.unwrap_or(false),
-        batch: next_launch_batch(),
+        batch: remote_launch_batch().unwrap_or_else(next_launch_batch),
+        remote: remote_launch_batch().is_some(),
+        auto_server,
+        build,
     };
     let sequence = match launch_queue_admit(&app, &user_ids, &request).await? {
         Admitted::Appended(added) => return Ok(LaunchOutcome::appended(added)),
@@ -2225,7 +2525,11 @@ async fn launch_multiple(
     // Sequência nova: um "Close All Roblox" antigo não vale para ela.
     tracker.reset_launch_cancelled();
     // Vários clientes com o Multi Roblox desligado: pergunta se liga.
-    ask_enable_multi_roblox(&app, &settings, user_ids.len()).await;
+    // Pedido do celular não pergunta na tela do PC: ele cancelaria a pergunta que
+    // o dono está vendo (auditoria 09/12/2026, A1).
+    if remote_launch_batch().is_none() {
+        ask_enable_multi_roblox(&app, &settings, user_ids.len()).await;
+    }
 
     // Isolamento é opcional: se falhar, a fila segue (antes abortava o lote).
     let isolation_report = match run_pre_launch_isolation(&app, &settings).await {
@@ -2274,7 +2578,8 @@ async fn run_launch_queue_windows(
     let settings = app.state::<SettingsStore>();
     let catalog = app.state::<data::versions::VersionsCatalogStore>();
 
-    let delay = effective_join_delay_seconds(settings.get_int("General", "AccountJoinDelay"));
+    let raw_delay = join_delay_setting(&settings);
+    let delay = effective_join_delay_seconds(Some(raw_delay.as_str()).filter(|s| !s.trim().is_empty()));
     // Lidas uma vez para a sequência inteira.
     let multi_roblox_on = settings.get_bool("General", "EnableMultiRbx");
     let async_join = settings.get_bool("General", "AsyncJoin");
@@ -2286,6 +2591,8 @@ async fn run_launch_queue_windows(
     let reserve_singleton_event = settings.get_bool("General", "ReserveSingletonEvent");
     let start_minimized = settings.get_bool("General", "StartRobloxMinimized");
     let tracker = windows::tracker();
+    // Servidor de cada lote durante a fila (escolha automática).
+    let mut batch_servers = BatchServers::default();
 
     loop {
         // Uma conta entrou como outra e a pessoa ainda não disse se a fila segue.
@@ -2320,6 +2627,7 @@ async fn run_launch_queue_windows(
                     }
                     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
                 }
+                sequence.clear_rate_limit_streak();
             } else {
                 // Space launches by `delay` measured from the START of the previous
                 // account's launch — subtract the time already spent (auth + waiting
@@ -2361,15 +2669,54 @@ async fn run_launch_queue_windows(
                                 max = plan.cap.as_secs()
                             ),
                         );
-                        let joined = wait_for_game_join(
+                        let refused_code = || {
+                            client_join_signals()
+                                .get(&prev_uid)
+                                .filter(|s| s.pid == pid)
+                                .and_then(|s| s.join_failure)
+                                .map(|f| f.code)
+                                .filter(|code| join_failure_is_refusal(*code))
+                        };
+                        let signal = wait_for_game_join(
                             sequence,
                             plan,
-                            || join_signal_from(client_health_of(prev_uid, pid).as_ref()),
+                            || {
+                                join_signal_with_refusal(
+                                    client_health_of(prev_uid, pid).as_ref(),
+                                    refused_code().is_some(),
+                                )
+                            },
                             || tracker.is_launch_cancelled(),
                         )
                         .await;
-                        if joined {
-                            emit_launch_log(app, prev_uid, "info", "wait", "Joined the game: next account");
+                        match signal {
+                            JoinSignal::InGame => {
+                                emit_launch_log(app, prev_uid, "info", "wait", "Joined the game: next account");
+                                sequence.clear_rate_limit_streak();
+                            }
+                            // 429 dentro do cliente (o diálogo "Authentication
+                            // failed"): a fila desacelera antes da próxima. A
+                            // conta não é reaberta sozinha: o cliente dela fica
+                            // aberto (commands/launch_rate_limit.rs).
+                            JoinSignal::Refused => {
+                                let code = refused_code().flatten().unwrap_or(429);
+                                emit_launch_log(
+                                    app,
+                                    prev_uid,
+                                    "warn",
+                                    "wait",
+                                    log_msg!(
+                                        "Roblox refused this login inside the client (code {{code}}). This account is not reopened automatically, so its client stays open: launch it again later.",
+                                        code = code
+                                    ),
+                                );
+                                if let Some(pause) = sequence.note_client_refusal() {
+                                    for (level, line) in rate_limit_pause_lines(pause, false) {
+                                        emit_launch_log(app, prev_uid, level, "wait", line);
+                                    }
+                                }
+                            }
+                            JoinSignal::Loading | JoinSignal::NoLog => sequence.clear_rate_limit_streak(),
                         }
                     }
                     None => {
@@ -2382,6 +2729,8 @@ async fn run_launch_queue_windows(
                             log_msg!("Waiting {{seconds}}s before the next account (anti-captcha)", seconds = wait.as_secs()),
                         );
                         wait_before_next_account(sequence, wait, || tracker.is_launch_cancelled()).await;
+                        // Sem o log para dizer no que deu: a conta passou sem 429.
+                        sequence.clear_rate_limit_streak();
                     }
                 }
                 // O Roblox recusou uma entrada há pouco (403/429, ideia 59):
@@ -2402,6 +2751,13 @@ async fn run_launch_queue_windows(
                     wait_before_next_account(sequence, extra, || tracker.is_launch_cancelled()).await;
                 }
             }
+            // PC ainda ocupado com o cliente anterior: espera a CPU/RAM
+            // assentar (PRO, desligado por padrão; commands/launch_settle.rs).
+            // Tem teto, abre mesmo assim com aviso e para com Stop queue.
+            wait_for_pc_to_settle(app, prev.user_id, &settings, || {
+                tracker.is_launch_cancelled() || sequence.queued_count() == 0
+            })
+            .await;
             continue;
         }
 
@@ -2429,6 +2785,14 @@ async fn run_launch_queue_windows(
             continue;
         }
 
+        // O Roblox limitou os logins há pouco (429): espera passar antes do
+        // ticket desta conta. Sem 429 a espera é zero. A conta continua
+        // `queued` durante ela, então o X, o "Stop queue" e a pausa valem
+        // (commands/launch_rate_limit.rs).
+        if !wait_rate_limit_gate(sequence, uid, || tracker.is_launch_cancelled()).await {
+            continue;
+        }
+
         // A conta pode ter sido cancelada (`cancel_account_launch` ou
         // `stop_launch_queue`) entre a escolha e aqui: pular é só não fazer
         // nada por ela — nenhum cliente já aberto é tocado.
@@ -2453,7 +2817,18 @@ async fn run_launch_queue_windows(
         // game the user picked (previously a saved SavedPlaceId/SavedJobId
         // silently sent some accounts to a different server).
         let acct_place = request.place_id;
-        let acct_job = request.job_id.clone();
+        // Servidor escolhido pela tela: confere a vaga antes desta conta e
+        // troca de servidor quando enche (nunca o Job ID que a pessoa deu).
+        let acct_job = batch_server_job(
+            app,
+            state.inner(),
+            &mut batch_servers,
+            &request,
+            uid,
+            sequence.queued_in_batch(request.batch) + 1,
+        )
+        .await
+        .unwrap_or_else(|| request.job_id.clone());
         let launch_data = request.launch_data.clone();
         let follow_to = follow_target(&request);
         let follow_user = request.follow_user || follow_to.is_some();
@@ -2463,7 +2838,11 @@ async fn run_launch_queue_windows(
             .filter(|version| !version.is_empty());
         // Exceções desta conta. A fila é sequencial e o patch roda logo antes de
         // cada spawn, então cada cliente abre com o que a sua conta pediu.
-        let acct_overrides = account.and_then(|a| account_client_overrides(&a.fields));
+        let (group_defaults, group_defaults_broken) = data::accounts::GroupDefaults::load_with_warning(&settings);
+        if group_defaults_broken.is_some() {
+            emit_launch_log(app, uid, "warn", "group-defaults", group_defaults_unreadable_log());
+        }
+        let acct_overrides = account.and_then(|a| account_client_overrides(&group_defaults.resolve(a)));
         let acct_start_minimized = acct_overrides
             .as_ref()
             .and_then(|o| o.start_minimized)
@@ -2513,7 +2892,9 @@ async fn run_launch_queue_windows(
         // Lido a cada conta: ligar o toggle no meio da fila já vale para a próxima.
         let allow_launch_on_open_version = settings.get_bool("Versions", "AllowLaunchOnOpenVersion");
         if version_guard_blocks(&running_keys, &acct_version_id, allow_launch_on_open_version) {
-            if !ask_version_conflict(app, &running_keys, &acct_version_id).await {
+            // O celular não faz a pergunta na tela do PC (cancelaria a do dono):
+            // lá, "não" já vale e a conta fica de fora com o mesmo aviso.
+            if request.remote || !ask_version_conflict(app, &running_keys, &acct_version_id).await {
                 // O painel de sessão desenha `entry.error` cru: aqui vai frase, não
                 // o código `version-conflict` que viaja no evento `launch-progress`.
                 sequence.mark(
@@ -2575,7 +2956,7 @@ async fn run_launch_queue_windows(
             // Falha de Multi Roblox aborta a fila inteira (diferente dos erros
             // por conta): sem o mutex, todo cliente novo derruba o anterior. A
             // pergunta diz isso (D3).
-            match ensure_multi_roblox_enabled(auto_close_multi_conflicts, reserve_singleton_event, Some(app)).await {
+            match ensure_multi_roblox_enabled(effective_auto_close(auto_close_multi_conflicts, &request), reserve_singleton_event, Some(app), QuestionOwner::of_request(request.remote, request.batch)).await {
                 Ok(Some(notice)) => emit_launch_log(app, uid, "warn", "multi-roblox", multi_roblox_notice_log(notice)),
                 Ok(None) => {}
                 Err(err) => {
@@ -2590,8 +2971,20 @@ async fn run_launch_queue_windows(
         windows::refresh_production_version().await;
         // Mesma pasta para o patch e para o spawn do old join (ver o launch de
         // uma conta, acima).
-        let (acct_use_old_join, acct_client_dir) =
-            resolve_client_dir(app, uid, acct_use_old_join, acct_version_id.as_deref(), &acct_base_path).await;
+        // Item 17: a build escolhida pelo pedido desta conta (ver o launch de uma conta).
+        let acct_kept =
+            plan_kept_build_for_account(app, uid, request.build, acct_use_old_join, acct_version_id.is_some()).await;
+        if acct_kept == KeptBuildPlan::Skip {
+            sequence.mark(uid, LaunchQueueState::Failed, Some(SKIPPED_FOR_ROBLOX_UPDATE.to_string()));
+            continue;
+        }
+        let (acct_use_old_join, acct_client_dir) = match acct_kept.dir() {
+            Some(dir) => {
+                kept_build_folder_line(app, uid, &dir);
+                (false, dir)
+            }
+            None => resolve_client_dir(app, uid, acct_use_old_join, acct_version_id.as_deref(), &acct_base_path).await,
+        };
 
         // Só o cliente anterior **desta** conta. Não fechou: segue com um aviso (D2).
         if auto_close_last_process && tracker.get_pid(uid).is_some() {
@@ -2611,25 +3004,56 @@ async fn run_launch_queue_windows(
             }
         };
         emit_launch_log(app, uid, "info", "auth", "Requesting authentication ticket...");
-        let ticket_result = run_with_session_retry(state.inner(), uid, |cookie| async move {
-            api::auth::get_auth_ticket(&cookie).await
-        })
-        .await;
+        // A volta depois de um 429 nunca renova a sessão (o refresh derruba
+        // as outras sessões da conta).
+        let ticket_result = if sequence.is_rate_limit_retry(uid) {
+            auth_ticket_without_refresh(state.inner(), uid).await
+        } else {
+            run_with_session_retry(state.inner(), uid, |cookie| async move {
+                api::auth::get_auth_ticket(&cookie).await
+            })
+            .await
+        };
+        // 403 seco: nova tentativa automática da fila, sem refresh, dentro do
+        // limite de tentativas (commands/launch_retry.rs).
+        let ticket_result = match ticket_result {
+            Err(e) if api::auth::is_plain_ticket_refusal(&e) => {
+                let retries = ticket_403_retries(launch_retry_limit(&settings));
+                recover_ticket_403(app, state.inner(), uid, e, retries, || tracker.is_launch_cancelled()).await
+            }
+            other => other,
+        };
+        // 429: a conta volta para a fila no mesmo lugar e a fila espera antes
+        // de tentá-la de novo (commands/launch_rate_limit.rs). Nada de sessão
+        // morta nem de falha: é o Roblox pedindo calma.
+        if let Err(e) = &ticket_result {
+            if let Some(limit) = api::auth::ticket_rate_limit(e) {
+                if let Some(pause) = sequence.defer_rate_limited(uid, limit.retry_after_secs, launch_retry_limit(&settings)) {
+                    for (level, line) in rate_limit_pause_lines(pause, true) {
+                        emit_launch_log(app, uid, level, "auth", line);
+                    }
+                    continue;
+                }
+            }
+        }
         let ticket = match ticket_result {
             Ok(t) => {
                 emit_launch_log(app, uid, "success", "auth", "Authentication ticket obtained");
                 t
             }
             Err(e) => {
-                for (level, step, line) in auth_ticket_failure_lines(&e) {
+                let known = cached_moderation(uid, std::time::Instant::now());
+                for (level, step, line) in auth_ticket_failure_lines(&e, known.as_ref()) {
                     emit_launch_log(app, uid, level, step, line);
                 }
                 mark_account_session_dead(state.inner(), app, uid, &e);
-                notify_webhook(app, WebhookEventKind::LaunchFailed, uid, Some(auth_ticket_webhook_reason(&e)), None);
-                if is_moderated_error(&e) {
-                    mark_account_moderated(state.inner(), app, uid);
-                    emit_launch_log(app, uid, "warn", "moderated", "Account moved to the Moderated group");
-                    refresh_moderation_after_ticket_failure(app, uid);
+                if api::auth::is_account_moderated_error(&e) {
+                    // Ban ou trava de captcha: `fetch_moderation` lê o estado e move para
+                    // `moderadas` (só o ban valendo é chamado de banido); o aviso do
+                    // Discord sai depois da leitura.
+                    refresh_moderation_after_ticket_failure(app, uid, e.clone());
+                } else {
+                    notify_webhook(app, WebhookEventKind::LaunchFailed, uid, Some(auth_ticket_webhook_reason(&e, known.as_ref())), None);
                 }
                 sequence.mark(uid, LaunchQueueState::Failed, Some(e));
                 // A fila segue com a próxima, depois de uma pausa curta.
@@ -2670,6 +3094,7 @@ async fn run_launch_queue_windows(
             acct_overrides.as_ref(),
             Some(&acct_client_dir),
         );
+        warn_client_settings_not_applied(app, uid, &acct_window);
 
         // O "quem entrou por último" do Roblox sai antes do spawn (ideia 63).
         clear_roblox_sign_in_before_launch(app, &settings, uid);
@@ -2681,6 +3106,7 @@ async fn run_launch_queue_windows(
             std::time::Duration::from_secs(acct_pid_wait_secs + 30),
         );
         let job_for_spawn = resolved_launch.job_id.as_str();
+        let acct_fallbacks_before = windows::protocol_fallback_count();
         let launch_result = if acct_use_old_join {
             windows::launch_old_join_from(
                 &acct_client_dir,
@@ -2707,8 +3133,14 @@ async fn run_launch_queue_windows(
                 &private_join.link_code,
                 teleport_join,
             );
-            windows::launch_url(&url).await
+            match &acct_kept {
+                KeptBuildPlan::Open { exe, .. } => windows::launch_url_from(&url, exe),
+                _ => windows::launch_url(&url).await,
+            }
         };
+        if windows::protocol_fallback_count() != acct_fallbacks_before && launch_result.is_ok() {
+            warn_player_protocol_fallback(app, uid);
+        }
         if let Err(err) = &launch_result {
             emit_launch_log(app, uid, "error", "spawn", log_msg!("Could not open the client: {{error}}", error = err.to_string()));
             notify_webhook(app, WebhookEventKind::LaunchFailed, uid, Some(WebhookReason::ClientDidNotOpen), None);
@@ -2721,7 +3153,7 @@ async fn run_launch_queue_windows(
         let acct_detected_pid =
             wait_for_new_roblox_pid(&pids_before, std::time::Duration::from_secs(acct_pid_wait_secs)).await;
         // Ideia 41: o instalador do Roblox assumiu este launch? Só avisa.
-        warn_if_installer_took_over(app, uid);
+        warn_if_installer_took_over(app, uid, acct_detected_pid);
         if acct_detected_pid.is_none() && !acct_isolation_wipes_install {
             emit_launch_log(app, uid, "warn", "pid", "PID not detected in the expected time");
             tracker.clear_pending_launch(pending_launch);
@@ -2779,6 +3211,10 @@ async fn run_launch_queue_windows(
                     std::time::Duration::from_secs(14),
                 ));
             }
+            // Item 17: a vigia da build velha (ver o launch de uma conta).
+            if let KeptBuildPlan::Open { version, watch: true, .. } = &acct_kept {
+                watch_old_build_start(sequence, uid, pid, version, request.build.may_ask).await;
+            }
         }
 
         // A próxima volta do laço espera o intervalo desta conta — se ainda
@@ -2810,7 +3246,11 @@ async fn launch_multiple(
     shuffle_job: Option<bool>,
     follow_user_id: Option<i64>,
     unattended: Option<bool>,
+    auto_server: Option<AutoServerPick>,
+    // Item 17: só o Windows pergunta sobre a atualização do Roblox.
+    ask_roblox_update: Option<bool>,
 ) -> Result<LaunchOutcome, String> {
+    let _ = ask_roblox_update;
     #[cfg(target_os = "macos")]
     {
         if user_ids.is_empty() {
@@ -2830,7 +3270,10 @@ async fn launch_multiple(
             shuffle_job: shuffle_job_requested(shuffle_job),
             follow_user_id,
             unattended: unattended.unwrap_or(false),
-            batch: next_launch_batch(),
+            batch: remote_launch_batch().unwrap_or_else(next_launch_batch),
+            remote: remote_launch_batch().is_some(),
+            auto_server,
+            build: LaunchBuildChoice::default(),
         };
         let sequence = match launch_queue_admit(&app, &user_ids, &request).await? {
             Admitted::Appended(added) => return Ok(LaunchOutcome::appended(added)),
@@ -2846,7 +3289,7 @@ async fn launch_multiple(
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (app, user_ids, place_id, job_id, launch_data, shuffle_job, follow_user_id);
+        let _ = (app, user_ids, place_id, job_id, launch_data, shuffle_job, follow_user_id, unattended, auto_server);
         Err("Launching is only supported on Windows and macOS".to_string())
     }
 }
@@ -2867,13 +3310,15 @@ async fn run_launch_queue_macos(
 
     // macOS mantém o espaçamento próprio (sem o piso de 8 s do Windows),
     // mas já sem o cast que fazia um valor negativo virar `u64::MAX`.
-    let delay = configured_join_delay_seconds(settings.get_int("General", "AccountJoinDelay"));
+    let raw_delay = join_delay_setting(&settings);
+    let delay = configured_join_delay_seconds(Some(raw_delay.as_str()).filter(|s| !s.trim().is_empty()));
     let multi_roblox_on = settings.get_bool("General", "EnableMultiRbx");
     let async_join = settings.get_bool("General", "AsyncJoin");
     let teleport_join = settings.get_bool("Developer", "IsTeleport");
     let old_join_wanted = settings.get_bool("Developer", "UseOldJoin");
     let auto_close_last_process = settings.get_bool("General", "AutoCloseLastProcess");
     let tracker = macos::tracker();
+    let mut batch_servers = BatchServers::default();
     loop {
         if tracker.is_launch_cancelled() {
             sequence.cancel_remaining();
@@ -2933,7 +3378,16 @@ async fn run_launch_queue_macos(
         // Always launch into the place/job of this account's own batch
         // (per-account saved-game overrides removed — see the Windows path).
         let acct_place = request.place_id;
-        let acct_job = request.job_id.clone();
+        let acct_job = batch_server_job(
+            app,
+            state.inner(),
+            &mut batch_servers,
+            &request,
+            uid,
+            sequence.queued_in_batch(request.batch) + 1,
+        )
+        .await
+        .unwrap_or_else(|| request.job_id.clone());
         let follow_to = follow_target(&request);
         let follow_user = request.follow_user || follow_to.is_some();
         let _ = app.emit(
@@ -2980,7 +3434,7 @@ async fn run_launch_queue_macos(
             .get_all()
             .ok()
             .and_then(|list| list.into_iter().find(|a| a.user_id == uid))
-            .and_then(|a| account_client_overrides(&a.fields));
+            .and_then(|a| account_client_overrides(&data::accounts::effective_account_fields(&a, &settings)));
         patch_client_settings_for_launch(
             &settings,
             LaunchClientProfile::Normal,
@@ -3141,6 +3595,8 @@ fn cmd_kill_roblox(user_id: i64) -> Result<bool, String> {
 fn focus_roblox_window(user_id: i64) -> Result<bool, String> {
     #[cfg(target_os = "windows")]
     {
+        // A janela que o preview (Sessão ou Live) deixou invisível volta a aparecer.
+        platform::windows::thumbs_unhide(user_id);
         let window = platform::windows::tracker()
             .get_pid(user_id)
             .and_then(platform::windows::find_main_window);
@@ -3209,7 +3665,8 @@ fn arrange_windows_grid_with(
         } else {
             platform::windows::arrange_roblox_grid
         };
-        let (arranged, total) = arrange(&monitor_indices, gap, size, &excluded, style)?;
+        let rules = grid_account_rules(state.inner());
+        let (arranged, total) = arrange(&monitor_indices, gap, size, &excluded, &rules, style)?;
         return Ok(GridArrangeResult { arranged, total });
     }
     #[cfg(not(target_os = "windows"))]
@@ -3284,6 +3741,13 @@ pub struct ClientCpuView {
     pub pending: bool,
     /// O Windows recusou a escolha de agora (o Console diz o motivo).
     pub failed: bool,
+    /// O modo de eficiência (EcoQoS) do controle está ligado neste cliente.
+    pub eco: bool,
+    /// Os núcleos em que o controle o pôs (`efficiency`/`performance`);
+    /// `None` = todos.
+    pub cores: Option<String>,
+    /// "Só no fundo": este é o cliente em uso, e por isso roda sem os limites.
+    pub lifted: bool,
 }
 
 /// Um cliente aberto, para o Painel de Sessão (`get_running_instances`). Os
@@ -3305,6 +3769,10 @@ pub struct RunningInstance {
     /// Controle de CPU — ver cpu_control.rs. `None` para o cliente do site, na
     /// build grátis e com a licença PRO vencida.
     cpu: Option<ClientCpuView>,
+    /// CPU %, memória e tempo aberto — ver process_usage.rs (só leitura, as
+    /// duas builds, também o cliente do site). `None` na leitura que falhou
+    /// (o processo fechou) e fora do Windows.
+    usage: Option<ProcessUsage>,
 }
 
 /// Os clientes rastreados que continuam abertos, sem ordem garantida.
@@ -3312,15 +3780,20 @@ pub struct RunningInstance {
 fn get_running_instances() -> Result<Vec<RunningInstance>, String> {
     #[cfg(target_os = "windows")]
     {
-        let rows = platform::windows::tracker()
+        let open: Vec<_> = platform::windows::tracker()
             .get_all()
             .into_iter()
             // Cliente morto que o tracker ainda não esqueceu: não está aberto.
             .filter(|p| client_still_open(client_health_of(p.user_id, p.pid).as_ref()))
+            .collect();
+        let mut usages = process_usages(&open.iter().map(|p| p.pid).collect::<Vec<_>>());
+        let rows = open
+            .into_iter()
             .map(|p| RunningInstance {
                 health: client_health_of(p.user_id, p.pid),
                 memory: client_memory_of(p.user_id),
                 cpu: client_cpu_of(p.user_id),
+                usage: usages.remove(&p.pid),
                 pid: p.pid,
                 user_id: p.user_id,
                 browser_tracker_id: p.browser_tracker_id,
@@ -3342,6 +3815,7 @@ fn get_running_instances() -> Result<Vec<RunningInstance>, String> {
                 health: None,
                 memory: None,
                 cpu: None,
+                usage: None,
             })
             .collect();
         Ok(rows)
@@ -3595,6 +4069,84 @@ mod launch_queue_tests {
         assert_eq!(queue.state_of(1), None);
     }
 
+
+    // ---- pedido remoto (celular): lote próprio e sem auto-close -----------------
+
+    #[test]
+    fn a_remote_request_never_passes_auto_close() {
+        let remote = LaunchRequest { remote: true, ..request(1, "") };
+        assert!(!effective_auto_close(true, &remote), "remote ignores the opt-in");
+        assert!(effective_auto_close(true, &request(1, "")), "a click on the PC keeps it");
+        assert!(!effective_auto_close(false, &request(1, "")));
+        // O laço passa o pedido da entrada pelo filtro antes de chamar o Multi Roblox.
+        let src = include_str!("launch.rs");
+        let body = src.split("async fn run_launch_queue_windows(").nth(1).unwrap().split("\n\u{7d}\n").next().unwrap();
+        assert!(body.contains("effective_auto_close(auto_close_multi_conflicts, &request)"));
+        assert!(!body.contains("ensure_multi_roblox_enabled(auto_close_multi_conflicts"));
+    }
+
+    #[test]
+    fn the_task_local_marks_requests_as_remote_with_their_own_batch() {
+        assert_eq!(remote_launch_batch(), None);
+        let seen = futures_lite_block(REMOTE_LAUNCH_BATCH.scope(77, async { remote_launch_batch() }));
+        assert_eq!(seen, Some(77));
+    }
+
+    fn futures_lite_block<F: std::future::Future>(f: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(f)
+    }
+
+    #[test]
+    fn revoking_a_remote_batch_keeps_a_pc_click_for_the_same_account() {
+        let mut queue = LaunchQueue::default();
+        let pc = LaunchRequest { batch: 5, ..request(1, "a") };
+        assert_eq!(queue.admit(&[1, 2], &pc, 1_000), Admission::Started(FIRST));
+        // O celular pede 2 e 3 em outro lote: a 2 já espera pelo clique do PC (não entra de novo).
+        let phone = LaunchRequest { batch: 9, remote: true, ..request(1, "a") };
+        assert_eq!(queue.admit(&[2, 3], &phone, 2_000), Admission::Appended { added: 1 });
+        assert_eq!(queue.cancel_queued_in_batch(9, 3_000), 1);
+        let states: Vec<_> = queue.entries.iter().map(|e| (e.user_id, e.state)).collect();
+        assert_eq!(
+            states,
+            vec![
+                (1, LaunchQueueState::Queued),
+                (2, LaunchQueueState::Queued),
+                (3, LaunchQueueState::Cancelled)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_remote_batch_drops_only_the_accounts_no_longer_allowed() {
+        let mut queue = LaunchQueue::default();
+        let pc = LaunchRequest { batch: 5, ..request(1, "a") };
+        queue.admit(&[1], &pc, 1_000);
+        let phone = LaunchRequest { batch: 9, remote: true, ..request(1, "a") };
+        queue.admit(&[2, 3, 4], &phone, 2_000);
+        // A 3 saiu do perfil; a 1 é do PC (outro lote) e fica mesmo "não permitida".
+        assert_eq!(queue.cancel_queued_in_batch_where(9, 3_000, |id| id == 3 || id == 1), 1);
+        let states: Vec<_> = queue.entries.iter().map(|e| (e.user_id, e.state)).collect();
+        assert_eq!(
+            states,
+            vec![
+                (1, LaunchQueueState::Queued),
+                (2, LaunchQueueState::Queued),
+                (3, LaunchQueueState::Cancelled),
+                (4, LaunchQueueState::Queued)
+            ]
+        );
+    }
+
+    #[test]
+    fn revoking_a_remote_batch_leaves_a_launching_account_alone() {
+        let mut queue = LaunchQueue::default();
+        let phone = LaunchRequest { batch: 9, remote: true, ..request(1, "a") };
+        queue.admit(&[1, 2], &phone, 1_000);
+        assert!(queue.set_state(1, LaunchQueueState::Launching, None, 1_500));
+        assert_eq!(queue.cancel_queued_in_batch(9, 2_000), 1);
+        assert_eq!(queue.state_of(1), Some(LaunchQueueState::Launching));
+    }
+
     // ---- reserva da sequência -------------------------------------------------
 
     #[test]
@@ -3643,6 +4195,43 @@ mod launch_queue_tests {
             Admission::Started(FIRST)
         );
         queue
+    }
+
+    /// Item 17: a build velha fechou antes do jogo e o Roblox foi atualizado —
+    /// a conta volta para a fila (só ela, só para o dono, nunca a que ainda
+    /// espera a vez) e o pedido leva a escolha de build junto.
+    #[test]
+    fn an_account_whose_old_build_closed_goes_back_to_the_queue() {
+        let mut queue = appendable_with(&[1, 2]);
+        queue.set_state(1, LaunchQueueState::Launching, None, 1_100);
+        queue.set_state(1, LaunchQueueState::Done, None, 1_200);
+        assert!(!queue.requeue_for_roblox_update(FIRST + 1, 1, 1_300), "another sequence");
+        assert!(!queue.requeue_for_roblox_update(FIRST, 2, 1_300), "still waiting its turn");
+        assert!(queue.requeue_for_roblox_update(FIRST, 1, 1_300));
+        let entry = queue.entries.iter().find(|e| e.user_id == 1).unwrap();
+        assert_eq!(entry.state, LaunchQueueState::Queued);
+        assert_eq!(entry.error.as_deref(), Some(ROBLOX_UPDATE_QUEUE_NOTE));
+        let next = queue.next_or_finish(FIRST).expect("the account is picked again");
+        assert_eq!(next.user_id, 1);
+        let keep = LaunchRequest { build: LaunchBuildChoice { keep_installed: true, may_ask: true }, ..request(5, "") };
+        assert_eq!(keep.clone().build, keep.build, "the choice travels with the request");
+    }
+
+    /// O servidor novo de um lote é escolhido para as contas **dele** que
+    /// faltam, não para as de outro lote que entrou no fim da fila.
+    #[test]
+    fn the_queued_count_of_a_batch_ignores_other_batches() {
+        let mut queue = LaunchQueue::default();
+        let first = LaunchRequest { batch: 1, ..request(123, "job-abc") };
+        assert_eq!(queue.admit(&[1, 2, 3], &first, 1_000), Admission::Started(FIRST));
+        let second = LaunchRequest { batch: 2, ..request(777, "outro") };
+        assert_eq!(queue.admit(&[9], &second, 1_100), Admission::Appended { added: 1 });
+        queue.set_state(1, LaunchQueueState::Launching, None, 1_200);
+
+        assert_eq!(queue.queued_in_batch_for(FIRST, 1), 2);
+        assert_eq!(queue.queued_in_batch_for(FIRST, 2), 1);
+        // Outra sequência não vê nada desta.
+        assert_eq!(queue.queued_in_batch_for(FIRST + 1, 1), 0);
     }
 
     #[test]
@@ -3717,6 +4306,9 @@ mod launch_queue_tests {
             follow_user_id: None,
             unattended: false,
             batch: 0,
+            remote: false,
+            auto_server: None,
+            build: LaunchBuildChoice::default(),
         };
         assert_eq!(queue.admit(&[3], &game_b, 2_000), Admission::Appended { added: 1 });
 
@@ -4608,6 +5200,24 @@ mod launch_command_tests {
         );
     }
 
+    /// Auditoria 08/12/2026 (V1): um Job ID `vip:<código>` ou um link privado
+    /// é a chave do servidor; a linha do Console (que vai ao `RAMConsole.jsonl`)
+    /// nunca o escreve.
+    #[test]
+    fn launch_target_description_never_writes_a_private_server_code() {
+        for job in [
+            "vip:ABCDEF123456",
+            "VIP:abc",
+            "https://www.roblox.com/games/1/x?privateServerLinkCode=SECRET1",
+            "https://www.roblox.com/share?code=SECRET2&type=Server",
+            "roblox://placeId=1&linkCode=SECRET3",
+            "accessCode=SECRET4",
+        ] {
+            let text = launch_target_description(false, "", job).render();
+            assert_eq!(text, "private/VIP server", "{job}");
+        }
+    }
+
     #[test]
     fn launch_target_description_keeps_unicode_job_ids_intact() {
         assert_eq!(
@@ -4831,39 +5441,40 @@ mod launch_command_tests {
     }
 
     // ---- effective_join_delay_seconds ---------------------------------------
+    // Item 14 (dono, 06/12): o atraso segue o valor salvo, com piso técnico de
+    // 1 s; o piso fixo de 8 s saiu.
 
     #[test]
-    fn effective_join_delay_seconds_defaults_to_eight_seconds() {
+    fn effective_join_delay_seconds_uses_the_saved_value_down_to_one() {
+        assert_eq!(effective_join_delay_seconds(Some("3")), 3);
+        assert_eq!(effective_join_delay_seconds(Some("1")), 1);
+        assert_eq!(effective_join_delay_seconds(Some("0")), 1);
         assert_eq!(effective_join_delay_seconds(None), 8);
-        assert_eq!(effective_join_delay_seconds(Some(8)), 8);
+        assert_eq!(effective_join_delay_seconds(Some("-5")), 8);
+        assert_eq!(effective_join_delay_seconds(Some("abc")), 8);
+        assert_eq!(effective_join_delay_seconds(Some("30")), 30);
+        assert_eq!(effective_join_delay_seconds(Some("3600")), 3600);
+        assert_eq!(MIN_JOIN_GAP_SECS, 1);
     }
 
     #[test]
-    fn effective_join_delay_seconds_enforces_the_captcha_floor() {
-        // Regression guard: a short AccountJoinDelay must never push auth-ticket
-        // redemptions closer together than the captcha floor.
-        assert_eq!(effective_join_delay_seconds(Some(0)), MIN_JOIN_GAP_SECS);
-        assert_eq!(effective_join_delay_seconds(Some(1)), MIN_JOIN_GAP_SECS);
-        assert_eq!(effective_join_delay_seconds(Some(7)), MIN_JOIN_GAP_SECS);
-        assert_eq!(MIN_JOIN_GAP_SECS, 8);
+    fn fractional_delay_rounds_up_instead_of_falling_back_to_eight() {
+        // O campo antigo tinha step=0.5 e gravava "2.5"; o get_int falhava e a
+        // fila usava 8 s calada.
+        assert_eq!(effective_join_delay_seconds(Some("2.5")), 3);
+        assert_eq!(effective_join_delay_seconds(Some("8.5")), 9);
+        assert_eq!(effective_join_delay_seconds(Some(" 4 ")), 4);
     }
 
     #[test]
-    fn effective_join_delay_seconds_keeps_a_longer_configured_delay() {
-        assert_eq!(effective_join_delay_seconds(Some(30)), 30);
-        assert_eq!(effective_join_delay_seconds(Some(3600)), 3600);
-    }
-
-    #[test]
-    fn effective_join_delay_seconds_treats_a_negative_setting_as_the_default() {
+    fn effective_join_delay_seconds_treats_a_negative_or_broken_setting_as_the_default() {
         // Regressão: o cast i64 -> u64 dava a volta e um AccountJoinDelay
-        // negativo (INI editado à mão) virava `u64::MAX` — a fila do multi
-        // launch parava para sempre entre duas contas. Valor inválido agora
-        // cai no default, igual a chave ausente.
-        assert_eq!(effective_join_delay_seconds(Some(-1)), 8);
-        assert_eq!(effective_join_delay_seconds(Some(-8)), 8);
-        assert_eq!(effective_join_delay_seconds(Some(i64::MIN)), 8);
-        assert_eq!(effective_join_delay_seconds(Some(-1)), effective_join_delay_seconds(None));
+        // negativo (INI editado à mão) virava `u64::MAX`. Valor inválido cai
+        // no default, igual a chave ausente.
+        assert_eq!(effective_join_delay_seconds(Some("-1")), 8);
+        assert_eq!(effective_join_delay_seconds(Some("NaN")), 8);
+        assert_eq!(effective_join_delay_seconds(Some("inf")), 8);
+        assert_eq!(effective_join_delay_seconds(Some("-1")), effective_join_delay_seconds(None));
     }
 
     #[test]
@@ -4871,10 +5482,10 @@ mod launch_command_tests {
         // O caminho macOS usa o valor cru (piso próprio de 12 s só com
         // EnableMultiRbx), então a sanitização tem que viver fora do piso.
         assert_eq!(configured_join_delay_seconds(None), 8);
-        assert_eq!(configured_join_delay_seconds(Some(3)), 3);
-        assert_eq!(configured_join_delay_seconds(Some(0)), 0);
-        assert_eq!(configured_join_delay_seconds(Some(-1)), 8);
-        assert_eq!(configured_join_delay_seconds(Some(i64::MIN)), 8);
+        assert_eq!(configured_join_delay_seconds(Some("3")), 3);
+        assert_eq!(configured_join_delay_seconds(Some("0")), 0);
+        assert_eq!(configured_join_delay_seconds(Some("-1")), 8);
+        assert_eq!(configured_join_delay_seconds(Some("1e30")), 8);
     }
 
     // ---- launch_jitter_ms / next_account_wait -------------------------------
@@ -5193,6 +5804,18 @@ mod launch_command_tests {
     }
 
     #[test]
+    fn focusing_an_account_unhides_it_first() {
+        let src = include_str!("launch.rs");
+        let body = &src[src.find("fn focus_roblox_window(").expect("fn")..];
+        let body = &body[..body.find("
+}
+").expect("end")];
+        let unhide = body.find("thumbs_unhide(user_id)").expect("unhide");
+        let focus = body.find("focus_window").expect("focus");
+        assert!(unhide < focus, "the window must reappear before it is focused");
+    }
+
+    #[test]
     fn focus_roblox_window_reports_false_for_an_untracked_account() {
         assert_eq!(focus_roblox_window(-987_654_321).unwrap(), false);
     }
@@ -5248,13 +5871,24 @@ mod launch_command_tests {
                 applied: true,
                 pending: false,
                 failed: false,
+                eco: true,
+                cores: Some("efficiency".into()),
+                lifted: false,
             }),
+            usage: Some(ProcessUsage { cpu_percent: Some(12.5), ram_mb: 900, uptime_secs: 60 }),
         })
         .unwrap();
         assert_eq!(json["pid"], 42);
+        // Medidor de processos (process_usage.rs), em camelCase como a UI lê.
+        assert_eq!(json["usage"]["cpuPercent"], 12.5);
+        assert_eq!(json["usage"]["ramMb"], 900);
+        assert_eq!(json["usage"]["uptimeSecs"], 60);
         // Controle de CPU (cpu_control.rs), em camelCase como a UI lê.
         assert_eq!(json["cpu"]["applied"], true);
         assert_eq!(json["cpu"]["failed"], false);
+        assert_eq!(json["cpu"]["eco"], true);
+        assert_eq!(json["cpu"]["cores"], "efficiency");
+        assert_eq!(json["cpu"]["lifted"], false);
         // Memória e limite (memory_ceiling.rs), em camelCase como a UI lê.
         assert_eq!(json["memory"]["memoryMb"], 2500);
         assert_eq!(json["memory"]["limitMb"], 2048);
@@ -5287,15 +5921,24 @@ mod launch_join_wait_tests {
     }
 
     #[test]
-    fn the_plan_keeps_the_anti_captcha_floor_and_caps_at_20_seconds() {
+    fn the_plan_keeps_the_signal_floor_and_caps_at_20_seconds() {
         let p = plan(8);
         assert_eq!(p.floor, Duration::from_secs(5), "8 s from the start of the launch");
         assert_eq!(p.fixed, Duration::from_secs(5));
         assert_eq!(p.cap, Duration::from_secs(17), "20 s from the start of the launch");
         // Um AccountJoinDelay maior que o teto vira o teto.
         assert_eq!(plan(30).cap, Duration::from_secs(27));
-        // O piso nunca desce do anti-captcha, nem com delay abaixo dele.
-        assert_eq!(plan(0).floor, Duration::from_secs(5));
+    }
+
+    #[test]
+    fn join_wait_floor_never_exceeds_the_configured_delay() {
+        // Item 14: um atraso abaixo de 8 s nunca é esticado para 8 s.
+        let zero = Duration::from_secs(0);
+        assert_eq!(join_wait_plan(3, zero, 0).floor, next_account_wait(3, zero, 0));
+        assert_eq!(join_wait_plan(1, zero, 0).floor, next_account_wait(1, zero, 0));
+        // Um atraso longo ainda pode ser cortado para 8 s pelo sinal de jogo.
+        assert_eq!(join_wait_plan(30, zero, 0).floor, next_account_wait(8, zero, 0));
+        assert_eq!(JOIN_SIGNAL_FLOOR_SECS, 8);
     }
 
     #[test]
@@ -5394,9 +6037,9 @@ mod join_delay_random_tests {
     }
 
     #[test]
-    fn the_captcha_floor_still_holds_for_every_draw() {
-        // O mínimo que entra no sorteio já passou pelo piso anti-captcha.
-        let floor = effective_join_delay_seconds(Some(1));
+    fn the_technical_floor_holds_for_every_draw() {
+        // O mínimo que entra no sorteio já passou pelo piso técnico (1 s).
+        let floor = effective_join_delay_seconds(Some("0"));
         let span = join_delay_span(floor, true, "12");
         for _ in 0..300 {
             assert!(span.pick() >= MIN_JOIN_GAP_SECS);

@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ArrowRight, ServerOff } from "lucide-react";
 import { useStore } from "../../store";
+import { setActivity } from "../layout/activeNow";
 import type { UseSettingsReturn } from "../../hooks/useSettings.ts";
 import { useTr } from "../../i18n/text";
 import { Toggle } from "../ui/Toggle.tsx";
@@ -10,6 +11,7 @@ import { TextField } from "../ui/TextField.tsx";
 import { Button } from "../ui/Button";
 import { Divider } from "../ui/Divider.tsx";
 import { SectionLabel } from "../ui/SectionLabel.tsx";
+import { SettingsGroup } from "./SettingsGroup";
 import { RestartBadge } from "../ui/RestartBadge";
 import { SettingRow, SettingsCallout, SettingsPane } from "./settingsLayout";
 
@@ -44,7 +46,10 @@ export function useWebServerStatus() {
 
   const refresh = useCallback(async () => {
     try {
-      setStatus(await invoke<WebServerStatus>("get_web_server_status"));
+      const next = await invoke<WebServerStatus>("get_web_server_status");
+      setStatus(next);
+      // O ponto verde da barra lateral acompanha a hora em que liga ou desliga, sem esperar a leitura do menu.
+      setActivity("webserver", next?.running === true);
     } catch {
       // The next poll tries again.
     }
@@ -281,6 +286,7 @@ export function WebServerMoved() {
   const { setActivePage } = useStore();
   return (
     <SettingsPane>
+      <SettingsGroup id="webserver-moved" title={t("Where it moved")}>
       <SettingRow
         label={t("The Web Server has its own page")}
         description={t("Turn it on, set the password and choose what scripts can do on the Web Server page.")}
@@ -291,6 +297,7 @@ export function WebServerMoved() {
           </Button>
         }
       />
+      </SettingsGroup>
     </SettingsPane>
   );
 }

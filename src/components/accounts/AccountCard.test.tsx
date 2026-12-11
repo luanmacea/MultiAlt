@@ -243,7 +243,7 @@ describe("Play — launches the account the most obvious way", () => {
     await waitFor(() => expect(playButton(3)).toHaveAttribute("data-action", "join"));
     expect(await within(card(3)).findByRole("button", { name: "Play Pet Simulator 99 with charlie" })).toBeInTheDocument();
     await userEvent.click(playButton(3));
-    expect(store.joinServer).toHaveBeenCalledWith(3, { placeId: String(PETS), jobId: "", launchData: "" });
+    expect(store.joinServer).toHaveBeenCalledWith(3, { placeId: String(PETS), jobId: "", launchData: "", askRobloxUpdate: true });
     // O Play não mexe na seleção.
     expect(store.handleSelect).not.toHaveBeenCalled();
     expect(store.setChooseGameOpen).not.toHaveBeenCalled();
@@ -260,7 +260,7 @@ describe("Play — launches the account the most obvious way", () => {
     await waitFor(() => expect(playButton(3)).toHaveAttribute("data-action", "join"));
     expect(await within(card(3)).findByRole("button", { name: "Play Life Sentence with charlie" })).toBeInTheDocument();
     await userEvent.click(playButton(3));
-    expect(store.joinServer).toHaveBeenCalledWith(3, { placeId: String(LIFE_ROOT), jobId: "", launchData: "" });
+    expect(store.joinServer).toHaveBeenCalledWith(3, { placeId: String(LIFE_ROOT), jobId: "", launchData: "", askRobloxUpdate: true });
     expect(store.joinServer).not.toHaveBeenCalledWith(3, expect.objectContaining({ placeId: String(LIFE_SUB) }));
   });
 
@@ -323,7 +323,7 @@ describe("Play — launches the account the most obvious way", () => {
     expect(await within(live).findByText("Blox Fruits")).toBeInTheDocument();
     expect(live.getAttribute("title")).toMatch(/Blox Fruits/);
     await userEvent.click(playButton(2));
-    expect(store.joinServer).toHaveBeenCalledWith(2, { placeId: String(BLOX), jobId: "job-b", launchData: "" });
+    expect(store.joinServer).toHaveBeenCalledWith(2, { placeId: String(BLOX), jobId: "job-b", launchData: "", askRobloxUpdate: true });
   });
 
   it("while the launch queue is opening the account, Play is off", () => {
@@ -368,7 +368,7 @@ describe("Play — launches the account the most obvious way", () => {
     expect(card(1)).toHaveAttribute("data-variant", "row");
     await waitFor(() => expect(playButton(1)).toHaveTextContent("Play"));
     await userEvent.click(playButton(1));
-    expect(store.joinServer).toHaveBeenCalledWith(1, { placeId: String(BLOX), jobId: "", launchData: "" });
+    expect(store.joinServer).toHaveBeenCalledWith(1, { placeId: String(BLOX), jobId: "", launchData: "", askRobloxUpdate: true });
   });
 });
 

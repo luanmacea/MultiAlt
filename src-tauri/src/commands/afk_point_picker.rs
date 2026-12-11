@@ -281,7 +281,7 @@ async fn afk_pick_screen_point(app: &tauri::AppHandle) -> Result<(i32, i32), Str
 /// reaplica algumas vezes.
 #[cfg(target_os = "windows")]
 fn build_point_picker(app: &tauri::AppHandle, spec: &PointPickerSpec) -> Result<tauri::WebviewWindow, String> {
-    let window = tauri::WebviewWindowBuilder::new(app, POINT_PICKER_WINDOW, tauri::WebviewUrl::App(spec.url.clone().into()))
+    let window = crate::with_test_webview_profile(tauri::WebviewWindowBuilder::new(app, POINT_PICKER_WINDOW, tauri::WebviewUrl::App(spec.url.clone().into())))
         .title("MultiAlt")
         .visible(false)
         .transparent(spec.transparent)

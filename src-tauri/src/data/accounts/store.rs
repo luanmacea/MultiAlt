@@ -204,6 +204,12 @@ pub struct AccountStore {
     /// O último lote removido (id, posições e contas), para o "Undo".
     last_removed: Mutex<Option<(u64, Vec<(usize, Account)>)>>,
     removed_batch_seq: std::sync::atomic::AtomicU64,
+    /// A última gravação falhou? (faixa vermelha e vigia, `save_safety.rs`).
+    /// Ordem dos locks: `accounts` → `save_health`.
+    save_health: Mutex<SaveHealth>,
+    save_failure_watchers: Mutex<Vec<std::sync::mpsc::Sender<Option<AccountSaveFailure>>>>,
+    /// Quando o rodízio das cópias `AccountData.json.<n>` andou pela última vez.
+    last_rotation: Mutex<Option<std::time::Instant>>,
 }
 
 /// O resumo de "Import Old Account Data" que a tela mostra.
@@ -221,6 +227,27 @@ pub struct OldAccountImportSummary {
 /// cifrado que nenhum segredo deste app abre.
 pub const IMPORT_PASSWORD_REQUIRED: &str = "IMPORT_PASSWORD_REQUIRED";
 
+/// Quem quer saber dos grupos depois de cada gravação das contas (o acesso
+/// pelo celular tira as regras de grupos que sumiram; auditoria N2). Uma
+/// função só, registrada no `setup`.
+static ON_GROUPS_SAVED: std::sync::OnceLock<fn(&std::collections::BTreeSet<String>)> = std::sync::OnceLock::new();
+
+pub fn on_groups_saved(hook: fn(&std::collections::BTreeSet<String>)) {
+    let _ = ON_GROUPS_SAVED.set(hook);
+}
+
+fn notify_groups_saved(accounts: &[Account]) {
+    // Lista vazia não poda nada (auditoria G2): é o que a memória mostra antes
+    // de o cofre abrir, e podar com ela apagava todas as regras de grupo.
+    if accounts.is_empty() {
+        return;
+    }
+    if let Some(hook) = ON_GROUPS_SAVED.get() {
+        let groups: std::collections::BTreeSet<String> = accounts.iter().map(|a| a.group.clone()).collect();
+        hook(&groups);
+    }
+}
+
 impl AccountStore {
     /// Um cofre sobre `file_path`, ainda sem ler nada (ver [`Self::load`]).
     pub fn new(file_path: PathBuf) -> Self {
@@ -234,6 +261,9 @@ impl AccountStore {
             key_warning_watchers: Mutex::new(Vec::new()),
             last_removed: Mutex::new(None),
             removed_batch_seq: std::sync::atomic::AtomicU64::new(0),
+            save_health: Mutex::new(SaveHealth::default()),
+            save_failure_watchers: Mutex::new(Vec::new()),
+            last_rotation: Mutex::new(None),
         }
     }
 
@@ -713,6 +743,26 @@ impl AccountStore {
         Ok(!self.vault_key_path().exists())
     }
 
+    /// Os grupos das contas, só quando a lista em memória é a de verdade: cofre
+    /// aberto, leitura sem falha e pelo menos uma conta (auditoria G2). Com o
+    /// cofre trancado ou o arquivo ilegível a memória está vazia, e quem podasse
+    /// com ela apagaria todas as regras de grupo do celular.
+    pub fn loaded_groups(&self) -> Option<std::collections::BTreeSet<String>> {
+        if self.needs_password().unwrap_or(true) || self.load_failed.load(std::sync::atomic::Ordering::SeqCst) {
+            return None;
+        }
+        let groups: std::collections::BTreeSet<String> = self.get_all().ok()?.into_iter().map(|a| a.group).collect();
+        (!groups.is_empty()).then_some(groups)
+    }
+
+    /// Avisa o gancho dos grupos com a lista carregada (ao abrir o app e depois
+    /// de destrancar o cofre). Não faz nada sem uma lista de verdade.
+    pub fn notify_groups_loaded(&self) {
+        if let (Some(groups), Some(hook)) = (self.loaded_groups(), ON_GROUPS_SAVED.get()) {
+            hook(&groups);
+        }
+    }
+
     /// O usuário precisa digitar a senha para o app abrir as contas?
     ///
     /// Depois de `load()`, "sim" significa: o arquivo está cifrado e nada em
@@ -1035,26 +1085,35 @@ impl AccountStore {
     /// aparelho (ver `load`). Com o arquivo cifrado e nada em memória, gravar
     /// seria trocar as contas do usuário por uma lista vazia.
     fn save_locked(&self, accounts: &[Account]) -> Result<(), String> {
+        self.save_locked_outcome(accounts).map_err(SaveError::into_message)
+    }
+
+    /// `save_locked` dizendo **de que jeito** falhou: recusa (nada foi tentado
+    /// no disco) ou falha de disco (a faixa acendeu e o vigia vai tentar de
+    /// novo). É o que decide se a mudança fica pendente em memória
+    /// (`commit_locked`).
+    fn save_locked_outcome(&self, accounts: &[Account]) -> Result<(), SaveError> {
+        use SaveError::Refused;
         if self.load_failed.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err(
+            return Err(Refused(
                 "Account file could not be loaded; refusing to overwrite it. Fix or restore \
                  AccountData.json and restart."
                     .to_string(),
-            );
+            ));
         }
-        self.ensure_writable()?;
+        self.ensure_writable().map_err(Refused)?;
 
         let json = serde_json::to_string_pretty(accounts)
-            .map_err(|e| format!("Failed to serialize accounts: {e}"))?;
+            .map_err(|e| Refused(format!("Failed to serialize accounts: {e}")))?;
 
         let sealed = {
-            let session = self.session.lock().map_err(|e| e.to_string())?;
+            let session = self.session.lock().map_err(|e| Refused(e.to_string()))?;
             match session.as_ref() {
                 Some(session) => {
                     if let Some(master) = session.master.as_deref() {
                         self.keep_key_file_in_step(master);
                     }
-                    Some(session.encrypt(&json)?)
+                    Some(session.encrypt(&json).map_err(Refused)?)
                 }
                 None => None,
             }
@@ -1066,22 +1125,25 @@ impl AccountStore {
                 // Sem segredo em memória só se grava texto puro por cima de
                 // texto puro: por cima de um cofre cifrado seria trocar as
                 // contas por esta lista.
-                if self.is_encrypted()? {
-                    return Err("Accounts are locked; unlock them before making changes.".to_string());
+                if self.is_encrypted().map_err(Refused)? {
+                    return Err(Refused("Accounts are locked; unlock them before making changes.".to_string()));
                 }
-                json.into_bytes()
+                json.clone().into_bytes()
             }
         };
 
-        let temp = self.file_path.with_extension("json.tmp");
-        let synced = crate::data::versions::write_all_synced(&temp, &body).map_err(|e| {
-            let _ = fs::remove_file(&temp);
-            format!("Failed to write account file: {e}")
-        })?;
-        crate::data::versions::atomic_replace(&temp, &self.file_path).map_err(|e| {
-            let _ = fs::remove_file(&temp);
-            format!("Failed to replace account file: {e}")
-        })?;
+        // Temporário → releitura conferida → rodízio das cópias → troca atômica
+        // (`save_safety.rs`). Falha de disco acende a faixa vermelha e o vigia;
+        // as recusas acima não.
+        let synced = match self.write_vault_verified(&body, &json) {
+            Ok(synced) => synced,
+            Err(step) => {
+                self.note_save_failed(&step);
+                return Err(SaveError::Disk(step.message));
+            }
+        };
+        self.note_save_ok();
+        notify_groups_saved(accounts);
 
         if encrypted {
             self.clear_key_warning_for(&self.file_path);
@@ -1139,10 +1201,15 @@ impl AccountStore {
         let next = SessionKey::derive(password)?;
         let accounts = self.lock_accounts()?;
         let previous = self.swap_session(Some(next))?;
+        // Falhou (recusa ou disco): volta a sessão. A troca de proteção **não**
+        // fica pendente como as mudanças de conta (auditoria, 05/12/2026): a tela
+        // diz que falhou e o INI fica sem senha, e uma gravação de fundo que
+        // cifrasse pela senha trancava a pessoa fora. Recusar não perde dado.
         if let Err(e) = self.save_locked(&accounts) {
             self.swap_session(previous)?;
             return Err(e);
         }
+        self.forget_rotated_copies();
         drop(accounts);
         // Só agora, com o cofre já cifrado pela senha, a chave do aparelho sai.
         crate::data::vault_key::remove_key_file(&self.vault_key_path());
@@ -1179,6 +1246,7 @@ impl AccountStore {
 
         let accounts = self.lock_accounts()?;
         let previous = self.swap_session(Some(device))?;
+        // Falhou (recusa ou disco): volta atrás, como na troca para senha.
         if let Err(e) = self.save_locked(&accounts) {
             self.swap_session(previous)?;
             if !key_existed {
@@ -1186,6 +1254,7 @@ impl AccountStore {
             }
             return Err(e);
         }
+        self.forget_rotated_copies();
         Ok(())
     }
 
@@ -1198,6 +1267,13 @@ impl AccountStore {
     /// Cópia da lista.
     pub fn get_all(&self) -> Result<Vec<Account>, String> {
         Ok(self.lock_accounts()?.clone())
+    }
+
+    /// Cada conta projetada por `f`, sem clonar a lista: para leituras
+    /// frequentes que só precisam de poucos campos (nunca cookie nem senha).
+    #[allow(dead_code)]
+    pub fn map_all<T>(&self, f: impl Fn(&Account) -> T) -> Result<Vec<T>, String> {
+        Ok(self.lock_accounts()?.iter().map(f).collect())
     }
 
     /// O user id de uma conta pelo nome de usuário (sem diferenciar maiúsculas),
@@ -1247,8 +1323,7 @@ impl AccountStore {
             }
             None => next.push(account),
         }
-        self.save_locked(&next)?;
-        *accounts = next;
+        self.commit_locked(&mut accounts, next)?;
         Ok(())
     }
 
@@ -1263,8 +1338,7 @@ impl AccountStore {
             .filter(|a| a.user_id != user_id)
             .cloned()
             .collect();
-        self.save_locked(&next)?;
-        *accounts = next;
+        self.commit_locked(&mut accounts, next)?;
         Ok(true)
     }
 
@@ -1275,8 +1349,9 @@ impl AccountStore {
     /// O id identifica **este** lote: o toast que a remoção gera leva o id e só
     /// esse id desfaz esse lote (ver `undo_remove`).
     ///
-    /// A lista nova só entra na memória **depois** de gravada: se a gravação
-    /// falha, nada sai e o lote anterior continua desfazível.
+    /// Gravação recusada (política): nada sai e o lote anterior continua
+    /// desfazível. Falha de disco: a remoção fica pendente em memória
+    /// (`commit_locked`) e o lote é guardado do mesmo jeito, para o "Undo".
     pub fn remove_many(&self, user_ids: &[i64]) -> Result<(u64, usize), String> {
         let mut accounts = self.lock_accounts()?;
         let wanted: HashSet<i64> = user_ids.iter().copied().collect();
@@ -1293,14 +1368,18 @@ impl AccountStore {
             return Ok((0, 0));
         }
 
-        self.save_locked(&kept)?;
-        *accounts = kept;
+        let saved = self.commit_locked(&mut accounts, kept);
+        // Recusa: a memória não mudou, então não há lote novo a desfazer.
+        if saved.is_err() && accounts.iter().any(|a| wanted.contains(&a.user_id)) {
+            return Err(saved.unwrap_err());
+        }
         let count = removed.len();
         let batch_id = self
             .removed_batch_seq
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
             + 1;
         *self.last_removed.lock().map_err(|e| e.to_string())? = Some((batch_id, removed));
+        saved?;
         Ok((batch_id, count))
     }
 
@@ -1337,8 +1416,7 @@ impl AccountStore {
 
         if restored > 0 {
             // `?` antes de limpar: gravação recusada mantém o lote para tentar de novo.
-            self.save_locked(&next)?;
-            *accounts = next;
+            self.commit_locked(&mut accounts, next)?;
         }
         *slot = None;
         Ok(restored)
@@ -1354,8 +1432,7 @@ impl AccountStore {
         };
         let mut next = accounts.clone();
         next[index] = account;
-        self.save_locked(&next)?;
-        *accounts = next;
+        self.commit_locked(&mut accounts, next)?;
         Ok(true)
     }
 
@@ -1376,8 +1453,7 @@ impl AccountStore {
         let mut next = accounts.clone();
         change(&mut next[index]);
         let changed = next[index].clone();
-        self.save_locked(&next)?;
-        *accounts = next;
+        self.commit_locked(&mut accounts, next)?;
         Ok(Some(changed))
     }
 
@@ -1393,11 +1469,38 @@ impl AccountStore {
         let changed = self.update_with(user_id, move |stored| {
             let mut next = edited;
             next.keep_credentials_from(stored);
+            // A conta principal só muda por `set_main_account`, e a posição na
+            // grade só por `set_account_window_placement`: uma cópia velha da
+            // tela não liga, não apaga e não muda nenhuma delas.
+            next.keep_backend_fields_from(stored);
             // O resultado da conferência é do backend (conferir, launch), não da tela.
             next.last_check = stored.last_check.clone();
             *stored = next;
         })?;
         Ok(changed.is_some())
+    }
+
+    /// Define a conta principal: no máximo uma. `Some(id)` marca essa e limpa as
+    /// outras; `None` limpa todas. Tudo sob o mesmo lock e numa gravação só.
+    /// `false` (sem gravar nada) quando o `id` não existe. Nunca toca em credencial.
+    pub fn set_main_account(&self, user_id: Option<i64>) -> Result<bool, String> {
+        let mut accounts = self.lock_accounts()?;
+        if let Some(id) = user_id {
+            if !accounts.iter().any(|a| a.user_id == id) {
+                return Ok(false);
+            }
+        }
+        let mut next = accounts.clone();
+        for account in next.iter_mut() {
+            account.mark_main(Some(account.user_id) == user_id);
+        }
+        self.commit_locked(&mut accounts, next)?;
+        Ok(true)
+    }
+
+    /// O `UserID` da conta principal, se houver.
+    pub fn main_account_id(&self) -> Result<Option<i64>, String> {
+        Ok(self.lock_accounts()?.iter().find(|a| a.is_main()).map(|a| a.user_id))
     }
 
     /// Troca o cookie da conta por `new_token` **só se** ela ainda estiver com
@@ -1608,8 +1711,7 @@ impl AccountStore {
             }
         }
         next.append(&mut rest);
-        self.save_locked(&next)?;
-        *accounts = next;
+        self.commit_locked(&mut accounts, next)?;
         Ok(())
     }
 
@@ -1641,8 +1743,7 @@ impl AccountStore {
         if renamed == 0 {
             return Ok(0);
         }
-        self.save_locked(&next)?;
-        *accounts = next;
+        self.commit_locked(&mut accounts, next)?;
         Ok(renamed)
     }
 
@@ -1772,8 +1873,7 @@ impl AccountStore {
         dedupe_keeping_passwords(&mut next);
 
         if summary.added + summary.replaced > 0 {
-            self.save_locked(&next)?;
-            *accounts = next;
+            self.commit_locked(&mut accounts, next)?;
         }
         Ok(summary)
     }
@@ -2168,7 +2268,173 @@ mod tests {
         fs::create_dir(dir.vault().with_extension("json.tmp")).unwrap();
         assert!(store.add(Account::new("c".into(), "u".into(), 7)).is_err());
         assert_eq!(fs::read(dir.vault()).unwrap(), before, "the vault on disk is untouched");
-        assert_eq!(store.get_all().unwrap().len(), 1, "memory only changes after a write");
+        // B01 §5 (05/12/2026): a mudança fica pendente em memória e a próxima
+        // gravação boa a leva ao disco — nunca um arquivo pela metade.
+        assert_eq!(store.get_all().unwrap().len(), 2, "the change waits in memory");
+        fs::remove_dir(dir.vault().with_extension("json.tmp")).unwrap();
+        store.save().unwrap();
+        let reopened = AccountStore::new(dir.vault());
+        reopened.load().unwrap();
+        assert_eq!(reopened.get_all().unwrap().len(), 2, "the retry wrote the pending change");
+    }
+}
+
+/// Conta principal: no máximo uma, gravada no `Fields` da própria conta.
+#[cfg(test)]
+mod main_account_tests {
+    use super::*;
+
+    fn store_in(tag: &str) -> (PathBuf, AccountStore) {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let clock = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!("ram-main-account-{tag}-{clock}-{n}"));
+        fs::create_dir_all(&dir).unwrap();
+        let store = AccountStore::new(dir.join("AccountData.json"));
+        (dir, store)
+    }
+
+    fn three(store: &AccountStore) {
+        for id in 1..=3 {
+            let mut a = Account::new(format!("COOKIE-{id}"), format!("alt{id}"), id);
+            a.replace_password(&format!("pw-{id}"));
+            store.add(a).unwrap();
+        }
+    }
+
+    fn mains(store: &AccountStore) -> Vec<i64> {
+        store.get_all().unwrap().iter().filter(|a| a.is_main()).map(|a| a.user_id).collect()
+    }
+
+    #[test]
+    fn setting_a_main_account_clears_the_previous_one() {
+        let (dir, store) = store_in("unique");
+        three(&store);
+        assert_eq!(store.main_account_id().unwrap(), None);
+        assert!(store.set_main_account(Some(2)).unwrap());
+        assert_eq!(mains(&store), vec![2]);
+        assert!(store.set_main_account(Some(3)).unwrap());
+        assert_eq!(mains(&store), vec![3]);
+        assert_eq!(store.main_account_id().unwrap(), Some(3));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn none_clears_every_main_and_an_unknown_id_changes_nothing() {
+        let (dir, store) = store_in("clear");
+        three(&store);
+        store.set_main_account(Some(1)).unwrap();
+        assert!(!store.set_main_account(Some(404)).unwrap());
+        assert_eq!(mains(&store), vec![1]);
+        assert!(store.set_main_account(None).unwrap());
+        assert!(mains(&store).is_empty());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_main_mark_survives_save_and_load_and_credentials_are_untouched() {
+        let (dir, store) = store_in("reload");
+        three(&store);
+        store.set_main_account(Some(2)).unwrap();
+        let reloaded = AccountStore::new(store.file_path.clone());
+        reloaded.load().unwrap();
+        assert_eq!(reloaded.main_account_id().unwrap(), Some(2));
+        let a = reloaded.get_all().unwrap().into_iter().find(|a| a.user_id == 2).unwrap();
+        assert_eq!(a.security_token, "COOKIE-2");
+        assert_eq!(a.password, "pw-2");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_stale_screen_edit_cannot_move_the_main_mark() {
+        let (dir, store) = store_in("stale");
+        three(&store);
+        store.set_main_account(Some(1)).unwrap();
+        // A tela tinha uma cópia velha da conta 2 com a marca ligada e da 1 sem.
+        let mut two = store.get_all().unwrap().into_iter().find(|a| a.user_id == 2).unwrap();
+        two.mark_main(true);
+        store.update_keeping_credentials(two).unwrap();
+        let mut one = store.get_all().unwrap().into_iter().find(|a| a.user_id == 1).unwrap();
+        one.mark_main(false);
+        store.update_keeping_credentials(one).unwrap();
+        assert_eq!(mains(&store), vec![1]);
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+/// Posição por conta na grade (`GridSlot`, `GridOutside`, `GridFill`): só
+/// `set_account_window_placement` grava. Uma cópia velha da tela que volta pelo
+/// `update_account` não pode apagá-las nem inventá-las (auditoria da onda 0).
+#[cfg(test)]
+mod grid_placement_stale_screen_tests {
+    use super::*;
+
+    fn store_in(tag: &str) -> (PathBuf, AccountStore) {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let clock = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!("ram-grid-stale-{tag}-{clock}-{n}"));
+        fs::create_dir_all(&dir).unwrap();
+        let store = AccountStore::new(dir.join("AccountData.json"));
+        (dir, store)
+    }
+
+    fn stored(store: &AccountStore, id: i64) -> Account {
+        store.get_all().unwrap().into_iter().find(|a| a.user_id == id).unwrap()
+    }
+
+    #[test]
+    fn a_stale_screen_edit_cannot_drop_the_grid_choices() {
+        let (dir, store) = store_in("drop");
+        let mut a = Account::new("COOKIE-1".into(), "alt1".into(), 1);
+        a.set_field("GridSlot".into(), "3".into());
+        a.set_field("GridOutside".into(), "true".into());
+        a.set_field("GridFill".into(), "true".into());
+        store.add(a).unwrap();
+        // A tela tinha a conta de antes da escolha: sem nenhum dos três campos.
+        let mut stale = stored(&store, 1);
+        stale.remove_field("GridSlot");
+        stale.remove_field("GridOutside");
+        stale.remove_field("GridFill");
+        stale.alias = "renamed".into();
+        assert!(store.update_keeping_credentials(stale).unwrap());
+        let now = stored(&store, 1);
+        assert_eq!(now.alias, "renamed", "the screen edit itself is kept");
+        assert_eq!(now.get_field("GridSlot").map(String::as_str), Some("3"));
+        assert_eq!(now.get_field("GridOutside").map(String::as_str), Some("true"));
+        assert_eq!(now.get_field("GridFill").map(String::as_str), Some("true"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_stale_screen_edit_cannot_add_or_change_grid_choices() {
+        let (dir, store) = store_in("add");
+        let mut a = Account::new("COOKIE-2".into(), "alt2".into(), 2);
+        a.set_field("GridSlot".into(), "1".into());
+        store.add(a).unwrap();
+        let mut stale = stored(&store, 2);
+        stale.set_field("GridSlot".into(), "9".into());
+        stale.set_field("GridOutside".into(), "true".into());
+        stale.set_field("GridFill".into(), "true".into());
+        stale.set_field("Note".into(), "kept".into());
+        store.update_keeping_credentials(stale).unwrap();
+        let now = stored(&store, 2);
+        assert_eq!(now.get_field("GridSlot").map(String::as_str), Some("1"));
+        assert_eq!(now.get_field("GridOutside"), None);
+        assert_eq!(now.get_field("GridFill"), None);
+        assert_eq!(now.get_field("Note").map(String::as_str), Some("kept"), "other fields still come from the screen");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_protected_list_names_the_fields_the_grid_writes() {
+        for key in [crate::GRID_SLOT_FIELD, crate::GRID_OUTSIDE_FIELD, crate::GRID_FILL_FIELD, MAIN_ACCOUNT_FIELD] {
+            assert!(BACKEND_OWNED_FIELDS.contains(&key), "{key}");
+        }
     }
 }
 
@@ -2292,6 +2558,12 @@ mod account_store_tests {
                 "json.tmp",
                 "json.bak",
                 "json.rekey.bak",
+                "json.copy.tmp",
+                "json.1",
+                "json.2",
+                "json.3",
+                "json.4",
+                "json.5",
                 "key",
                 "key.tmp",
                 "key.probe",
@@ -2314,6 +2586,16 @@ mod account_store_tests {
         TestStore {
             store: AccountStore::new(temp_path(name)),
         }
+    }
+
+    /// Leitura frequente (o Ao vivo do celular relê o perfil a cada quadro): o
+    /// projetado sai na ordem da lista, sem copiar conta nenhuma inteira.
+    #[test]
+    fn map_all_projects_each_account_in_order() {
+        let store = store("map-all");
+        store.add(account(7, "ann")).unwrap();
+        store.add(account(9, "bob")).unwrap();
+        assert_eq!(store.map_all(|a| (a.user_id, a.username.clone())).unwrap(), vec![(7, "ann".to_string()), (9, "bob".to_string())]);
     }
 
     /// `LastUse` era escrito so na criacao/re-adicao da conta: a coluna "3d"/"2mo"
@@ -3487,6 +3769,12 @@ mod vault_migration_tests {
                 "json.tmp",
                 "json.bak",
                 "json.rekey.bak",
+                "json.copy.tmp",
+                "json.1",
+                "json.2",
+                "json.3",
+                "json.4",
+                "json.5",
                 "key",
                 "key.tmp",
                 "key.probe",
@@ -4469,7 +4757,9 @@ mod vault_migration_tests {
 
         // A próxima gravação de fundo (um ciclo do Auto Rejoin)...
         store.mark_used(1).expect("gravar depois");
-        // ...continua com a chave do aparelho, como a UI disse.
+        // ...continua com a chave do aparelho, como a UI disse. A troca de
+        // proteção **não** fica pendente (auditoria de 05/12/2026), ao contrário
+        // das mudanças de conta.
         let reopened = reopen(&store);
         reopened
             .load()
@@ -5194,6 +5484,23 @@ mod app_lock_verify_tests {
 #[cfg(test)]
 mod group_rename_tests {
     use super::*;
+
+    /// Auditoria G2: com o cofre de senha ainda trancado (memória vazia), não há
+    /// grupos para podar; depois de destrancar, há.
+    #[test]
+    fn loaded_groups_is_none_until_the_password_vault_opens() {
+        let store = store_with("g2", &[(1, "Farm"), (2, "Mains")]);
+        assert_eq!(store.loaded_groups().map(|g| g.len()), Some(2));
+        store.set_password(Some("a long password")).unwrap();
+        let reopened = Temp(AccountStore::new(store.file_path.clone()));
+        assert!(reopened.load().is_err(), "the vault asks for the password");
+        assert_eq!(reopened.loaded_groups(), None, "a locked vault has no groups to prune with");
+        reopened.load_with_password("a long password").unwrap();
+        let groups = reopened.loaded_groups().expect("groups after unlock");
+        assert!(groups.contains("Farm") && groups.contains("Mains"));
+        let empty = store_with("g2-empty", &[]);
+        assert_eq!(empty.loaded_groups(), None, "an empty list never prunes");
+    }
     struct Temp(AccountStore);
 
     impl Drop for Temp {

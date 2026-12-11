@@ -105,15 +105,24 @@ struct DiagnosticCheck {
     reason: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     count: Option<u32>,
+    /// Só na checagem de internet, quando o caminho normal falhou: o que a
+    /// reserva de TLS fez (`ok`, `failed`, `certificateRefused`, `notTried`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fallback: Option<&'static str>,
 }
 
 impl DiagnosticCheck {
     fn new(id: &'static str, status: CheckStatus, reason: &'static str) -> Self {
-        Self { id, status, reason, count: None }
+        Self { id, status, reason, count: None, fallback: None }
     }
 
     fn with_count(mut self, count: u32) -> Self {
         self.count = Some(count);
+        self
+    }
+
+    fn with_fallback(mut self, fallback: Option<&'static str>) -> Self {
+        self.fallback = fallback;
         self
     }
 }
@@ -244,36 +253,213 @@ fn probe_folder_writable(dir: &std::path::Path) -> FolderProbe {
     }
 }
 
-fn internet_check(reached: usize, total: usize) -> DiagnosticCheck {
+/// Em que etapa a conexão com o Roblox parou (ticket 0051, 05/12/2026). Antes a
+/// checagem só dizia "não alcançou", e uma rede que bloqueia o Roblox pelo DNS
+/// (Turquia) parecia igual a um cabo solto.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FailedStage {
+    /// O nome não virou endereço.
+    Dns,
+    /// O endereço não aceitou conexão (inclui o IP falso de um DNS envenenado).
+    Tcp,
+    /// A conexão abriu e o HTTPS foi cortado (antivírus, firewall, DPI).
+    Tls,
+    /// Chegou a falar HTTP, ou não deu para saber.
+    Http,
+}
+
+fn failed_stage(dns_ok: bool, tcp_ok: bool, connect_error: bool) -> FailedStage {
+    if !dns_ok {
+        FailedStage::Dns
+    } else if !tcp_ok {
+        FailedStage::Tcp
+    } else if connect_error {
+        FailedStage::Tls
+    } else {
+        FailedStage::Http
+    }
+}
+
+fn internet_check(reached: usize, total: usize, stage: Option<FailedStage>) -> DiagnosticCheck {
     if total == 0 || reached == total {
         DiagnosticCheck::new("internet", CheckStatus::Ok, "reachable")
     } else if reached == 0 {
-        DiagnosticCheck::new("internet", CheckStatus::Problem, "unreachable")
+        let reason = match stage {
+            Some(FailedStage::Dns) => "unreachableDns",
+            Some(FailedStage::Tcp) => "unreachableTcp",
+            Some(FailedStage::Tls) => "unreachableTls",
+            Some(FailedStage::Http) | None => "unreachable",
+        };
+        DiagnosticCheck::new("internet", CheckStatus::Problem, reason)
     } else {
         DiagnosticCheck::new("internet", CheckStatus::Warn, "partial")
     }
 }
 
-/// Quantos hosts do Roblox responderam (com qualquer status HTTP). Timeout,
-/// DNS ou TLS quebrado contam como "não alcançou".
-async fn probe_roblox_hosts() -> (usize, usize) {
-    let client = match api::http_client::builder_with(
-        std::time::Duration::from_secs(6),
-        std::time::Duration::from_secs(10),
-    )
-    .build()
-    {
-        Ok(client) => client,
-        Err(_) => return (0, REACHABILITY_PROBES.len()),
+/// Refaz o caminho de uma chamada que falhou, uma etapa por vez: o nome (pelo
+/// mesmo resolvedor do cliente, DoH incluído quando ligado), a conexão TCP e,
+/// se as duas passaram, o erro do `reqwest` diz se foi o TLS.
+async fn find_failed_stage(url: &str, err: &reqwest::Error) -> FailedStage {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return FailedStage::Http;
     };
-    let mut reached = 0;
-    for (sub, path) in REACHABILITY_PROBES {
-        let url = format!("{}{}", api::endpoints::host(sub), path);
-        if client.get(url).send().await.is_ok() {
-            reached += 1;
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    let Some(host) = parsed.host_str() else {
+        return FailedStage::Http;
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let ips: Vec<std::net::IpAddr> = match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => vec![ip],
+        Err(_) => match api::secure_dns::app_resolver().resolve_host(host).await {
+            Ok(ips) => ips,
+            Err(_) => return failed_stage(false, false, false),
+        },
+    };
+    let tcp_ok = match ips.first() {
+        Some(ip) => tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            tokio::net::TcpStream::connect((*ip, port)),
+        )
+        .await
+        .is_ok_and(|connected| connected.is_ok()),
+        None => false,
+    };
+    failed_stage(true, tcp_ok, err.is_connect())
+}
+
+/// O que a reserva de TLS fez num host em que o caminho normal falhou. Vai
+/// para a tela junto do resultado ("normal: falhou, reserva: ok").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FallbackPath {
+    /// O caminho normal falhou na conexão e o rustls respondeu: a reserva liga.
+    Ok,
+    /// O rustls também não respondeu.
+    Failed,
+    /// O Windows recusou o certificado: a reserva nunca é tentada (regra T1).
+    CertificateRefused,
+    /// A falha não foi de conexão (a resposta não veio a tempo): nada a tentar.
+    NotTried,
+    /// Esta build não tem a reserva.
+    Unavailable,
+}
+
+impl FallbackPath {
+    /// O valor que a tela lê; `None` quando não há nada a mostrar.
+    fn wire(self) -> Option<&'static str> {
+        match self {
+            FallbackPath::Ok => Some("ok"),
+            FallbackPath::Failed => Some("failed"),
+            FallbackPath::CertificateRefused => Some("certificateRefused"),
+            FallbackPath::NotTried => Some("notTried"),
+            FallbackPath::Unavailable => None,
         }
     }
-    (reached, REACHABILITY_PROBES.len())
+}
+
+/// Um host consultado: respondeu pelo caminho normal, ou falhou nele (com o
+/// erro, para achar a etapa) e a reserva fez o que `FallbackPath` diz.
+#[derive(Debug)]
+enum HostProbe {
+    Normal,
+    NormalFailed(reqwest::Error, FallbackPath),
+}
+
+/// Consulta `url` pelo caminho normal (o SChannel de `normal`, de propósito
+/// sem a reserva: é ele que a checagem mede) e, se falhar na conexão, pelo
+/// gêmeo rustls que `twin` monta. Certificado recusado nunca chega ao gêmeo.
+/// Se o gêmeo responder, a reserva liga para os pedidos ao Roblox da sessão.
+async fn probe_host(
+    normal: &reqwest::Client,
+    url: &str,
+    twin: impl FnOnce() -> Option<reqwest::Client>,
+) -> HostProbe {
+    let err = match normal.get(url).send().await {
+        Ok(_) => return HostProbe::Normal,
+        Err(err) => err,
+    };
+    let path = if !api::http_client::FALLBACK_COMPILED {
+        FallbackPath::Unavailable
+    } else if !err.is_connect() {
+        FallbackPath::NotTried
+    } else if api::http_client::refused_certificate(&err) {
+        FallbackPath::CertificateRefused
+    } else {
+        match twin() {
+            None => FallbackPath::Failed,
+            Some(twin) => match twin.get(url).send().await {
+                Ok(_) => {
+                    api::http_client::note_fallback_works();
+                    FallbackPath::Ok
+                }
+                Err(_) => FallbackPath::Failed,
+            },
+        }
+    };
+    HostProbe::NormalFailed(err, path)
+}
+
+/// O resumo dos hosts: quantos responderam pelo caminho normal, quantos só
+/// pela reserva, a etapa em que o primeiro parou e o que a reserva fez nele.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ProbeSummary {
+    normal: usize,
+    rescued: usize,
+    total: usize,
+    stage: Option<FailedStage>,
+    fallback: Option<FallbackPath>,
+}
+
+/// O resultado da checagem de internet com os dois caminhos.
+fn internet_check_with(probe: &ProbeSummary) -> DiagnosticCheck {
+    if probe.total == 0 || probe.normal == probe.total {
+        return internet_check(probe.normal, probe.total, None);
+    }
+    if probe.rescued > 0 && probe.normal + probe.rescued == probe.total {
+        return DiagnosticCheck::new("internet", CheckStatus::Warn, "reachableViaFallback")
+            .with_fallback(FallbackPath::Ok.wire());
+    }
+    let check = internet_check(probe.normal + probe.rescued, probe.total, probe.stage);
+    check.with_fallback(probe.fallback.and_then(FallbackPath::wire))
+}
+
+/// Qual falha a checagem mostra: a primeira, mas um host que a reserva não
+/// salvou passa na frente de um que ela salvou — senão uma checagem parcial
+/// diria "reserva: OK" (auditoria D-2, 08/12/2026).
+fn reports_this_failure(reported: Option<FallbackPath>, new: FallbackPath) -> bool {
+    match reported {
+        None => true,
+        Some(FallbackPath::Ok) => new != FallbackPath::Ok,
+        Some(_) => false,
+    }
+}
+
+/// Quantos hosts do Roblox responderam (com qualquer status HTTP), por qual
+/// caminho e, se algum falhou, em que etapa parou o primeiro.
+async fn probe_roblox_hosts() -> ProbeSummary {
+    const CONNECT: std::time::Duration = std::time::Duration::from_secs(6);
+    const TOTAL: std::time::Duration = std::time::Duration::from_secs(10);
+    let total = REACHABILITY_PROBES.len();
+    let Ok(client) = api::http_client::builder_with(CONNECT, TOTAL).build() else {
+        return ProbeSummary { normal: 0, rescued: 0, total, stage: None, fallback: None };
+    };
+    let mut summary = ProbeSummary { normal: 0, rescued: 0, total, stage: None, fallback: None };
+    for (sub, path) in REACHABILITY_PROBES {
+        let url = format!("{}{}", api::endpoints::host(sub), path);
+        let twin = || api::http_client::shared_twin_with(CONNECT, TOTAL);
+        match probe_host(&client, &url, twin).await {
+            HostProbe::Normal => summary.normal += 1,
+            HostProbe::NormalFailed(err, path) => {
+                if path == FallbackPath::Ok {
+                    summary.rescued += 1;
+                }
+                if reports_this_failure(summary.fallback, path) {
+                    summary.stage = Some(find_failed_stage(&url, &err).await);
+                    summary.fallback = Some(path);
+                }
+            }
+        }
+    }
+    summary
 }
 
 /// Um processo do Roblox visto pela checagem de presos.
@@ -456,8 +642,7 @@ async fn run_launch_diagnostics(
         },
     ));
 
-    let (reached, total) = probe_roblox_hosts().await;
-    checks.push(internet_check(reached, total));
+    checks.push(internet_check_with(&probe_roblox_hosts().await));
 
     #[cfg(target_os = "windows")]
     {
@@ -647,20 +832,79 @@ mod launch_diagnostics_tests {
 
     #[test]
     fn internet_is_judged_by_how_many_hosts_answered() {
-        assert_eq!(internet_check(2, 2).status, CheckStatus::Ok);
-        assert_eq!(internet_check(1, 2).status, CheckStatus::Warn);
-        let down = internet_check(0, 2);
+        assert_eq!(internet_check(2, 2, None).status, CheckStatus::Ok);
+        assert_eq!(internet_check(1, 2, None).status, CheckStatus::Warn);
+        let down = internet_check(0, 2, None);
         assert_eq!(down.status, CheckStatus::Problem);
         assert_eq!(down.reason, "unreachable");
+    }
+
+    /// Ticket 0051: quando nada responde, a checagem diz em que etapa parou, e a
+    /// tela aponta o DNS seguro para DNS e TCP (o IP falso de um DNS envenenado
+    /// não aceita conexão).
+    #[test]
+    fn an_unreachable_roblox_names_the_stage_that_failed() {
+        assert_eq!(failed_stage(false, false, true), FailedStage::Dns);
+        assert_eq!(failed_stage(true, false, true), FailedStage::Tcp);
+        assert_eq!(failed_stage(true, true, true), FailedStage::Tls);
+        assert_eq!(failed_stage(true, true, false), FailedStage::Http);
+        assert_eq!(internet_check(0, 2, Some(FailedStage::Dns)).reason, "unreachableDns");
+        assert_eq!(internet_check(0, 2, Some(FailedStage::Tcp)).reason, "unreachableTcp");
+        assert_eq!(internet_check(0, 2, Some(FailedStage::Tls)).reason, "unreachableTls");
+        assert_eq!(internet_check(0, 2, Some(FailedStage::Http)).reason, "unreachable");
+        assert_eq!(internet_check(1, 2, Some(FailedStage::Dns)).reason, "partial");
+    }
+
+    /// Um host que aceita TCP e nunca fala TLS: a etapa é o TLS.
+    #[tokio::test]
+    async fn a_connection_that_never_speaks_tls_is_named_tls() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let silent = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                held.push(socket);
+            }
+        });
+        let url = format!("https://127.0.0.1:{port}/v1/users/1");
+        let client = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_millis(400))
+            .build()
+            .unwrap();
+        let err = client.get(&url).send().await.expect_err("never answers");
+        assert_eq!(find_failed_stage(&url, &err).await, FailedStage::Tls);
+        silent.abort();
+    }
+
+    /// Uma porta fechada: a etapa é o TCP.
+    #[tokio::test]
+    async fn a_refused_connection_is_named_tcp() {
+        let port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        let url = format!("https://127.0.0.1:{port}/v1/users/1");
+        let err = reqwest::Client::new().get(&url).send().await.expect_err("closed port");
+        assert_eq!(find_failed_stage(&url, &err).await, FailedStage::Tcp);
+    }
+
+    /// Um nome que nenhum DNS conhece: a etapa é o DNS.
+    #[tokio::test]
+    async fn an_unknown_name_is_named_dns() {
+        let url = "https://doh-stage-test.roblox.invalid/v1/users/1";
+        let err = reqwest::Client::new().get(url).send().await.expect_err("no such name");
+        assert_eq!(find_failed_stage(url, &err).await, FailedStage::Dns);
     }
 
     #[tokio::test]
     async fn the_internet_probe_counts_any_http_answer_as_reachable() {
         // The shared mock answers unmatched paths with 404: still an answer.
         let _server = api::endpoints::test_support::mock_server().await;
-        let (reached, total) = probe_roblox_hosts().await;
-        assert_eq!(total, REACHABILITY_PROBES.len());
-        assert_eq!(reached, total);
+        let probe = probe_roblox_hosts().await;
+        assert_eq!(probe.stage, None);
+        assert_eq!(probe.total, REACHABILITY_PROBES.len());
+        assert_eq!(probe.normal, probe.total);
+        assert_eq!(internet_check_with(&probe).fallback, None, "the normal path answered: no fallback line");
     }
 
     #[test]
@@ -727,7 +971,7 @@ mod launch_diagnostics_tests {
         assert_eq!(json["status"], "warn");
         assert_eq!(json["reason"], "stuck");
         assert_eq!(json["count"], 2);
-        let without = serde_json::to_value(internet_check(1, 1)).unwrap();
+        let without = serde_json::to_value(internet_check(1, 1, None)).unwrap();
         assert!(without.get("count").is_none(), "count only when it means something");
     }
 
@@ -816,3 +1060,141 @@ mod diagnostics_tests {
 #[cfg(test)]
 #[path = "__contract__/b02_diagnostics_contract_tests.rs"]
 mod b02_diagnostics_contract_tests;
+
+/// Auditoria T1 na checagem "Chegar ao Roblox" (08/12/2026): ela pode ligar a
+/// reserva de TLS, mas mostra os dois caminhos ("normal: falhou, reserva: ok")
+/// e certificado recusado nunca liga a reserva nem chega ao gêmeo.
+#[cfg(all(test, feature = "rustls-pq", target_os = "windows"))]
+mod diagnostics_tls_fallback_tests {
+    use super::*;
+    use crate::api::http_client::fallback_test_support::fresh_off;
+    use crate::api::http_client::tls_fallback_untrusted_server_tests::untrusted_server;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const SHORT: Duration = Duration::from_secs(5);
+
+    #[tokio::test]
+    async fn a_refused_certificate_never_turns_the_fallback_on_in_the_diagnostics() {
+        let (state, _guard) = fresh_off();
+        let port = untrusted_server();
+        let normal = api::http_client::builder_with(SHORT, SHORT)
+            .no_proxy()
+            .resolve("www.roblox.com", std::net::SocketAddr::from(([127, 0, 0, 1], port)))
+            .build()
+            .unwrap();
+        let twin_calls = AtomicUsize::new(0);
+        let probe = probe_host(&normal, &format!("https://www.roblox.com:{port}/v1/users/1"), || {
+            twin_calls.fetch_add(1, Ordering::SeqCst);
+            api::http_client::twin_builder_with(SHORT, SHORT).no_proxy().build().ok()
+        })
+        .await;
+        let HostProbe::NormalFailed(_, path) = probe else { panic!("SChannel must refuse the unknown root") };
+        assert_eq!(path, FallbackPath::CertificateRefused);
+        assert_eq!(twin_calls.load(Ordering::SeqCst), 0, "a refused certificate never reaches the rustls twin");
+        assert!(!state.is_active(), "a refused certificate never turns the fallback on");
+    }
+
+    #[tokio::test]
+    async fn a_connection_failure_answered_by_rustls_turns_the_fallback_on() {
+        let (state, _guard) = fresh_off();
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/users/1"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        // O caminho normal bate numa porta fechada (falha de conexão); o gêmeo
+        // vai ao servidor local por proxy. Nada sai do PC.
+        let normal = api::http_client::builder_with(SHORT, SHORT)
+            .proxy(reqwest::Proxy::all("http://127.0.0.1:1").unwrap())
+            .build()
+            .unwrap();
+        let proxy = server.uri();
+        let probe = probe_host(&normal, "http://www.roblox.com/v1/users/1", || {
+            api::http_client::twin_builder_with(SHORT, SHORT)
+                .proxy(reqwest::Proxy::all(&proxy).unwrap())
+                .build()
+                .ok()
+        })
+        .await;
+        let HostProbe::NormalFailed(_, path) = probe else { panic!("the closed port must fail") };
+        assert_eq!(path, FallbackPath::Ok);
+        assert!(state.is_active(), "rustls answered: the fallback turns on for the session");
+    }
+
+    /// Com a reserva já ligada, a checagem ainda mede o caminho normal: ele
+    /// falhando aparece como falha, mesmo que o gêmeo responda.
+    #[tokio::test]
+    async fn with_the_fallback_already_on_the_normal_path_is_still_tested() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/users/1"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        let _on = crate::api::http_client::fallback_test_support::fallback_on_via(&server.uri());
+        let broken = api::http_client::builder_with(SHORT, SHORT)
+            .proxy(reqwest::Proxy::all("http://127.0.0.1:1").unwrap())
+            .build()
+            .unwrap();
+        let proxy = server.uri();
+        let twin = || {
+            api::http_client::twin_builder_with(SHORT, SHORT)
+                .proxy(reqwest::Proxy::all(&proxy).unwrap())
+                .build()
+                .ok()
+        };
+        let probe = probe_host(&broken, "http://www.roblox.com/v1/users/1", twin).await;
+        let HostProbe::NormalFailed(_, path) = probe else { panic!("the normal path failed and must be reported as failed") };
+        assert_eq!(path, FallbackPath::Ok);
+
+        let working = api::http_client::builder_with(SHORT, SHORT)
+            .proxy(reqwest::Proxy::all(&proxy).unwrap())
+            .build()
+            .unwrap();
+        let probe = probe_host(&working, "http://www.roblox.com/v1/users/1", twin).await;
+        assert!(matches!(probe, HostProbe::Normal), "the normal path answered on its own");
+    }
+
+    #[test]
+    fn the_result_shows_both_paths() {
+        let all_rescued = ProbeSummary { normal: 0, rescued: 2, total: 2, stage: Some(FailedStage::Tls), fallback: Some(FallbackPath::Ok) };
+        let check = internet_check_with(&all_rescued);
+        assert_eq!((check.reason, check.status), ("reachableViaFallback", CheckStatus::Warn));
+        assert_eq!(check.fallback, Some("ok"));
+
+        let refused = ProbeSummary { normal: 0, rescued: 0, total: 2, stage: Some(FailedStage::Tls), fallback: Some(FallbackPath::CertificateRefused) };
+        let check = internet_check_with(&refused);
+        assert_eq!(check.reason, "unreachableTls");
+        assert_eq!(check.fallback, Some("certificateRefused"));
+
+        let both_failed = ProbeSummary { normal: 0, rescued: 0, total: 2, stage: Some(FailedStage::Tls), fallback: Some(FallbackPath::Failed) };
+        assert_eq!(internet_check_with(&both_failed).fallback, Some("failed"));
+
+        let fine = ProbeSummary { normal: 2, rescued: 0, total: 2, stage: None, fallback: None };
+        let check = internet_check_with(&fine);
+        assert_eq!((check.reason, check.fallback), ("reachable", None));
+
+        let value = serde_json::to_value(internet_check_with(&all_rescued)).unwrap();
+        assert_eq!(value["fallback"], "ok");
+        assert!(serde_json::to_value(internet_check_with(&fine)).unwrap().get("fallback").is_none());
+    }
+
+    #[test]
+    fn a_partial_result_reports_the_host_the_fallback_did_not_save() {
+        // First host saved by the fallback, second down for good: the screen must
+        // not say "fallback: OK" for a partial check.
+        assert!(reports_this_failure(None, FallbackPath::Ok));
+        assert!(reports_this_failure(Some(FallbackPath::Ok), FallbackPath::Failed));
+        assert!(reports_this_failure(Some(FallbackPath::Ok), FallbackPath::CertificateRefused));
+        assert!(!reports_this_failure(Some(FallbackPath::Failed), FallbackPath::Ok));
+        assert!(!reports_this_failure(Some(FallbackPath::Failed), FallbackPath::NotTried));
+        assert!(!reports_this_failure(Some(FallbackPath::Ok), FallbackPath::Ok));
+
+        let partial = ProbeSummary { normal: 0, rescued: 1, total: 2, stage: Some(FailedStage::Tls), fallback: Some(FallbackPath::Failed) };
+        assert_eq!(internet_check_with(&partial).fallback, Some("failed"));
+    }
+}

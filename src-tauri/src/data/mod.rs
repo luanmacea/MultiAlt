@@ -2,7 +2,9 @@
 
 // Nas duas builds.
 pub mod accounts;
+pub mod botting_last;
 pub mod crypto;
+pub mod notes;
 pub mod game_lists;
 pub mod launch_presets;
 pub mod random_timing;

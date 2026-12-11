@@ -14,11 +14,13 @@
  * ruim), para a UI ter que se virar.
  */
 import realPlacePages from "./fixtures/place-15101393044.json";
+import { liveMeasureFake } from "./liveMeasureFake";
 import afkKeyCases from "../../components/afk-mode/clicks/afkKeyCases.json";
 import { checkAfkKey } from "../../components/afk-mode/clicks/afkKeyCapture";
 import {
   harnessCalls,
   harnessEmit,
+  getInvokeHandler,
   resetHarnessCalls,
   setInvokeHandler,
   type InvokeHandler,
@@ -30,6 +32,7 @@ import { HARNESS_RELEASES, kindBody } from "./releases";
 import { clipReport } from "./clipReport";
 type createPythonScenarios = any; const createPythonScenarios: any = undefined;
 type createJsWorkspaceScenarios = any; const createJsWorkspaceScenarios: any = undefined;
+type createRemoteAccessScenarios = any; const createRemoteAccessScenarios: any = undefined;
 import { reportProblemFixture } from "../../utils/reportProblem.fixture";
 import { IS_PRO_BUILD } from "../../pro/edition";
 type harnessUsageData = any; const harnessUsageData: any = undefined; type harnessUsageSummary = any; const harnessUsageSummary: any = undefined;
@@ -39,6 +42,17 @@ type serverFeatureData = any; const serverFeatureData: any = undefined;
 
 const params = new URLSearchParams(window.location.search);
 const scenarioName = params.get("scenario") || "default";
+/** Os clientes que a página Live vê (dados, não comportamento). */
+const harnessLive = {
+  open: params.get("liveOpen") === "1",
+  all: true,
+  ids: [] as number[],
+  accounts: [
+    { userId: 101, label: "Farm_01", inGame: true },
+    { userId: 102, label: "Farm_02", inGame: true },
+    { userId: 103, label: "Trader_Main", inGame: false },
+  ],
+};
 // Até 40: a tela de contas do redesign é vista com 28 (`accounts-showcase`).
 // Tempos padrão do Auto Rejoin e o estado "parado" que a tela recebe sem sessão.
 const BOTTING_TIMING = { intervalMinutes: 19, launchDelaySeconds: 20, playerGraceMinutes: 15 };
@@ -59,6 +73,10 @@ const language = params.get("lang");
 // vídeos de divulgação sem "TestAccount1" na tela. O padrão
 // continua TestAccountN, que é o que os cenários e testes esperam.
 const demoNames = params.get("names") === "demo";
+// `&groups=<n>`: espalha as contas por n grupos ("Group 01".."Group n"), para
+// ver menus de grupo longos (relato da v3.1.0: "Move to a group" com muitos
+// grupos). Só dados — quem tem que caber na janela é a UI.
+const groupCount = Math.max(0, Math.min(Number(params.get("groups") ?? 0) || 0, 40));
 const DEMO_NAMES = [
   "Nebula_Main", "NebulaTrades", "FruitFarm_01", "FruitFarm_02", "FruitFarm_03", "FruitFarm_04",
   "FruitFarm_05", "PetGrinder_A", "PetGrinder_B", "PetGrinder_C", "AfkBank_01", "AfkBank_02",
@@ -71,7 +89,9 @@ function account(index: number) {
     Username: demoNames ? (DEMO_NAMES[index - 1] ?? `SpareAlt_${index}`) : `TestAccount${index}`,
     Alias: "",
     Description: "",
-    Group: demoNames ? (index <= 2 ? "Main" : "Squad alts") : "",
+    Group: groupCount
+      ? `Group ${String(((index - 1) % groupCount) + 1).padStart(2, "0")}`
+      : demoNames ? (index <= 2 ? "Main" : "Squad alts") : "",
     // Como o backend: a tela nunca recebe cookie nem senha, só os indicadores.
     HasCookie: true,
     HasPassword: false,
@@ -179,6 +199,8 @@ const HARNESS_PCS = {
 /** O `RAMGameLists.json` do harness, em memória. */
 let harnessGameLists: Record<string, unknown[]> | null = null;
 let harnessCustomGradient: string | null = null;
+let harnessBackgroundImage: { mime: string; data: string } | null = null;
+const HARNESS_PNG_1X1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAHnOcQAAAAABJRU5ErkJggg==";
 
 /** Escolhas de uma vaga, como `get_recordings` devolve. */
 type HarnessSlot = { defaultId: string | null; accounts: Record<string, string | null> };
@@ -201,6 +223,18 @@ const baseHandler: InvokeHandler = (cmd, args) => {
       return false;
     case "get_accounts":
       return accounts;
+    // Conta principal (lote RAM+): o backend grava `MainAccount` em uma só.
+    case "set_main_account": {
+      const id = args?.userId == null ? null : Number(args.userId);
+      if (id != null && !accounts.some((a) => a.UserID === id)) return false;
+      for (const a of accounts) {
+        const fields = { ...(a.Fields as Record<string, string>) };
+        if (a.UserID === id) fields.MainAccount = "1";
+        else delete fields.MainAccount;
+        a.Fields = fields as typeof a.Fields;
+      }
+      return true;
+    }
     case "get_all_settings":
       return settings;
     // Faixa de avisos: lista vazia; `?announcement=1` entrega um aviso (com link).
@@ -225,8 +259,8 @@ const baseHandler: InvokeHandler = (cmd, args) => {
         isMacos: false,
         supportsIsolation: true,
         supportsMultiRoblox: true,
-        // Mostra no dev:ui as opções que só existem com a feature `live-audio`.
-        supportsLiveAudio: true,
+        // Como o binário real: `live-audio` só vem com a feature `pro` (a grátis não o tem).
+        supportsLiveAudio: IS_PRO_BUILD,
         // E o teto de memória (feature `memory-trim`, nas duas edições).
         supportsMemoryTrim: true,
       };
@@ -236,6 +270,15 @@ const baseHandler: InvokeHandler = (cmd, args) => {
       return { entries: [], active: false, placeId: 0, jobId: "" };
     case "get_running_instances":
       return [];
+    // Barra do topo (frente A, 06/12/2026): CPU/RAM do PC inteiro.
+    case "get_system_usage":
+      return { cpuPercent: 18.4, ramUsedMb: 9830, ramTotalMb: 16384 };
+    // Preview da Sessão: sem janela de verdade, nada é desenhado; o cenário
+    // `session-preview` responde com as contas abertas.
+    case "session_preview_set":
+      return { shown: 0, minimized: [] };
+    case "session_preview_clear":
+      return null;
     // O PC (Easy setup): um PC comum; o cenário `easy-setup` troca.
     case "get_pc_specs":
       return HARNESS_PCS.mid;
@@ -586,6 +629,16 @@ const baseHandler: InvokeHandler = (cmd, args) => {
     case "set_custom_gradient":
       harnessCustomGradient = typeof args?.gradient === "string" ? args.gradient : harnessCustomGradient;
       return null;
+    // A imagem de fundo PRO (onda 8 do lote RAM+): o "escolher" do harness devolve
+    // um PNG de 1x1 em vez de abrir a caixa do Windows.
+    case "get_background_image":
+      return harnessBackgroundImage;
+    case "pick_background_image":
+      harnessBackgroundImage = { mime: "image/png", data: HARNESS_PNG_1X1 };
+      return harnessBackgroundImage;
+    case "clear_background_image":
+      harnessBackgroundImage = null;
+      return null;
     // Checagem "o launch não faz nada" (ideia 16): um aviso para a tela ter o
     // que mostrar; a ordem é a do backend.
     // Adicionar por Quick Login (ideia 12): o código fica esperando aprovação.
@@ -718,6 +771,31 @@ const baseHandler: InvokeHandler = (cmd, args) => {
     case "save_game_lists":
       harnessGameLists = (args?.lists as typeof harnessGameLists) ?? harnessGameLists;
       return null;
+    case "live_measure_status":
+    case "live_measure_start":
+    case "live_measure_cancel":
+      return liveMeasureFake(cmd, harnessEmit)?.value ?? null;
+    // Página Live: três clientes abertos e a janela fechada (`?liveOpen=1` abre).
+    case "live_accounts":
+      return harnessLive.accounts.map((a) => ({ ...a, selected: harnessLive.all || harnessLive.ids.includes(a.userId) }));
+    case "live_window_open":
+      return harnessLive.open;
+    case "open_live_window":
+    case "close_live_window":
+      harnessLive.open = cmd === "open_live_window";
+      return null;
+    case "set_live_accounts":
+      harnessLive.all = args?.all === true;
+      harnessLive.ids = (args?.userIds as number[]) ?? [];
+      return null;
+    // Sem falha de gravação: sem isto o `[]` do default abria a faixa vermelha
+    // "Your accounts were not saved" em toda tela do harness.
+    case "account_save_failure":
+      return null;
+    // Leitura tolerante das FastFlags (`preview_fast_flags`): o default `[]` derrubava a tela
+    // ("Cannot read properties of undefined"). Aqui só a forma, nada de regra.
+    case "preview_fast_flags":
+      return { accepted: [], dropped: [], duplicates: [], fatal: null };
     default:
       // Comando sem resposta no cenário: `[]` é o que a maioria das telas
       // espera, e o aviso no console diz ao agente o que ainda falta cobrir.
@@ -799,6 +877,7 @@ const AFK_SEND_ERRORS = {
     "Windows did not bring this account's Roblox window to the front, so nothing was sent",
   keyRefused: "Windows refused the synthetic key",
   clickRefused: "Windows refused the synthetic click",
+  pointCovered: "Another window covers the click point, so nothing was clicked",
 } as const;
 
 type AfkSendErrorCode = keyof typeof AFK_SEND_ERRORS;
@@ -1872,6 +1951,126 @@ const SCENARIOS: Record<string, () => void> = {
   },
 
   /**
+   * Preview da Sessão (docs/features/session-preview.md): `accounts` contas
+   * em jogo (padrão 4), a 2ª minimizada. Troque o modo da Sessão para
+   * Detalhada/Compacta: cada célula recebe a foto de `window_snapshot` (a
+   * minimizada, a foto e a etiqueta "Minimized"). O que a tela pediu ao DWM
+   * fica em `__harness.calls()` (`session_preview_set`, com as células em
+   * pixels físicos). `&minimized=0` = nenhuma minimizada. Só dados.
+   */
+  "session-preview"() {
+    const started = Date.now();
+    const open = accounts.slice(0, Math.max(1, Number(params.get("accounts")) || 4));
+    const minimizedId = params.get("minimized") === "0" ? null : (open[1]?.UserID ?? null);
+    setInvokeHandler((cmd, args) => {
+      switch (cmd) {
+        case "get_running_instances":
+          return open.map((account, index) => ({
+            pid: 7300 + index,
+            user_id: account.UserID,
+            browser_tracker_id: `${account.UserID}0001`,
+            adopted: false,
+            usage: {
+              cpuPercent: [9.5, 0.3, 14.2, 4.8][index % 4],
+              ramMb: [1240, 880, 1610, 1020][index % 4],
+              uptimeSecs: Math.floor((Date.now() - started) / 1000) + 600 * (index + 1),
+            },
+          }));
+        case "session_preview_set": {
+          const cells = (Array.isArray(args?.cells) ? args.cells : []) as { userId: number }[];
+          const minimized = cells.map((c) => c.userId).filter((id) => id === minimizedId);
+          return { shown: cells.length - minimized.length, minimized };
+        }
+        case "window_snapshot": {
+          const userId = Number(args?.userId);
+          if (!open.some((a) => a.UserID === userId)) return Promise.reject("noWindow");
+          return delayed(harnessGameShot(userId, Number(args?.maxWidth) || 480), 300);
+        }
+        default:
+          return baseHandler(cmd, args);
+      }
+    });
+  },
+
+  /**
+   * Lote RAM+, onda 1 (docs/features/ui-layout.md): três contas em jogo com o
+   * uso de cada cliente vindo no polling de `get_running_instances` (a 1ª
+   * leitura de CPU é `null`, como no backend), a conta 1 marcada como
+   * principal. Ligue CPU/Memory/Open for no menu Columns; a coroa, o fixar,
+   * o trancar grupo e o modo streamer se usam na tela. Só dados.
+   */
+  "ram-plus"() {
+    const started = Date.now();
+    let polls = 0;
+    const first = accounts[0];
+    if (first) first.Fields = { ...(first.Fields as Record<string, string>), MainAccount: "1" } as typeof first.Fields;
+    setInvokeHandler((cmd, args) => {
+      switch (cmd) {
+        case "get_running_instances": {
+          polls += 1;
+          return accounts.slice(0, 3).map((account, index) => ({
+            pid: 7100 + index,
+            user_id: account.UserID,
+            browser_tracker_id: `${account.UserID}0001`,
+            adopted: false,
+            usage: {
+              cpuPercent: polls > 1 ? [12.5, 3.1, 0.4][index] : null,
+              ramMb: [1187, 942, 2010][index],
+              uptimeSecs: Math.floor((Date.now() - started) / 1000) + [3900, 610, 45][index],
+            },
+          }));
+        }
+        default:
+          return baseHandler(cmd, args);
+      }
+    });
+  },
+
+  /**
+   * Relatório de uso da barra do topo (06/12/2026): seis contas em jogo e o
+   * PC variando a cada leitura (`get_system_usage`, como o backend: um objeto
+   * novo por vez), para ver o gráfico encher. Passe o mouse no resumo da faixa
+   * e espere ~1 min. Só dados: o painel desenha sozinho.
+   */
+  "titlebar-usage"() {
+    const started = Date.now();
+    let reads = 0;
+    let polls = 0;
+    const wave = (n: number, period: number) => Math.sin((n / period) * Math.PI * 2);
+    setInvokeHandler((cmd, args) => {
+      switch (cmd) {
+        case "get_system_usage": {
+          reads += 1;
+          return {
+            cpuPercent: Math.round((38 + 14 * wave(reads, 17) + 6 * wave(reads, 5)) * 10) / 10,
+            ramUsedMb: Math.round(10900 + 700 * wave(reads, 23)),
+            ramTotalMb: 16384,
+          };
+        }
+        case "get_running_instances": {
+          polls += 1;
+          return accounts.slice(0, 6).map((account, index) => ({
+            pid: 7200 + index,
+            user_id: account.UserID,
+            browser_tracker_id: `${account.UserID}0001`,
+            adopted: false,
+            usage: {
+              cpuPercent:
+                polls > 1
+                  ? Math.max(0.1, Math.round(([9.4, 6.1, 4.8, 3.2, 1.7, 0.6][index] + wave(polls + index, 9)) * 10) / 10)
+                  : null,
+              ramMb: [1420, 1187, 1310, 942, 880, 2010][index] + Math.round(40 * wave(polls + index, 13)),
+              uptimeSecs: Math.floor((Date.now() - started) / 1000) + 600 * (index + 1),
+            },
+          }));
+        }
+        default:
+          return baseHandler(cmd, args);
+      }
+    });
+  },
+
+  /**
    * Easy setup › Usage report (docs/features/usage-report.md): ~3 dias de
    * medições falsas no PC do exemplo do Discord — 60 FPS e depois 20 FPS (o
    * antes × depois), 20 FPS com teto de memória e 40 min de outro jogo. Abra a
@@ -1917,6 +2116,8 @@ const SCENARIOS: Record<string, () => void> = {
    */
   windows() {
     settings.General.GridMonitors = "2";
+    // Desfazer arrumação: só depois de um Arrange in grid.
+    let undoReady = false;
     const monitors = [
       { index: 1, display: 2, primary: false, bounds: { x: -1920, y: 360, w: 1920, h: 1080 }, work: { x: -1920, y: 360, w: 1920, h: 1032 }, scalePercent: 125 },
       { index: 2, display: 1, primary: true, bounds: { x: 0, y: 0, w: 2560, h: 1440 }, work: { x: 0, y: 0, w: 2560, h: 1392 }, scalePercent: 100 },
@@ -1966,7 +2167,18 @@ const SCENARIOS: Record<string, () => void> = {
         case "run_window_checkup":
           return delayed({ app: {}, monitors, windows, settings: {}, plan: plan(4), findings, report }, 700);
         case "arrange_windows_grid":
+          undoReady = true;
           return delayed({ arranged: 4, total: 4 }, 300);
+        // Barra de ferramentas (lote RAM+, onda 2): respostas prontas.
+        case "window_arrange_undo_available":
+          return undoReady;
+        case "undo_window_arrange":
+          undoReady = false;
+          return delayed({ restored: 3, skipped: 1 }, 200);
+        case "bring_all_windows_to_front":
+          return delayed({ raised: 4, restored: 1 }, 150);
+        case "minimize_all_except":
+          return delayed({ minimized: 4, kept: 0 }, 150);
         default:
           return baseHandler(cmd, args);
       }
@@ -4387,6 +4599,65 @@ const SCENARIOS: Record<string, () => void> = {
   },
 
   /**
+   * Session › Simplificada (06/12/2026): o cenário `client-drops` (quedas,
+   * "Needs attention", jogos e servidores, teto de memória) com o que faltava
+   * para a faixa e as linhas — o uso de cada cliente no polling de
+   * `get_running_instances` (a 1ª leitura de CPU é `null`, como no backend) e
+   * o PC variando a cada `get_system_usage` (um objeto novo por leitura). Use
+   * `&accounts=9`. Só dados: a tela desenha sozinha.
+   */
+  "session-dashboard"() {
+    SCENARIOS["client-drops"]();
+    const inner = getInvokeHandler();
+    let reads = 0;
+    let polls = 0;
+    const wave = (n: number, period: number) => Math.sin((n / period) * Math.PI * 2);
+    setInvokeHandler((cmd, args) => {
+      if (cmd === "get_system_usage") {
+        reads += 1;
+        return {
+          cpuPercent: Math.round((41 + 12 * wave(reads, 17) + 5 * wave(reads, 5)) * 10) / 10,
+          ramUsedMb: Math.round(22400 + 900 * wave(reads, 23)),
+          ramTotalMb: 65536,
+        };
+      }
+      if (cmd === "get_running_instances") {
+        polls += 1;
+        const list = inner(cmd, args) as { user_id: number }[];
+        return list.map((row, index) => ({
+          ...row,
+          usage: {
+            cpuPercent:
+              polls > 1
+                ? Math.max(0.1, Math.round(([2.0, 2.2, 4.1, 6.3, 1.4, 0.8, 3.7, 5.1, 2.6][index % 9] + wave(polls + index, 9)) * 10) / 10)
+                : null,
+            ramMb: [1250, 2500, 880, 1100, 1730, 380, 1410, 2010, 990][index % 9] + Math.round(30 * wave(polls + index, 13)),
+            uptimeSecs: 600 * (index + 1) + polls * 3,
+          },
+        }));
+      }
+      // Anti-AFK ligado cobrindo só a 1ª conta em jogo (`&afk=0` desliga).
+      if (cmd === "get_afk_mode_status" && params.get("afk") !== "0") {
+        const first = accounts[0];
+        return {
+          active: true,
+          startedAtMs: Date.now() - 20 * 60_000,
+          intervalSeconds: 600,
+          key: "Space",
+          mode: "key",
+          clickX: 50,
+          clickY: 50,
+          waitingFullscreen: false,
+          accounts: first
+            ? [{ userId: first.UserID, lastSendAtMs: Date.now() - 60_000, nextSendAtMs: Date.now() + 540_000, sends: 3, lastError: null, lastErrorCode: null }]
+            : [],
+        };
+      }
+      return inner(cmd, args);
+    });
+  },
+
+  /**
    * Tela de contas do redesign (12/11/2026), com `&accounts=28`: os estados
    * que a grade e a lista desenham, na forma que o backend manda. Só dados —
    * o que cada card diz e o que o Play faz é da UI.
@@ -5054,7 +5325,7 @@ const SCENARIOS: Record<string, () => void> = {
         case "versions_list_installed":
           return versions;
         case "versions_executor_list":
-          // Formato de `versions_executor_list` (lista do weao.xyz, ideia 75).
+          // Formato de `versions_executor_list` (lista de terceiros, só depois do clique; ideia 75).
           return [
             { name: "Alpha", versionHash: "version-a6be0dc9d0dd480e", upToDate: true },
             { name: "Volt", versionHash: "version-2c6fd5e09aaf4cfa", upToDate: false },
@@ -5087,6 +5358,7 @@ const SCENARIOS: Record<string, () => void> = {
   // Cenários de telas PRO: os módulos deles não vão para a árvore grátis.
   ...(IS_PRO_BUILD ? createPythonScenarios(baseHandler, accounts) : {}),
   ...(IS_PRO_BUILD ? createJsWorkspaceScenarios(baseHandler) : {}),
+  ...(IS_PRO_BUILD ? createRemoteAccessScenarios(baseHandler, accounts.map((a) => a.UserID)) : {}),
 };
 
 (SCENARIOS[scenarioName] ?? SCENARIOS.default)();

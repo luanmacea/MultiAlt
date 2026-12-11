@@ -52,7 +52,7 @@ import {
   visibleRecentFollowLinks,
 } from "./follow/followRecents";
 import { newPresetDraft } from "../utils/presets";
-import type { LaunchTarget } from "../store";
+import type { AutoServerPick, LaunchTarget } from "../store";
 import type { JoinTarget, PickedServer, ServerPreference } from "../types";
 import { isLaunchAlreadyActiveError, launchErrorText } from "../utils/robloxErrors";
 import { TourButton } from "./tour/TourButton";
@@ -77,7 +77,7 @@ const GamePage = lazy(() => import("./servers/GamePage").then((m) => ({ default:
 type TabId = "games" | "recent" | "servers" | "friends" | "follow" | "webview";
 
 /** Extra launch parameters for targets that were already resolved (join links). */
-type LaunchExtras = Pick<LaunchTarget, "launchData" | "joinVip" | "linkCode" | "followUserId">;
+type LaunchExtras = Pick<LaunchTarget, "launchData" | "joinVip" | "linkCode" | "followUserId" | "autoServer">;
 /**
  * `quickJoin`: "Entrar no jogo" dos Favoritos, Jogos e Recentes — sem servidor
  * escolhido. Os filtros da aba Servidores (preferência, região) não valem aí
@@ -139,7 +139,7 @@ function useLauncher() {
     placeId: number,
     quickJoin = false,
     forced?: ServerPreference
-  ): Promise<{ jobId: string; cancelled: boolean }> {
+  ): Promise<{ jobId: string; cancelled: boolean; auto?: AutoServerPick }> {
     // Entrada rápida com várias contas: só o "mesmo servidor com vaga para
     // todas" (melhor encaixe), sem a preferência nem o filtro de região.
     // Um jeito forçado (o "Random server") vale como pedido, também sem região.
@@ -164,7 +164,14 @@ function useLauncher() {
         );
         if (!ok) return { jobId: "", cancelled: true };
       }
-      return { jobId: picked.jobId, cancelled: false };
+      // A fila confere a vaga deste servidor antes de cada conta e troca de
+      // servidor para as que faltam quando ele enche (relato de 04/12/2026).
+      const auto: AutoServerPick = {
+        preference,
+        playing: picked.playing,
+        maxPlayers: picked.maxPlayers,
+      };
+      return { jobId: picked.jobId, cancelled: false, auto };
     } catch (e) {
       store.addToast(tr("Could not pick a server: {{error}}", { error: String(e) }));
       return { jobId: "", cancelled: false };
@@ -211,6 +218,7 @@ function useLauncher() {
         const preferred = await resolvePreferredJob(userIds, placeId, quickJoin, preference);
         if (preferred.cancelled) return { ok: false };
         jobId = preferred.jobId;
+        if (preferred.jobId && preferred.auto) extras.autoServer = preferred.auto;
       }
       store.setLaunchPreparing({ userIds, step: "starting" });
       return await startLaunch(userIds, placeId, jobId, extras);
@@ -232,7 +240,8 @@ function useLauncher() {
     // place/job — this is what caused clicking a game's VIP to sometimes join
     // the previously-selected game's VIP instead.
     const placeIdText = String(placeId);
-    const target: LaunchTarget = { placeId: placeIdText, jobId, ...(extras || {}) };
+    // `askRobloxUpdate`: o clique veio da Choose Game (item 17).
+    const target: LaunchTarget = { placeId: placeIdText, jobId, ...(extras || {}), askRobloxUpdate: true };
     store.setPlaceId(placeIdText);
     // The visible Job ID field holds the VIP code in its `vip:` form so a
     // manual re-launch from the field hits the same private server.
@@ -1161,6 +1170,7 @@ export function ChooseGameScreen() {
         {activeTab === "games" && (
           <div className="cg-pane">
             <GamesTab
+              charts
               onSelectGame={handleSelectGame}
               onJoinGame={handleJoinGame}
               addToast={store.addToast}
@@ -1253,6 +1263,7 @@ export function ChooseGameScreen() {
               onLaunchStarted={backToAccounts}
               goTo={webviewGoTo}
               onGoToDone={() => setWebviewGoTo(null)}
+              onOpenGame={handleBrowseServers}
             />
           </Suspense>
         )}

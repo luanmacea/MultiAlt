@@ -45,7 +45,18 @@ struct RestoreKey {
     original: Option<String>,
     /// O que o app escreveu por último. `None` = o app tirou.
     written: Option<String>,
+    /// Irmã do grupo da qualidade que o app não escreveu: só guarda o valor
+    /// de antes, para o grupo voltar inteiro (`restore_action`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    sibling: bool,
+    /// Valores que o app escreveu antes do último, neste ciclo (até
+    /// `EARLIER_MAX`): um cliente aberto antes fecha depois e salva o dele, que
+    /// também é do app, não do jogador.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    earlier: Vec<String>,
 }
+
+const EARLIER_MAX: usize = 8;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct RestoreFile {
@@ -104,7 +115,12 @@ fn settings_keys(
         SettingsFileKind::Xml => {
             if let Some((start, end)) = find_user_game_settings_properties_range(content) {
                 let props = &content[start..end];
-                for name in managed_xml_props().chain(RESTORE_ONLY_XML_PROPS.iter().copied()) {
+                // As configurações avançadas (PRO, advanced_client_settings.rs)
+                // entram também: o que o launch gravou delas volta ao fechar.
+                for name in managed_xml_props()
+                    .chain(RESTORE_ONLY_XML_PROPS.iter().copied())
+                    .chain(advanced_setting_names())
+                {
                     if let Some(element) = property_element(props, name) {
                         out.insert(name.to_string(), element);
                     }
@@ -145,6 +161,26 @@ fn same_value(a: &str, b: &str) -> bool {
 /// A propriedade ainda tem o valor que o app pôs (então volta à do usuário)?
 /// A janela (`WINDOW_PROPS`) é sempre do app enquanto estiver anotada: o
 /// Roblox a regrava com o tamanho real ao fechar, e a grade do app mexe nela.
+/// O app escreveu alguma propriedade da qualidade (e não só anotou o valor
+/// de antes, como faz com as irmãs do grupo)?
+fn app_wrote_graphics(keys: &std::collections::BTreeMap<String, RestoreKey>) -> bool {
+    keys.iter()
+        .any(|(name, key)| GRAPHICS_PROPS.contains(&name.as_str()) && !key.sibling && key.written != key.original)
+}
+
+/// O grupo da qualidade está anotado (o app escreveu nele desde a última
+/// devolução, mesmo que depois tenha posto o valor do usuário de volta)?
+fn graphics_recorded(keys: &std::collections::BTreeMap<String, RestoreKey>) -> bool {
+    keys.iter().any(|(name, key)| GRAPHICS_PROPS.contains(&name.as_str()) && !key.sibling)
+}
+
+/// Como `still_the_apps`, aceitando também um valor que o app escreveu antes
+/// neste ciclo (`RestoreKey::earlier`).
+fn key_still_the_apps(name: &str, now: Option<&String>, key: &RestoreKey) -> bool {
+    still_the_apps(name, now, key.written.as_ref())
+        || now.is_some_and(|now| key.earlier.iter().any(|e| same_value(now, e)))
+}
+
 fn still_the_apps(name: &str, now: Option<&String>, written: Option<&String>) -> bool {
     if WINDOW_PROPS.contains(&name) || RESTORE_ONLY_XML_PROPS.contains(&name) {
         return true;
@@ -200,11 +236,41 @@ impl RestoreJournal {
             let entry = file.keys.entry(name.clone()).or_insert_with(|| RestoreKey {
                 original: old.get(&name).cloned(),
                 written: written.clone(),
+                sibling: false,
+                earlier: Vec::new(),
             });
+            if !entry.sibling && entry.written != written {
+                if let Some(previous) = entry.written.take() {
+                    if !entry.earlier.contains(&previous) && entry.earlier.len() < EARLIER_MAX {
+                        entry.earlier.push(previous);
+                    }
+                }
+            }
             entry.written = written;
-            // O app pôs de volta o valor do usuário: não há o que devolver.
-            if entry.written == entry.original {
-                file.keys.remove(&name);
+            entry.sibling = false;
+            // Mesmo quando o app põe o valor do usuário de volta, a anotação
+            // fica até a devolução: um cliente aberto antes ainda pode fechar
+            // e salvar o valor do app (Q5/Q6, 08/12/2026). Regra única para
+            // qualidade, FPS e volume: o que o app escreveu no ciclo é do app,
+            // e no fim fica o valor do usuário.
+        }
+        if kind == SettingsFileKind::Xml {
+            // A qualidade é um grupo: o Roblox regrava as quatro juntas ao
+            // fechar (teste real de 08/12/2026: o app mudou só o
+            // GraphicsQualityLevel e o Roblox salvou SavedQualityLevel 10).
+            // Quando o app escreve alguma, as outras entram com o valor de
+            // antes, e a devolução decide o grupo inteiro (`restore_action`).
+            // Depois de anotado, o grupo fica até a devolução, mesmo que uma
+            // abertura posterior ponha o nível de volta (Q5, auditoria).
+            if app_wrote_graphics(&file.keys) {
+                for name in GRAPHICS_PROPS {
+                    file.keys.entry(name.to_string()).or_insert_with(|| RestoreKey {
+                        original: old.get(*name).cloned(),
+                        written: old.get(*name).cloned(),
+                        sibling: true,
+                        earlier: Vec::new(),
+                    });
+                }
             }
         }
         if kind == SettingsFileKind::Xml && !file.keys.is_empty() {
@@ -213,6 +279,8 @@ impl RestoreJournal {
                     file.keys.entry(name.to_string()).or_insert_with(|| RestoreKey {
                         original: Some(value.clone()),
                         written: Some(value.clone()),
+                        sibling: false,
+                        earlier: Vec::new(),
                     });
                 }
             }
@@ -263,8 +331,21 @@ impl RestoreJournal {
                 };
                 let mut props = xml[start..end].to_string();
                 let mut changed = false;
+                // A qualidade volta inteira só se tudo o que o app escreveu
+                // nela ainda está lá; o jogador mexeu numa, o grupo fica.
+                let graphics_still_the_apps = graphics_recorded(&file.keys)
+                    && file.keys.iter().all(|(name, key)| {
+                        !GRAPHICS_PROPS.contains(&name.as_str())
+                            || key.sibling
+                            || key_still_the_apps(name, now.get(name), key)
+                    });
                 for (name, key) in &file.keys {
-                    if still_the_apps(name, now.get(name), key.written.as_ref()) {
+                    let goes_back = if GRAPHICS_PROPS.contains(&name.as_str()) {
+                        graphics_still_the_apps
+                    } else {
+                        key_still_the_apps(name, now.get(name), key)
+                    };
+                    if goes_back {
                         restore_property(&mut props, name, key.original.as_deref());
                         changed = true;
                     }
@@ -275,6 +356,10 @@ impl RestoreJournal {
                 let mut out = xml[..start].to_string();
                 out.push_str(&props);
                 out.push_str(&xml[end..]);
+                // Já está como o do usuário: sem escrita à toa (E1).
+                if out == xml {
+                    return RestoreAction::Keep;
+                }
                 RestoreAction::Write(out)
             }
             SettingsFileKind::Json => {
@@ -285,7 +370,9 @@ impl RestoreJournal {
                 let mut changed = false;
                 if let Some(map) = value.as_object_mut() {
                     for (name, key) in &file.keys {
-                        if now.get(name) != key.written.as_ref() {
+                        let apps = now.get(name) == key.written.as_ref()
+                            || now.get(name).is_some_and(|n| key.earlier.contains(n));
+                        if !apps {
                             continue;
                         }
                         changed = true;
@@ -305,6 +392,13 @@ impl RestoreJournal {
                 let empty = value.as_object().map(|m| m.is_empty()).unwrap_or(false);
                 if !file.existed && empty {
                     return RestoreAction::Delete;
+                }
+                // Já está como o do usuário: sem escrita à toa (E1).
+                let unchanged = current
+                    .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+                    .is_some_and(|now| now == value);
+                if unchanged {
+                    return RestoreAction::Keep;
                 }
                 RestoreAction::Write(serde_json::to_string(&value).unwrap_or_default())
             }
@@ -660,12 +754,50 @@ mod win_settings_restore_tests {
     }
 
     #[test]
-    fn putting_the_users_value_back_leaves_nothing_to_restore() {
+    /// Q6 do FPS (08/12/2026; antes "pôr o valor do usuário de volta não deixa
+    /// nada a devolver", que descrevia o comportamento errado): A abre com 240,
+    /// B abre com o FPS do usuário enquanto A ainda roda, A fecha por último e o
+    /// Roblox salva os 240 dele. No fim fica o valor do usuário.
+    #[test]
+    fn the_fps_goes_back_when_the_first_client_closes_after_the_users_value_was_put_back() {
         let mut journal = RestoreJournal::default();
-        let launched = xml_with("240", Some("0.800000"));
-        journal.record("g.xml", SettingsFileKind::Xml, Some(XML_USER), Some(&launched), None);
-        journal.record("g.xml", SettingsFileKind::Xml, Some(&launched), Some(XML_USER), None);
-        assert!(journal.is_empty());
+        let a = xml_with("240", Some("0.800000"));
+        journal.record("g.xml", SettingsFileKind::Xml, Some(XML_USER), Some(&a), None);
+        journal.record("g.xml", SettingsFileKind::Xml, Some(&a), Some(XML_USER), None);
+        assert_eq!(journal.restore_action("g.xml", Some(&a)), RestoreAction::Write(XML_USER.to_string()));
+        // Ninguém fechou depois: o arquivo já é o do usuário, e não há escrita
+        // à toa (E1 da auditoria).
+        assert_eq!(journal.restore_action("g.xml", Some(XML_USER)), RestoreAction::Keep);
+    }
+
+    /// Q6 do volume: o mesmo caso, com o volume que o Roblox regrava no formato
+    /// dele (`0.300000012`).
+    #[test]
+    fn the_volume_goes_back_when_the_first_client_closes_after_the_users_value_was_put_back() {
+        let mut journal = RestoreJournal::default();
+        let a = xml_with("60", Some("0.300000"));
+        journal.record("g.xml", SettingsFileKind::Xml, Some(XML_USER), Some(&a), None);
+        journal.record("g.xml", SettingsFileKind::Xml, Some(&a), Some(XML_USER), None);
+        let a_closed_last = xml_with("60", Some("0.300000012"));
+        assert_eq!(
+            journal.restore_action("g.xml", Some(&a_closed_last)),
+            RestoreAction::Write(XML_USER.to_string())
+        );
+    }
+
+    /// Q6 do FPS no `ClientAppSettings.json` (`DFIntTaskSchedulerTargetFps`).
+    #[test]
+    fn the_fps_flag_goes_back_when_an_earlier_value_of_the_app_comes_back() {
+        let mut journal = RestoreJournal::default();
+        let user = r#"{"DFIntTaskSchedulerTargetFps":60}"#;
+        let a = r#"{"DFIntTaskSchedulerTargetFps":240}"#;
+        journal.record("c.json", SettingsFileKind::Json, Some(user), Some(a), None);
+        journal.record("c.json", SettingsFileKind::Json, Some(a), Some(user), None);
+        let RestoreAction::Write(out) = journal.restore_action("c.json", Some(a)) else {
+            panic!("expected a write");
+        };
+        let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(value, serde_json::json!({"DFIntTaskSchedulerTargetFps": 60}));
     }
 
     #[test]
@@ -806,5 +938,79 @@ mod win_settings_restore_tests {
         assert!(!has_pending_roblox_settings_restore_in(&data.0));
         // A cópia fica: é para recuperar à mão se algo der errado.
         assert!(backup.exists());
+    }
+
+    fn graphics_xml(level: &str, saved: &str, reset: &str) -> String {
+        format!(
+            "<roblox><Item class=\"UserGameSettings\"><Properties>\n\t\t\t<int name=\"GraphicsQualityLevel\">{level}</int>\n\t\t\t<bool name=\"MaxQualityEnabled\">false</bool>\n\t\t\t<int name=\"QualityResetLevel\">{reset}</int>\n\t\t\t<token name=\"SavedQualityLevel\">{saved}</token>\n</Properties></Item></roblox>"
+        )
+    }
+
+    /// Teste real de 08/12/2026 (5 contas DEFAULT, qualidade 1 pelo app): o
+    /// arquivo do dono tinha GraphicsQualityLevel 3 e SavedQualityLevel 1. O
+    /// app escreveu o nível 1 (só GraphicsQualityLevel mudou, então só ele foi
+    /// anotado); o Roblox, ao fechar, regravou SavedQualityLevel como 10. A
+    /// devolução pôs o 3 de volta e deixou o 10: o Roblox normal do dono ficou
+    /// com outra qualidade.
+    #[test]
+    fn the_quality_roblox_saved_next_to_the_apps_level_goes_back_too() {
+        let user = graphics_xml("3", "1", "1");
+        let launched = graphics_xml("1", "1", "1");
+        let mut journal = RestoreJournal::default();
+        journal.record("g.xml", SettingsFileKind::Xml, Some(&user), Some(&launched), None);
+        let closed = graphics_xml("1", "10", "1");
+        assert_eq!(journal.restore_action("g.xml", Some(&closed)), RestoreAction::Write(user));
+    }
+
+    /// O jogador mudou a qualidade dentro do jogo: o nível que o app escreveu
+    /// mudou junto, e a qualidade inteira fica como o jogador deixou.
+    #[test]
+    fn a_quality_the_player_changed_in_game_stays_whole() {
+        let user = graphics_xml("3", "1", "1");
+        let launched = graphics_xml("1", "1", "1");
+        let mut journal = RestoreJournal::default();
+        journal.record("g.xml", SettingsFileKind::Xml, Some(&user), Some(&launched), None);
+        let played = graphics_xml("7", "7", "1");
+        assert_eq!(journal.restore_action("g.xml", Some(&played)), RestoreAction::Keep);
+    }
+
+    /// Q5 (auditoria, 08/12/2026): a conta A abre com qualidade 1, fecha e o
+    /// Roblox salva SavedQualityLevel 10; a conta B, sem qualidade própria,
+    /// abre e o app põe o nível de volta no do usuário (3). Sem devolução no
+    /// meio. A devolução ainda tem que dar o arquivo do usuário inteiro.
+    #[test]
+    fn the_quality_goes_back_even_after_a_later_launch_put_the_level_back() {
+        let user = graphics_xml("3", "1", "1");
+        let a = graphics_xml("1", "1", "1");
+        let mut journal = RestoreJournal::default();
+        journal.record("g.xml", SettingsFileKind::Xml, Some(&user), Some(&a), None);
+        let a_closed = graphics_xml("1", "10", "1");
+        let b = graphics_xml("3", "10", "1");
+        journal.record("g.xml", SettingsFileKind::Xml, Some(&a_closed), Some(&b), None);
+        assert_eq!(journal.restore_action("g.xml", Some(&b)), RestoreAction::Write(user));
+    }
+
+    /// Variante do Q5 com A ainda aberta: B põe o nível de volta antes de A
+    /// fechar; A fecha depois e salva os valores dela. O grupo continua
+    /// anotado até a devolução, e volta inteiro.
+    #[test]
+    fn the_quality_goes_back_when_the_first_client_closes_after_the_level_was_put_back() {
+        let user = graphics_xml("3", "1", "1");
+        let mut journal = RestoreJournal::default();
+        journal.record("g.xml", SettingsFileKind::Xml, Some(&user), Some(&graphics_xml("1", "1", "1")), None);
+        journal.record("g.xml", SettingsFileKind::Xml, Some(&graphics_xml("1", "1", "1")), Some(&user), None);
+        let a_closed_last = graphics_xml("1", "10", "1");
+        assert_eq!(journal.restore_action("g.xml", Some(&a_closed_last)), RestoreAction::Write(user));
+    }
+
+    /// E1 (auditoria): o JSON que já está como o do usuário não é regravado.
+    #[test]
+    fn a_json_already_back_to_the_users_values_is_not_written_again() {
+        let mut journal = RestoreJournal::default();
+        let user = r#"{"DFIntTaskSchedulerTargetFps":60}"#;
+        let a = r#"{"DFIntTaskSchedulerTargetFps":240}"#;
+        journal.record("c.json", SettingsFileKind::Json, Some(user), Some(a), None);
+        journal.record("c.json", SettingsFileKind::Json, Some(a), Some(user), None);
+        assert_eq!(journal.restore_action("c.json", Some(user)), RestoreAction::Keep);
     }
 }

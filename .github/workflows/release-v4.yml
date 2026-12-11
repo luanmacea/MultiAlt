@@ -55,7 +55,8 @@ concurrency:
 jobs:
   release:
     # Inerte enquanto o disparo é só manual; vale de novo se o `push` voltar.
-    if: github.event_name != 'push' || !contains(github.event.head_commit.message, '[skip release]')
+    # Só no repositório aberto: lá o runner do GitHub não gasta cota (docs/ci-runners.md).
+    if: github.event.repository.private == false && (github.event_name != 'push' || !contains(github.event.head_commit.message, '[skip release]'))
     runs-on: windows-latest
     permissions:
       contents: write
@@ -96,7 +97,7 @@ jobs:
       # Falha cedo, antes de gastar minutos de build, se algo que a release lê sumiu.
       - name: Check the files the release reads
         run: |
-          $scripts = "prepare-release", "release-version", "release-kind", "update-manifest-platforms", "generate-update-manifest", "release-draft", "boot-check" |
+          $scripts = "prepare-release", "release-version", "release-kind", "update-manifest-platforms", "generate-update-manifest", "release-draft", "boot-check", "spawn-minimized" |
             ForEach-Object { ".github/scripts/$_.mjs" }
           $tauri = "Cargo.toml", "tauri.conf.json", "wix-peruser.wxs" | ForEach-Object { "src-tauri/$_" }
           $missing = (@("package.json", "bun.lock") + $tauri + $scripts) | Where-Object { -not (Test-Path -LiteralPath $_) }
@@ -247,6 +248,10 @@ jobs:
       - name: Boot check (standard executable)
         run: bun .github/scripts/boot-check.mjs --exe src-tauri/target/release/roblox-account-manager.exe
 
+      # Nenhuma função com quadro > 160 KB (08/12/2026: o app caiu com 0xc00000fd por um comando async de ~233 KB).
+      - name: Stack frame check (standard executable)
+        run: bun scripts/check-stack-frames.ts src-tauri/target/release/roblox-account-manager.exe
+
       - name: Stage standard portable binary
         if: env.PUBLISH_PORTABLE == 'true'
         run: |
@@ -309,6 +314,9 @@ jobs:
 
       - name: Boot check (full executable)
         run: bun .github/scripts/boot-check.mjs --exe src-tauri/target/release/roblox-account-manager.exe
+
+      - name: Stack frame check (full executable)
+        run: bun scripts/check-stack-frames.ts src-tauri/target/release/roblox-account-manager.exe
 
       - name: Prepare full edition assets and manifest
         id: full_assets

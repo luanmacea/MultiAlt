@@ -50,6 +50,12 @@ describe("ConsolePage", () => {
     expect(screen.getByText("3 log lines")).toBeInTheDocument();
   });
 
+  it("does not carry the Arrange in grid button (it lives on the Windows page)", () => {
+    renderWithStore(<ConsolePage active onLeave={vi.fn()} />, { accounts: [ACCOUNT], launchLogs: LOGS, platformCapabilities: { os: "windows" } as never });
+    expect(screen.queryByRole("button", { name: /Arrange in grid/ })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Arrange in grid/)).not.toBeInTheDocument();
+  });
+
   it("a session line does not pretend to belong to an account", () => {
     renderWithStore(<ConsolePage active onLeave={vi.fn()} />, { accounts: [ACCOUNT], launchLogs: LOGS });
     // `userId: null` desenha "—": passar 0 imprimiria "0" no lugar do nome.
@@ -94,5 +100,20 @@ describe("ConsolePage — tutorial", () => {
   it("walks every step of the Console tutorial with its part on screen", async () => {
     renderWithStore(<ConsolePage active onLeave={vi.fn()} />, { accounts: [ACCOUNT], launchLogs: LOGS });
     await walkTour("console", { invoke: invokeMock });
+  });
+});
+
+/** A página Console mostra as linhas em inglês, em qualquer idioma do app. */
+describe("ConsolePage — English lines", () => {
+  afterEach(async () => {
+    const i18n = (await import("../../i18n")).default;
+    await i18n.changeLanguage("en");
+  });
+
+  it("keeps the log lines in English with the app in Portuguese", async () => {
+    const i18n = (await import("../../i18n")).default;
+    await i18n.changeLanguage("pt");
+    renderWithStore(<ConsolePage active onLeave={vi.fn()} />, { accounts: [ACCOUNT], launchLogs: LOGS });
+    expect(screen.getByText("Client closed by the Watcher: no connection for 30s")).toBeInTheDocument();
   });
 });

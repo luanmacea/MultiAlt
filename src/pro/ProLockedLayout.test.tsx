@@ -20,8 +20,8 @@ afterEach(cleanup);
  */
 describe("locked PRO rows in narrow cards", () => {
   it("wraps the unlock button below the text instead of squeezing it (ProLockedSetting)", () => {
-    render(<ProLockedSetting feature="auto_reconnect" label="Reconnect accounts that drop" description="Reopens an account." />);
-    const row = screen.getByTestId("pro-locked-setting-auto_reconnect");
+    render(<ProLockedSetting feature="session_history" label="Reconnect accounts that drop" description="Reopens an account." />);
+    const row = screen.getByTestId("pro-locked-setting-session_history");
     expect(row.className).toMatch(/flex-wrap/);
     // O texto tem um mínimo (15rem) e fica junto do interruptor.
     const text = screen.getByText("Reopens an account.").closest("span.min-w-0")!.parentElement!;
@@ -30,8 +30,8 @@ describe("locked PRO rows in narrow cards", () => {
   });
 
   it("wraps the unlock button below the text instead of squeezing it (ProLockedRow)", () => {
-    render(<ProLockedRow feature="memory_limit" />);
-    const row = screen.getByTestId("pro-locked-row-memory_limit");
+    render(<ProLockedRow feature="background_windows" />);
+    const row = screen.getByTestId("pro-locked-row-background_windows");
     expect(row.className).toMatch(/flex-wrap/);
     expect(row.firstElementChild!.className).toMatch(/flex-\[1_1_15rem\]/);
   });

@@ -58,6 +58,7 @@ async fn recheck_one_session(state: &AccountStore, user_id: i64, client: reqwest
     Ok(match session {
         api::roblox::SessionCheck::Valid(id) if id == user_id => {
             state.set_valid(user_id, true)?;
+            READ_BACKOFF.note_answered(user_id);
             result(RecheckOutcome::Valid, false, None)
         }
         api::roblox::SessionCheck::Valid(_) => result(RecheckOutcome::OtherAccount, false, None),

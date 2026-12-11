@@ -14,7 +14,7 @@ fn checkup_settings(settings: &SettingsStore, accounts: &AccountStore) -> platfo
         .get_all()
         .unwrap_or_default()
         .iter()
-        .filter(|a| account_keeps_own_window(&a.fields))
+        .filter(|a| account_keeps_own_window(&a.fields) || account_kept_out_of_grid_by_choice(&a.fields))
         .count();
     platform::windows::CheckupSettings {
         grid_monitors,
@@ -71,7 +71,8 @@ fn plan_window_grid(
     windows: Option<usize>) -> Result<serde_json::Value, String> {
     #[cfg(windows)]
     {
-        let monitors = platform::windows::checkup_monitors();
+        let cover = grid_window_style(settings.inner()).cover_taskbar;
+        let monitors = platform::windows::checkup_grid_monitors(platform::windows::checkup_monitors(), cover);
         let table = checkup_window_table(accounts.inner(), &monitors);
         let open: Vec<platform::windows::CheckupRect> = table.iter().filter(|w| !w.own_size).map(|w| w.rect).collect();
         let blockers: Vec<platform::windows::CheckupRect> = table.iter().filter(|w| w.own_size).map(|w| w.rect).collect();
@@ -103,7 +104,7 @@ fn run_window_checkup(
     #[cfg(target_os = "windows")]
     {
         use platform::windows as w;
-        let monitors = w::checkup_monitors();
+        let monitors = w::checkup_grid_monitors(w::checkup_monitors(), grid_window_style(settings.inner()).cover_taskbar);
         let windows = checkup_window_table(accounts.inner(), &monitors);
         let snapshot = checkup_settings(settings.inner(), accounts.inner());
         let open: Vec<w::CheckupRect> = windows.iter().filter(|x| !x.own_size).map(|x| x.rect).collect();

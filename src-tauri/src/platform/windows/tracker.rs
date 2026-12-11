@@ -194,6 +194,18 @@ impl ProcessTracker {
         tracker_lock(&self.clients).get(&user_id).map(|client| client.pid)
     }
 
+    /// O PID da conta só se o processo nele ainda for o rastreado (mesma hora
+    /// de criação): o Windows reaproveita PIDs, e um outro Roblox no mesmo
+    /// número mostraria a janela de outra conta. Para quem captura janela.
+    pub fn current_pid(&self, user_id: i64) -> Option<u32> {
+        self.current_pid_with(user_id, process_created_ms)
+    }
+
+    fn current_pid_with(&self, user_id: i64, created_now: impl Fn(u32) -> Option<i64>) -> Option<u32> {
+        let (pid, started) = tracker_lock(&self.clients).get(&user_id).map(|c| (c.pid, c.started_ms))?;
+        same_process(started, created_now(pid)).then_some(pid)
+    }
+
     pub fn get_tracked_pids(&self) -> Vec<u32> {
         tracker_lock(&self.clients).values().map(|client| client.pid).collect()
     }
@@ -800,6 +812,37 @@ mod b02_tracker_contract_tests;
 #[cfg(test)]
 mod reused_pid_tests {
     use super::*;
+
+    /// Captura de janela (foto do AFK, Ao vivo do celular): PID que já é de
+    /// outro processo (o Windows reaproveitou, até por outro Roblox) não é a
+    /// conta; nunca mostrar a janela de outra conta no lugar dela.
+    #[test]
+    fn the_current_pid_is_only_the_process_that_was_tracked() {
+        let tracker = ProcessTracker::new();
+        tracked(&tracker, 1, 4_000_000_011, Some(100));
+        tracked(&tracker, 2, 4_000_000_012, None);
+        assert_eq!(tracker.current_pid_with(1, |_| Some(100)), Some(4_000_000_011));
+        assert_eq!(tracker.current_pid_with(1, |_| Some(200)), None, "the PID now belongs to another process");
+        assert_eq!(tracker.current_pid_with(1, |_| None), Some(4_000_000_011), "unreadable: the PID alone, as before");
+        assert_eq!(tracker.current_pid_with(2, |_| Some(200)), Some(4_000_000_012), "nothing recorded: the PID alone");
+        assert_eq!(tracker.current_pid_with(3, |_| Some(100)), None);
+    }
+
+    /// As duas capturas de janela de conta perguntam pelo processo, não só
+    /// pelo PID.
+    #[test]
+    fn window_captures_check_the_process_not_just_the_pid() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let snapshot = std::fs::read_to_string(root.join("commands/window_snapshot.rs")).unwrap();
+        let body = snapshot.split("#[cfg(test)]").next().unwrap();
+        assert!(body.contains("tracker().current_pid(user_id)") && !body.contains("get_pid("), "window_snapshot");
+        // O acesso remoto só existe na PRO (o repositório aberto não o tem).
+        if let Ok(remote) = std::fs::read_to_string(root.join("commands/phone_remote.rs")) {
+            let window = remote.split("fn phone_live_window(").nth(1).unwrap();
+            let window = &window[..window.find("\n}\n").unwrap()];
+            assert!(window.contains("tracker().current_pid(user_id)") && !window.contains("get_pid("), "phone_live_window");
+        }
+    }
 
     fn tracked(tracker: &ProcessTracker, user_id: i64, pid: u32, started_ms: Option<i64>) {
         tracker.insert_tracked(TrackedProcess {

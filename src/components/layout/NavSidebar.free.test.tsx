@@ -17,12 +17,16 @@ function nav(page: string): HTMLElement {
 }
 
 describe("NavSidebar in the free build", () => {
-  it("keeps Live, Groups and Discord alerts visible with the PRO badge", () => {
+  // Dono, 07/12/2026: o selo PRO cortava o nome ("Remote acce…"). Na barra o item fica só com o nome (o leitor de tela
+  // ainda ouve que é PRO); o selo e o bloqueio continuam dentro de cada página PRO (src/pro/proSurfaces.test.ts).
+  it("keeps Live, Remote access, Groups and Discord alerts visible, named in full, without the PRO badge", () => {
     setStore();
     render(<NavSidebar />);
-    for (const page of ["live", "groups", "discord"]) {
-      expect(within(nav(page)).getByTestId("pro-badge")).toBeInTheDocument();
+    for (const page of ["live", "remote", "groups", "discord"]) {
+      expect(within(nav(page)).queryByTestId("pro-badge")).toBeNull();
+      expect(nav(page)).toHaveAccessibleName(/PRO feature/);
     }
+    expect(within(nav("remote")).getByText("Remote access")).not.toHaveClass("sr-only");
     expect(screen.getByRole("button", { name: /^Live/ })).toBeInTheDocument();
   });
 
@@ -35,16 +39,12 @@ describe("NavSidebar in the free build", () => {
     }
   });
 
-  // Pedido do dono (14/11/2026): a estrela no GitHub volta só na grátis, logo
-  // acima do Discord (quem paga já apoiou). Abre o repositório público.
-  it("shows Star on GitHub right above Discord", async () => {
+  // Dono, 07/12/2026: o botão "Star on GitHub" juntou-se ao ícone do GitHub na barra de título
+  // (titlebar/AppLinks.test.tsx). Na barra lateral da grátis fica só o cartão que pede a estrela, de vez em quando.
+  it("no longer has a Star on GitHub button in the sidebar", () => {
     setStore();
     render(<NavSidebar />);
-    const star = screen.getByRole("button", { name: "Star on GitHub" });
-    const discord = screen.getByRole("button", { name: "Discord" });
-    expect(star.compareDocumentPosition(discord) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    const { invokeMock } = await import("../../test-utils/tauriMocks");
-    star.click();
-    expect(invokeMock).toHaveBeenCalledWith("open_repo_url");
+    expect(screen.queryByRole("button", { name: "Star on GitHub" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Discord" })).toBeNull();
   });
 });

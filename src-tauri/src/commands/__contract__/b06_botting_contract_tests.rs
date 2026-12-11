@@ -466,13 +466,14 @@ fn b06_auto_rejoin_never_closes_clients_wholesale() {
     let cycle = b06_fn_body(&src, "launch_account_for_cycle");
     let call = &cycle[cycle.find("ensure_multi_roblox_enabled(").expect("Multi Roblox in the cycle")..];
     let call = &call[..call.find(".await").unwrap()];
-    assert!(call.replace(char::is_whitespace, "").ends_with(",None)"), "the cycle must not prompt: {call}");
+    assert!(call.replace(char::is_whitespace, "").ends_with(",None,QuestionOwner::Pc)"), "the cycle must not prompt: {call}");
 }
 
 #[test]
 fn b06_stop_and_close_only_closes_the_alts_of_this_session() {
     let src = botting_src();
-    let stop = b06_fn_body(&src, "stop_botting_mode");
+    // The command is a thin wrapper; the stop itself is shared with the phone (`stop_botting_with`).
+    let stop = b06_fn_body(&src, "stop_botting_with");
     assert!(stop.contains("close_bot_accounts"));
     assert!(stop.contains("player_user_ids"), "mains are never closed by Stop + Close");
     assert!(stop.contains("kill_for_user("), "one tracked account at a time");
@@ -555,7 +556,7 @@ fn b06_d4_stop_and_close_does_not_freeze_the_screen() {
     let src = botting_src();
     let at = src.find("fn stop_botting_mode(").expect("stop_botting_mode");
     assert!(src[..at].ends_with("async "), "stop_botting_mode must be an async command");
-    let stop = b06_fn_body(&src, "stop_botting_mode");
+    let stop = b06_fn_body(&src, "stop_botting_with");
     assert!(stop.contains("spawn_blocking("), "the closes run on a blocking worker");
 }
 

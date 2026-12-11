@@ -1,5 +1,13 @@
+/// O `UserID` da conta principal, se houver (uma só; ver `Account::is_main`).
+/// Para as ondas seguintes (launch, Auto Rejoin) lerem num lugar só.
+#[allow(dead_code)]
+pub(crate) fn main_account_id(store: &AccountStore) -> Option<i64> {
+    store.main_account_id().ok().flatten()
+}
+
 /// Emit one structured line to the launch console (frontend listens on the
-/// "launch-log" event). `level` is one of "info" | "success" | "warn" | "error";
+/// "launch-log" event). `level` is one of "info" | "success" | "warn" | "error"
+/// | "debug" ("debug" = detail for support, never counted as a problem);
 /// `step` is a short machine code (start, isolation, auth, target, pid, spawn,
 /// wait, done) the UI can use for coloring/icons.
 ///
@@ -13,10 +21,27 @@ pub(crate) fn emit_launch_log(
     step: &str,
     message: impl Into<LogMsg>,
 ) {
+    let message = message.into();
+    log_msg::record_launch_log(Some(user_id), level, step, &message);
     let _ = app.emit(
         "launch-log",
-        log_msg::launch_log_payload(Some(user_id), level, step, &message.into()),
+        log_msg::launch_log_payload(Some(user_id), level, step, &message),
     );
+}
+
+/// As linhas do Console guardadas no backend (anel de 2000, as últimas 24 h,
+/// também em `RAMConsole.jsonl` na pasta de dados), com `seq` crescente. `since` = o último `seq` que a tela já viu; sem ele,
+/// vêm todas. Nunca leva cookie nem senha (`log_msg::redact_secrets`).
+#[tauri::command]
+fn get_launch_log(since: Option<u64>) -> Vec<log_msg::LaunchLogLine> {
+    log_msg::launch_log_since(since)
+}
+
+/// Botão Clear do Console: apaga as linhas da tela e do arquivo.
+/// Erro: a tela limpou, mas o arquivo não pôde ser apagado (a tela avisa).
+#[tauri::command]
+fn clear_launch_log() -> Result<(), String> {
+    log_msg::clear_launch_log()
 }
 
 /// Linha de console que nao pertence a uma conta: inicio/fim de uma sessao de
@@ -28,9 +53,11 @@ pub(crate) fn emit_session_log(
     step: &str,
     message: impl Into<LogMsg>,
 ) {
+    let message = message.into();
+    log_msg::record_launch_log(None, level, step, &message);
     let _ = app.emit(
         "launch-log",
-        log_msg::launch_log_payload(None, level, step, &message.into()),
+        log_msg::launch_log_payload(None, level, step, &message),
     );
 }
 
@@ -50,14 +77,21 @@ pub(crate) fn is_moderated_error(err: &str) -> bool {
 /// moderated") gets a plain sentence plus one muted line with Roblox's own
 /// answer; any other failure keeps the single raw line. Pure on purpose: the
 /// tests read it without an `AppHandle`.
-pub(crate) fn auth_ticket_failure_lines(error: &str) -> Vec<(&'static str, &'static str, LogMsg)> {
+pub(crate) fn auth_ticket_failure_lines(
+    error: &str,
+    known: Option<&ModerationStatus>,
+) -> Vec<(&'static str, &'static str, LogMsg)> {
     if crate::api::auth::is_account_moderated_error(error) {
+        // O 403 "User is moderated" vem tanto do ban quanto da trava "confirme
+        // que é humano" (captcha). Só se diz "banida" quando o estado lido do
+        // Roblox (cache da checagem antes do launch) é um ban valendo.
+        let sentence = match known {
+            Some(status) if ban_is_active(status, chrono::Utc::now()) => log_msg!("Roblox says this account is banned or restricted, so it can't join games. Open it in the browser to see the reason and whether it can be fixed or appealed."),
+            Some(status) if status.state == ModerationState::Locked => log_msg!("Not a ban: Roblox wants you to confirm you're human. Open the account in the browser, finish the check there, then try again."),
+            _ => log_msg!("Roblox won't let this account join right now: it is banned, locked until you confirm you're human, or under review. Open it in the browser to see which."),
+        };
         return vec![
-            (
-                "error",
-                "moderated",
-                log_msg!("Roblox says this account is banned or restricted, so it can't join games. Open it in the browser to see the reason and whether it can be fixed or appealed."),
-            ),
+            ("error", "moderated", sentence),
             (
                 "info",
                 "auth",
@@ -68,10 +102,11 @@ pub(crate) fn auth_ticket_failure_lines(error: &str) -> Vec<(&'static str, &'sta
     vec![("error", "auth", log_msg!("Authentication ticket failed: {{error}}", error = error.to_string()))]
 }
 
-/// Why the Discord alert says the launch failed: a banned or restricted account
-/// is "banned", not "could not get the ticket".
-pub(crate) fn auth_ticket_webhook_reason(error: &str) -> WebhookReason {
-    if crate::api::auth::is_account_moderated_error(error) {
+/// Why the Discord alert says the launch failed: "banned" only when Roblox's
+/// state says the ban is active — a captcha lock answers the same 403.
+pub(crate) fn auth_ticket_webhook_reason(error: &str, known: Option<&ModerationStatus>) -> WebhookReason {
+    let banned = known.is_some_and(|status| ban_is_active(status, chrono::Utc::now()));
+    if crate::api::auth::is_account_moderated_error(error) && banned {
         WebhookReason::Banned
     } else {
         WebhookReason::AuthTicketFailed
@@ -82,17 +117,31 @@ pub(crate) fn auth_ticket_webhook_reason(error: &str) -> WebhookReason {
 /// real state (banned, warned, locked...) so the account row shows it, like the
 /// account check does. Read-only (`read_without_refresh`): never signs anything
 /// out, and a failure here changes nothing.
-pub(crate) fn refresh_moderation_after_ticket_failure(app: &tauri::AppHandle, user_id: i64) {
+///
+/// The Discord "launch failed" alert of a moderated ticket waits for this read,
+/// so a real ban is reported as banned even with a cold cache (pre-launch check
+/// off) and a captcha lock is not; a failed read falls back to the cache.
+pub(crate) fn refresh_moderation_after_ticket_failure(app: &tauri::AppHandle, user_id: i64, error: String) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let state = app.state::<AccountStore>();
-        let _ = fetch_moderation(state.inner(), Some(&app), user_id, api::http_client::client()).await;
+        let fetched = fetch_moderation(state.inner(), Some(&app), user_id, api::http_client::client()).await.ok();
+        let known = fetched.or_else(|| cached_moderation(user_id, std::time::Instant::now()));
+        notify_webhook(
+            &app,
+            WebhookEventKind::LaunchFailed,
+            user_id,
+            Some(auth_ticket_webhook_reason(&error, known.as_ref())),
+            None,
+        );
     });
 }
 
 /// Move an account into the "moderadas" group and persist it, then notify the
 /// frontend so it can refresh and surface a toast. No-op if already grouped.
-pub(crate) fn mark_account_moderated(store: &AccountStore, app: &tauri::AppHandle, user_id: i64) {
+/// `status` is Roblox's state as read: the event carries it (a locked account
+/// gets the "not a ban" toast) and only an active ban goes to Discord as banned.
+pub(crate) fn mark_account_moderated(store: &AccountStore, app: &tauri::AppHandle, user_id: i64, status: &ModerationStatus) {
     let already = store
         .get_all()
         .ok()
@@ -111,18 +160,21 @@ pub(crate) fn mark_account_moderated(store: &AccountStore, app: &tauri::AppHandl
         if moved {
             let _ = app.emit(
                 "account-moderated",
-                serde_json::json!({ "userId": user_id, "group": MODERATED_GROUP }),
+                serde_json::json!({ "userId": user_id, "group": MODERATED_GROUP, "state": status.state }),
             );
             record_moderated_history(app, user_id);
             // Só na primeira vez (a conta acabou de ir para o grupo): o
-            // aviso não se repete a cada launch recusado.
-            notify_webhook(
-                app,
-                WebhookEventKind::Moderated,
-                user_id,
-                Some(WebhookReason::Banned),
-                webhook_place_of(user_id),
-            );
+            // aviso não se repete a cada launch recusado. O alerta diz "Account
+            // banned": trava, advertência e ban vencido não vão para ele.
+            if ban_is_active(status, chrono::Utc::now()) {
+                notify_webhook(
+                    app,
+                    WebhookEventKind::Moderated,
+                    user_id,
+                    Some(WebhookReason::Banned),
+                    webhook_place_of(user_id),
+                );
+            }
         }
     }
 }
@@ -177,6 +229,8 @@ struct WindowsClientOverrides {
     /// De onde vieram as FastFlags (exceção da conta, `off`, arquivo próprio).
     #[cfg(target_os = "windows")]
     fast_flags_source: platform::windows::FastFlagsSource,
+    /// As FastFlags que caíram (e por quê), para o log do launch.
+    fast_flag_notes: Vec<ClientSettingsNote>,
 }
 
 /// Nível de qualidade gráfica pedido ao cliente. Existe como enum porque
@@ -204,12 +258,11 @@ pub(crate) enum GraphicsQuality {
 /// de o novo o ler — por isso o tamanho da janela é conferido pelo PID depois
 /// do spawn (`spawn_client_window_enforcement`).
 ///
-/// **PRO** (`ProFeature::AccountOverrides`, decisão do dono de 13/11/2026): só
-/// `account_client_overrides` cria este struct a partir da conta, e ele devolve
-/// `None` na build grátis (que nem traz o código que lê os campos) e com a
-/// licença vencida. Exceção nova (como as FastFlags por conta) entra
-/// como campo aqui e é lida em `parse_account_client_overrides`: o gate vale
-/// para ela sem mexer em quem consome.
+/// Grátis nas duas builds desde 05/12/2026 (decisão do dono; foi PRO de 13/11
+/// a 05/12/2026, `ProFeature::AccountOverrides`): só `account_client_overrides`
+/// cria este struct a partir da conta, sem pedir licença. Exceção nova (como as
+/// FastFlags por conta) entra como campo aqui e é lida em
+/// `parse_account_client_overrides`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct AccountClientOverrides {
     pub max_fps: Option<u32>,
@@ -224,12 +277,13 @@ pub(crate) struct AccountClientOverrides {
     pub start_minimized: Option<bool>,
     /// FastFlags desta conta (`None` = segue o perfil global).
     pub fast_flags: Option<AccountFastFlags>,
+    /// As entradas das FastFlags da conta que caíram (para o log do launch).
+    pub fast_flag_notes: Vec<ClientSettingsNote>,
 }
 
 /// O que a conta faz com as FastFlags (`ClientOverrideFastFlagsMode`, pedido
 /// do dono de 13/11/2026). `global` (ou campo vazio) não vira exceção nenhuma.
 #[derive(Debug, Clone, PartialEq)]
-#[allow(dead_code)] // Off/Custom so sao construidos por chamadores PRO
 pub(crate) enum AccountFastFlags {
     /// Nenhuma FastFlag do app nesta abertura: as que o app escreveu antes
     /// voltam ao valor de antes do app; as chaves da pessoa ficam.
@@ -240,13 +294,173 @@ pub(crate) enum AccountFastFlags {
     Custom(serde_json::Map<String, serde_json::Value>),
 }
 
-/// Build grátis: as exceções por conta são PRO, e o código que as lê nem vem
-/// nesta build — valem só as configurações globais. Os campos `ClientOverride*`
-/// gravados na conta não são lidos, escritos nem apagados.
+/// Chave de `Account.fields` que liga as exceções. Sem ela em `"true"`, os
+/// outros campos são ignorados — dá para guardar uma configuração desligada.
+pub(crate) const ACCOUNT_OVERRIDES_ENABLED_FIELD: &str = "ClientOverridesEnabled";
+
+fn field_str<'a>(fields: &'a HashMap<String, String>, key: &str) -> Option<&'a str> {
+    fields
+        .get(key)
+        .map(|v| v.trim())
+        .filter(|value| !value.is_empty())
+}
+
+fn field_bool(fields: &HashMap<String, String>, key: &str) -> Option<bool> {
+    match field_str(fields, key)?.to_ascii_lowercase().as_str() {
+        "true" | "1" => Some(true),
+        "false" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+fn field_u32(fields: &HashMap<String, String>, key: &str) -> Option<u32> {
+    field_str(fields, key)?.parse::<u32>().ok().filter(|v| *v > 0)
+}
+
+/// As exceções de uma conta, para o launch. `None` quando ela não tem exceção
+/// valendo — e todo consumidor (launch de uma conta, fila, Auto Rejoin, grade)
+/// segue só as configurações globais.
+///
+/// Grátis desde 05/12/2026: os campos `ClientOverride*` gravados na época do
+/// PRO valem como estão, sem licença.
 pub(crate) fn account_client_overrides(
-    _fields: &HashMap<String, String>,
+    fields: &HashMap<String, String>,
 ) -> Option<AccountClientOverrides> {
-    None
+    parse_account_client_overrides(fields)
+}
+
+/// Lê as exceções de uma conta. `None` quando o interruptor está desligado ou
+/// quando nenhum campo tem valor útil — assim o resto do launch continua
+/// falando "esta conta não tem exceção" em vez de aplicar um struct vazio.
+fn parse_account_client_overrides(
+    fields: &HashMap<String, String>,
+) -> Option<AccountClientOverrides> {
+    if field_bool(fields, ACCOUNT_OVERRIDES_ENABLED_FIELD) != Some(true) {
+        return None;
+    }
+
+    let graphics = field_str(fields, "ClientOverrideGraphics").and_then(|raw| {
+        if raw.eq_ignore_ascii_case("auto") || raw.eq_ignore_ascii_case("automatic") {
+            Some(GraphicsQuality::Automatic)
+        } else {
+            raw.parse::<u32>()
+                .ok()
+                .filter(|lvl| (1..=10).contains(lvl))
+                .map(GraphicsQuality::Level)
+        }
+    });
+
+    let master_volume = field_str(fields, "ClientOverrideVolume")
+        .and_then(|raw| raw.parse::<f32>().ok())
+        .filter(|v| v.is_finite())
+        .map(|v| v.clamp(0.0, 1.0));
+
+    // `ClientOverrideFullscreen`: `true`, `false` ou `maximized` (janela
+    // maximizada, com moldura). Um build antigo lê `maximized` como vazio e
+    // herda o global — nunca trava o launch.
+    let screen = field_str(fields, "ClientOverrideFullscreen").map(|v| v.to_ascii_lowercase());
+    let maximized = screen.as_deref() == Some("maximized");
+    let fullscreen = if maximized {
+        Some(false)
+    } else {
+        field_bool(fields, "ClientOverrideFullscreen")
+    };
+
+    let width = field_u32(fields, "ClientOverrideWindowWidth");
+    let height = field_u32(fields, "ClientOverrideWindowHeight");
+    // Meia janela não é janela: largura sem altura é configuração incompleta,
+    // e aplicar só uma das duas deixaria o cliente num tamanho que ninguém
+    // pediu.
+    // Maximizada não tem tamanho: o W×H guardado de quando ela era "em
+    // janela" fica no arquivo (volta se a pessoa trocar de novo), mas não vale.
+    let window_size = match (width, height) {
+        (Some(w), Some(h)) if !maximized => Some((w, h)),
+        _ => None,
+    };
+
+    let (fast_flags, fast_flag_notes) = account_fast_flags_with_notes(fields);
+    let overrides = AccountClientOverrides {
+        max_fps: field_u32(fields, "ClientOverrideMaxFPS"),
+        master_volume,
+        graphics,
+        fullscreen,
+        window_size,
+        maximized,
+        start_minimized: field_bool(fields, "ClientOverrideStartMinimized"),
+        fast_flags,
+        fast_flag_notes,
+    };
+
+    if overrides == AccountClientOverrides::default() {
+        return None;
+    }
+    Some(overrides)
+}
+
+/// `ClientOverrideFastFlagsMode` + `ClientOverrideFastFlags`. JSON quebrado,
+/// que não é objeto ou vazio no modo `custom` vale como `global` (regra nº 1:
+/// nunca trava o launch); o painel da conta mostra o erro enquanto se digita.
+fn account_fast_flags(fields: &HashMap<String, String>) -> Option<AccountFastFlags> {
+    account_fast_flags_with_notes(fields).0
+}
+
+/// Como `account_fast_flags`, com as entradas que caíram. Leitura tolerante
+/// (decisão do dono, 09/12/2026): uma entrada quebrada ou de tipo errado cai
+/// sozinha e as boas valem; só o texto vazio ou que não é objeto não vale.
+#[cfg(target_os = "windows")]
+fn account_fast_flags_with_notes(fields: &HashMap<String, String>) -> (Option<AccountFastFlags>, Vec<ClientSettingsNote>) {
+    let Some(mode) = field_str(fields, "ClientOverrideFastFlagsMode").map(|m| m.to_ascii_lowercase()) else {
+        return (None, Vec::new());
+    };
+    match mode.as_str() {
+        "off" => (Some(AccountFastFlags::Off), Vec::new()),
+        "custom" => {
+            let Some(raw) = field_str(fields, "ClientOverrideFastFlags") else {
+                return (None, Vec::new());
+            };
+            let read = platform::windows::read_fast_flags_tolerant(raw);
+            let notes = fast_flags_read_notes(&read);
+            let flags = (!read.accepted.is_empty()).then(|| AccountFastFlags::Custom(read.accepted));
+            (flags, notes)
+        }
+        _ => (None, Vec::new()),
+    }
+}
+
+/// Sem Windows não há leitor tolerante: só objeto JSON inteiro vale.
+#[cfg(not(target_os = "windows"))]
+fn account_fast_flags_with_notes(fields: &HashMap<String, String>) -> (Option<AccountFastFlags>, Vec<ClientSettingsNote>) {
+    let Some(mode) = field_str(fields, "ClientOverrideFastFlagsMode").map(|m| m.to_ascii_lowercase()) else {
+        return (None, Vec::new());
+    };
+    match mode.as_str() {
+        "off" => (Some(AccountFastFlags::Off), Vec::new()),
+        "custom" => {
+            let parsed = field_str(fields, "ClientOverrideFastFlags")
+                .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok());
+            match parsed {
+                Some(serde_json::Value::Object(map)) if !map.is_empty() => (Some(AccountFastFlags::Custom(map)), Vec::new()),
+                _ => (None, Vec::new()),
+            }
+        }
+        _ => (None, Vec::new()),
+    }
+}
+
+/// As notas do que a leitura tolerante largou (a lista do Roblox entra depois).
+#[cfg(target_os = "windows")]
+fn fast_flags_read_notes(read: &platform::windows::FastFlagsRead) -> Vec<ClientSettingsNote> {
+    let mut notes = Vec::new();
+    if let Some(fatal) = &read.fatal {
+        notes.push(ClientSettingsNote::FlagsUnusable(fatal.clone()));
+    }
+    for dropped in &read.dropped {
+        notes.push(ClientSettingsNote::FlagDropped { name: dropped.name.clone(), reason: dropped.reason.code() });
+    }
+    for name in &read.duplicates {
+        notes.push(ClientSettingsNote::FlagDuplicate(name.clone()));
+    }
+    notes
 }
 
 // ── a janela do cliente, conferida pelo PID ──────────────────────────────
@@ -435,6 +649,12 @@ pub(crate) fn grid_window_style(settings: &SettingsStore) -> platform::windows::
         // `General.GridAlign`: `start` (padrão, canto de cima à esquerda) ou
         // `center`. Vale no launch, no botão, na prévia e no checkup.
         align: platform::windows::GridAlign::from_setting(&settings.get_string("General", "GridAlign")),
+        // `General.GridCoverTaskbar` (lote RAM+, onda 2): a grade vai até
+        // embaixo da barra de tarefas. Desligado por padrão.
+        cover_taskbar: settings.get_bool("General", "GridCoverTaskbar"),
+        // `General.GridKeepLandscape` (item 7 da referência): o melhor tamanho fica
+        // só deitado. Desligado por padrão: ele enche a área.
+        keep_landscape: settings.get_bool("General", "GridKeepLandscape"),
     }
 }
 
@@ -476,16 +696,185 @@ pub(crate) fn grid_excluded_pids(accounts: &AccountStore) -> HashSet<u32> {
         .into_iter()
         .map(|a| (a.user_id, a.fields))
         .collect();
-    pids_keeping_own_window(&tracked, &fields_by_user)
+    let mut pids = pids_keeping_own_window(&tracked, &fields_by_user);
+    // E as que escolheram ficar fora da grade ou preencher o monitor
+    // (commands/window_layout.rs, grátis).
+    pids.extend(grid_pids_kept_out_by_choice(accounts));
+    pids
 }
 
 /// O que o patch resolveu para a janela, devolvido para a conferência depois
 /// do spawn.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ResolvedClientWindow {
     pub fullscreen: Option<bool>,
     pub window_size: Option<(u32, u32)>,
     pub maximized: bool,
+    /// A gravação nos arquivos do Roblox falhou (arquivo preso, pasta sem
+    /// permissão...). O launch segue (regra nº 1); quem chama põe o aviso no
+    /// Console da conta (`warn_client_settings_not_applied`).
+    pub settings_error: Option<String>,
+    /// O que o patch fez e o que deixou de fazer (arquivo gravado, flags
+    /// largadas, gráficos pulados...): vai para o log do launch.
+    pub notes: Vec<ClientSettingsNote>,
+}
+
+/// Uma linha do log do launch sobre os arquivos de configuração do Roblox.
+/// Só avisos e informação: nada aqui trava o launch (regra nº 1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ClientSettingsNote {
+    /// `ClientAppSettings.json` gravado, com quantas FastFlags valem.
+    FlagsWritten { path: String, count: usize },
+    /// Uma FastFlag que caiu sozinha (`reason`: `notAllowlisted`, `invalidValue`, `unreadable`).
+    FlagDropped { name: String, reason: &'static str },
+    /// Chave repetida: a última vale.
+    FlagDuplicate(String),
+    /// O texto todo das FastFlags não serve (vazio ou não é um objeto).
+    FlagsUnusable(String),
+    /// O nível de gráficos gravado no `GlobalBasicSettings_13.xml`.
+    GraphicsWritten(u32),
+    /// O `GlobalBasicSettings_13.xml` não existe ou não tem `UserGameSettings`.
+    GraphicsFileMissing,
+    /// O launch caiu no `roblox-player:` (último recurso): as configurações
+    /// foram para a pasta esperada e o handler pode abrir outro executável.
+    RobloxPlayerFallback,
+}
+
+/// A frase do Console e o nível de uma nota.
+pub(crate) fn client_settings_note_line(note: &ClientSettingsNote) -> (&'static str, LogMsg) {
+    match note {
+        ClientSettingsNote::FlagsWritten { path, count } => (
+            "info",
+            log_msg!(
+                "Roblox client settings written to {{path}} ({{count}} FastFlags applied)",
+                path = path.clone(),
+                count = *count as u64
+            ),
+        ),
+        ClientSettingsNote::FlagDropped { name, reason } => (
+            "warn",
+            match *reason {
+                "notAllowlisted" => log_msg!(
+                    "Dropped FastFlag {{name}}: Roblox does not accept it (not on its allowed list). The others still apply",
+                    name = name.clone()
+                ),
+                "invalidValue" => log_msg!(
+                    "Dropped FastFlag {{name}}: its value is not a string, number or true/false. The others still apply",
+                    name = name.clone()
+                ),
+                _ => log_msg!(
+                    "Dropped an unreadable piece of the FastFlags JSON: {{fragment}}. The others still apply",
+                    fragment = name.clone()
+                ),
+            },
+        ),
+        ClientSettingsNote::FlagDuplicate(name) => (
+            "warn",
+            log_msg!("FastFlag {{name}} appears more than once; the last value is used", name = name.clone()),
+        ),
+        ClientSettingsNote::FlagsUnusable(error) => (
+            "warn",
+            log_msg!("The FastFlags JSON cannot be used, so no FastFlag was applied: {{error}}", error = error.clone()),
+        ),
+        ClientSettingsNote::GraphicsWritten(level) => (
+            "info",
+            log_msg!("Graphics level {{level}} written to GlobalBasicSettings_13.xml", level = *level as u64),
+        ),
+        ClientSettingsNote::GraphicsFileMissing => ("warn", log_msg!("GlobalBasicSettings_13.xml not found; Roblox creates it after the first close, so graphics, volume and window settings were not applied")),
+        ClientSettingsNote::RobloxPlayerFallback => ("warn", log_msg!("Roblox opened through its own handler this time, so this launch's FastFlags and graphics may not apply")),
+    }
+}
+
+/// Grava as notas no Console (sem janela: serve o servidor web e os testes).
+pub(crate) fn record_client_settings_notes(user_id: Option<i64>, notes: &[ClientSettingsNote]) {
+    for note in notes {
+        let (level, msg) = client_settings_note_line(note);
+        log_msg::record_launch_log(user_id, level, "settings", &msg);
+    }
+}
+
+/// Junta os dois avisos de gravação (o patch base e o das configurações
+/// avançadas): nenhum some quando os dois falham.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn join_settings_errors(base: Option<String>, advanced: Option<String>) -> Option<String> {
+    match (base, advanced) {
+        (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+        (a, b) => a.or(b),
+    }
+}
+
+/// Linha do Console quando o patch dos arquivos do Roblox falhou: o cliente
+/// abre mesmo assim, com as configurações que já estavam lá.
+pub(crate) fn client_settings_not_applied_log(error: &str) -> LogMsg {
+    log_msg!(
+        "Could not write this launch's Roblox settings (FPS, volume, quality or window), so Roblox opens with the ones it already had: {{error}}",
+        error = error.to_string()
+    )
+}
+
+/// Põe o aviso do patch que falhou no Console da conta (nada quando deu certo).
+#[cfg(target_os = "windows")]
+pub(crate) fn warn_client_settings_not_applied(app: &tauri::AppHandle, user_id: i64, window: &ResolvedClientWindow) {
+    for note in &window.notes {
+        let (level, msg) = client_settings_note_line(note);
+        emit_launch_log(app, user_id, level, "settings", msg);
+    }
+    if let Some(error) = &window.settings_error {
+        emit_launch_log(app, user_id, "warn", "settings", client_settings_not_applied_log(error));
+    }
+}
+
+/// O launch pelo servidor web não tem janela do app: o que o patch das
+/// configurações fez (ou falhou em fazer) vai para o Console da conta, em vez
+/// de ser jogado fora.
+#[cfg(target_os = "windows")]
+pub(crate) fn report_web_launch_settings(user_id: i64, window: &ResolvedClientWindow) {
+    record_client_settings_notes(Some(user_id), &window.notes);
+    if let Some(error) = &window.settings_error {
+        log_msg::record_launch_log(Some(user_id), "warn", "settings", &client_settings_not_applied_log(error));
+    }
+}
+
+/// O launch caiu no `roblox-player:` (último recurso): avisa a conta.
+#[cfg(target_os = "windows")]
+pub(crate) fn warn_player_protocol_fallback(app: &tauri::AppHandle, user_id: i64) {
+    let (level, msg) = client_settings_note_line(&ClientSettingsNote::RobloxPlayerFallback);
+    emit_launch_log(app, user_id, level, "settings", msg);
+}
+
+/// O que o patch fez, em notas para o Console: o arquivo gravado e quantas
+/// FastFlags valem, cada FastFlag que caiu (com o motivo) e o que os gráficos
+/// tiveram (nível gravado, ou por que foram pulados).
+#[cfg(target_os = "windows")]
+pub(crate) fn client_settings_notes(
+    overrides: &WindowsClientOverrides,
+    applied: &platform::windows::AppliedClientSettings,
+) -> Vec<ClientSettingsNote> {
+    use platform::windows::XmlStatus;
+    let mut notes = Vec::new();
+    if let Some(path) = &applied.json_written {
+        notes.push(ClientSettingsNote::FlagsWritten {
+            path: path.to_string_lossy().into_owned(),
+            count: overrides.fast_flags.as_ref().map_or(0, |flags| flags.len()),
+        });
+    }
+    notes.extend(overrides.fast_flag_notes.iter().cloned());
+    let xml_requested = overrides.graphics.is_some()
+        || overrides.max_fps.is_some()
+        || overrides.master_volume.is_some()
+        || overrides.fullscreen.is_some()
+        || overrides.window_size.is_some()
+        || overrides.maximized;
+    match applied.xml {
+        XmlStatus::Missing | XmlStatus::NoSection if xml_requested => notes.push(ClientSettingsNote::GraphicsFileMissing),
+        XmlStatus::Written => {
+            if let Some(GraphicsQuality::Level(level)) = overrides.graphics {
+                notes.push(ClientSettingsNote::GraphicsWritten(level.clamp(1, 10)));
+            }
+        }
+        _ => {}
+    }
+    notes
 }
 
 /// Espera a janela principal do PID aparecer e aplica o plano, sem prender o
@@ -499,7 +888,7 @@ pub(crate) struct ResolvedClientWindow {
 pub(crate) fn spawn_client_window_enforcement(
     app: &tauri::AppHandle,
     pid: u32,
-    plan: ClientWindowPlan,
+    mut plan: ClientWindowPlan,
 ) {
     if plan.is_noop() {
         return;
@@ -519,6 +908,12 @@ pub(crate) fn spawn_client_window_enforcement(
         };
         if !found {
             return;
+        }
+        // Conta que escolheu ficar fora da grade (commands/window_layout.rs):
+        // nem grade, nem sair de maximizada. Lido agora, com o PID já no tracker.
+        if plan.grid && pid_is_outside_grid(app.state::<AccountStore>().inner(), pid) {
+            plan.grid = false;
+            plan.leave_maximized = false;
         }
         // O cliente ainda se dimensiona logo depois de mostrar a janela; medir
         // antes disso confunde a borda com o tamanho.
@@ -595,6 +990,7 @@ pub(crate) fn spawn_client_window_enforcement(
                             gap,
                             excluded_pids: grid_excluded_pids(app.state::<AccountStore>().inner()),
                             style: grid_style,
+                            rules: grid_account_rules(app.state::<AccountStore>().inner()),
                         }
                     };
                     windows::place_in_grid(hwnd, pid, plan.size, &request, first_look)
@@ -622,7 +1018,7 @@ pub(crate) fn spawn_client_window_enforcement(
 /// Qual conjunto de chaves de cliente vale para uma abertura: o normal, o da
 /// conta principal do Auto Rejoin (`BottingPlayer…`) ou o das alts
 /// (`BottingBot…`).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LaunchClientProfile {
     Normal,
     BottingPlayer,
@@ -759,22 +1155,17 @@ fn windows_client_overrides(
 
     let optimization_profile = Some(platform::windows::load_optimization_profile(settings, profile))
         .filter(|p| p.experimental.enable_fast_flags);
+    let mut fast_flag_notes = Vec::new();
     let fast_flags = match optimization_profile {
-        // Chave fora da lista do Roblox sai (ele a ignoraria); as outras valem.
-        Some(optimization_profile) => match platform::windows::split_allowlisted_fast_flags_json(
-            &optimization_profile.experimental.fast_flags_json,
-        ) {
-            Ok((flags, ignored)) => {
-                if !ignored.is_empty() {
-                    eprintln!("Ignored fast flags Roblox does not accept for {:?}: {}", profile, ignored.join(", "));
-                }
-                Some(flags)
-            }
-            Err(error) => {
-                eprintln!("Fast flags of {:?} not applied: {}", profile, error);
-                None
-            }
-        },
+        // Leitura entrada por entrada: o que está quebrado, com valor de tipo
+        // errado ou fora da lista do Roblox cai sozinho (com o motivo no log do
+        // launch) e as outras valem (decisão do dono, 09/12/2026).
+        Some(optimization_profile) => {
+            let read = platform::windows::read_allowlisted_fast_flags(&optimization_profile.experimental.fast_flags_json);
+            fast_flag_notes = fast_flags_read_notes(&read);
+            // Só o texto que não serve inteiro (vazio, não é objeto) deixa sem flags.
+            read.fatal.is_none().then_some(read.accepted)
+        }
         None => None,
     };
 
@@ -792,9 +1183,11 @@ fn windows_client_overrides(
         fast_flags,
         from_account: AccountSourced::default(),
         fast_flags_source: Default::default(),
+        fast_flag_notes,
     };
 
     if let Some(acc) = account {
+        resolved.fast_flag_notes.extend(acc.fast_flag_notes.iter().cloned());
         if allow_fps_override {
             if let Some(fps) = acc.max_fps {
                 resolved.max_fps = Some(fps);
@@ -839,9 +1232,10 @@ fn windows_client_overrides(
             Some(AccountFastFlags::Custom(own)) => {
                 // A mesma lista do Roblox das globais: o resto sai e vai para o log.
                 let (own, ignored) = platform::windows::split_allowlisted_fast_flags(own);
-                if !ignored.is_empty() {
-                    eprintln!("Ignored this account's fast flags Roblox does not accept: {}", ignored.join(", "));
-                }
+                resolved.fast_flag_notes.extend(ignored.into_iter().map(|name| ClientSettingsNote::FlagDropped {
+                    name,
+                    reason: platform::windows::FlagDropReason::NotAllowlisted.code(),
+                }));
                 let mut merged = resolved.fast_flags.take().unwrap_or_default();
                 for (key, value) in own {
                     if merged.get(&key) != Some(&value) {
@@ -859,6 +1253,7 @@ fn windows_client_overrides(
     // da conta, e o `off` não tem o que tirar (regra em performance.md).
     if !allow_fps_override {
         resolved.fast_flags = None;
+        resolved.fast_flag_notes.clear();
         resolved.fast_flags_source = platform::windows::FastFlagsSource {
             file_replaced: true,
             ..Default::default()
@@ -911,7 +1306,10 @@ fn patch_client_settings_for_launch(
         // O arquivo próprio decide as FastFlags.
         overrides.fast_flags = None;
     }
-    let fullscreen_from_ledger = windows::apply_runtime_client_settings(
+    // Falhou? O launch segue com o que já estava nos arquivos (regra nº 1), e
+    // o erro volta para o aviso no Console (achado 4.9, 05/12/2026: antes
+    // sumia aqui em silêncio).
+    let applied = windows::apply_runtime_client_settings(
         base_path,
         overrides.max_fps,
         overrides.master_volume,
@@ -922,9 +1320,12 @@ fn patch_client_settings_for_launch(
         overrides.fast_flags.as_ref(),
         overrides.from_account,
         &overrides.fast_flags_source,
-    )
-    .ok()
-    .flatten();
+    );
+    let notes = client_settings_notes(&overrides, &applied);
+    let (fullscreen_from_ledger, settings_error) = (applied.fullscreen_from_ledger, applied.error);
+    // Configurações avançadas (PRO, commands/advanced_client_settings.rs): antes
+    // da anotação, para a devolução ao fechar as conhecer.
+    let settings_error = join_settings_errors(settings_error, apply_advanced_client_settings_for_launch(settings));
     windows::record_roblox_settings_change(restore_snapshot);
     ResolvedClientWindow {
         // Sem pedido desta conta nem do perfil global, vale o que o registro
@@ -933,6 +1334,8 @@ fn patch_client_settings_for_launch(
         fullscreen: overrides.fullscreen.or(fullscreen_from_ledger),
         window_size: overrides.window_size,
         maximized: overrides.maximized,
+        settings_error,
+        notes,
     }
 }
 
@@ -1016,17 +1419,29 @@ fn reuse_or_create_browser_tracker_id(
     user_id: i64,
     generate: fn() -> String,
 ) -> Result<String, String> {
+    // Regra nº 1: nada aqui recusa o launch. Sem conseguir ler a lista ou gravar
+    // o id, o launch segue com um id de memória e o aviso vai para o log do
+    // launch (a faixa vermelha já diz que o disco não grava). Com o disco
+    // falhando, o `update_with` guarda o id em memória como mudança pendente,
+    // então os launches seguintes reusam o mesmo.
     let saved = store
-        .get_all()?
-        .into_iter()
-        .find(|account| account.user_id == user_id)
+        .account_by_id(user_id)
+        .ok()
+        .flatten()
         .map(|account| account.browser_tracker_id.trim().to_string())
         .filter(|id| !id.is_empty());
     if let Some(id) = saved {
         return Ok(id);
     }
     let fresh = generate();
-    save_browser_tracker_id(store, user_id, &fresh)?;
+    if let Err(error) = save_browser_tracker_id(store, user_id, &fresh) {
+        crate::log_msg::record_launch_log(
+            Some(user_id),
+            "warn",
+            "auth",
+            &log_msg!("Could not save this account's browser id ({{error}}); the launch goes on with it anyway.", error = error),
+        );
+    }
     Ok(fresh)
 }
 
@@ -1128,6 +1543,11 @@ pub(crate) async fn apply_windows_post_launch_profile(
     profile: LaunchClientProfile,
     pid: u32,
 ) {
+    // A conta lembra o perfil pedido, para o cliente que o instalador do Roblox
+    // reabrir depois (PID novo) recebê-lo de volta.
+    if let Some(owner) = platform::windows::tracker().get_all().iter().find(|p| p.pid == pid) {
+        platform::windows::remember_account_launch_profile(owner.user_id, profile);
+    }
     let effective_profile = effective_launch_profile(settings, profile);
     // A otimização que segue o foco tira daqui a política de fundo deste
     // cliente e o estado a devolver quando ela desliga.
@@ -1153,13 +1573,47 @@ pub(crate) async fn apply_windows_post_launch_profile(
         platform::windows::focus_follow_forget_applied(pid);
     }
     if let Err(err) = applied {
-        eprintln!("Optimization not applied to PID {}: {}", pid, err);
-        if let Some(app) = app {
-            let _ = app.emit(
-                "roblox-optimization-warning",
-                serde_json::json!({ "pid": pid, "message": err }),
-            );
-        }
+        report_optimization_failure(app, pid, &err);
+    }
+}
+
+/// O cliente que o instalador do Roblox reabriu para uma conta do app: recebe
+/// o perfil (teto de CPU, prioridade) que a conta tinha no launch, pelo mesmo
+/// caminho do launch. Sem perfil guardado (app reiniciado), vale o Normal.
+#[cfg(target_os = "windows")]
+pub(crate) async fn apply_profile_to_reclaimed_client(
+    app: Option<&tauri::AppHandle>,
+    settings: &SettingsStore,
+    user_id: i64,
+    pid: u32,
+) {
+    let profile = platform::windows::account_launch_profile(user_id).unwrap_or(LaunchClientProfile::Normal);
+    apply_windows_post_launch_profile(app, settings, profile, pid).await;
+}
+
+/// Perfil que não pôde ser aplicado: evento para a tela e uma linha de aviso no
+/// log do launch (o Console), para a pessoa saber que o cliente ficou sem teto.
+#[cfg(target_os = "windows")]
+fn report_optimization_failure(app: Option<&tauri::AppHandle>, pid: u32, err: &str) {
+    eprintln!("Optimization not applied to PID {}: {}", pid, err);
+    // Também no log do launch: o evento sozinho passa batido (o cliente ficou
+    // sem teto de CPU e ninguém via).
+    let user_id = platform::windows::tracker().get_all().iter().find(|p| p.pid == pid).map(|p| p.user_id);
+    log_msg::record_launch_log(
+        user_id,
+        "warn",
+        "optimization",
+        &log_msg!(
+            "Could not apply the CPU cap or priority to Roblox (PID {{pid}}), so this client runs without it: {{error}}",
+            pid = pid,
+            error = err.to_string()
+        ),
+    );
+    if let Some(app) = app {
+        let _ = app.emit(
+            "roblox-optimization-warning",
+            serde_json::json!({ "pid": pid, "message": err }),
+        );
     }
 }
 
@@ -1178,31 +1632,159 @@ where
         .map_err(|e| format!("{label} task failed: {e}"))
 }
 
-/// Resposta pendente do "abrir mesmo assim?" (`multi-roblox-confirm`). Uma por
-/// vez: uma pergunta nova responde "não" à anterior.
-static LAUNCH_ANYWAY_ANSWER: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<bool>>> =
-    std::sync::Mutex::new(None);
+/// De quem é uma pergunta "Abrir mesmo assim?". Cada pergunta tem dono: a do
+/// PC (um clique na tela) e a de cada pedido do celular (o lote dele, o mesmo
+/// de `REMOTE_LAUNCH_BATCH`). Uma pergunta nova só substitui a **do mesmo dono**
+/// e uma resposta só chega à do dono dela (auditoria 09/12/2026, A1): o celular
+/// nunca responde, nem cancela, a pergunta que o dono está vendo no PC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum QuestionOwner {
+    Pc,
+    Remote(u64),
+}
+
+impl QuestionOwner {
+    /// O dono de um pedido: o lote remoto, ou o PC.
+    pub(crate) fn of_request(remote: bool, batch: u64) -> Self {
+        if remote {
+            Self::Remote(batch)
+        } else {
+            Self::Pc
+        }
+    }
+
+    /// Quanto a pergunta espera: 2 min na tela do PC, 1 min no celular (sem
+    /// resposta, conta como "não": nada é fechado).
+    pub(crate) fn wait(self) -> std::time::Duration {
+        match self {
+            Self::Pc => LAUNCH_ANYWAY_WAIT,
+            Self::Remote(_) => LAUNCH_ANYWAY_REMOTE_WAIT,
+        }
+    }
+}
+
+/// Uma pergunta que espera resposta: o canal e o que o celular precisa ver.
+struct PendingAnyway {
+    tx: tokio::sync::oneshot::Sender<bool>,
+    /// Número da pergunta (o celular responde por ele, nunca por "a pergunta atual").
+    id: u64,
+    /// `admin`, `program` ou `kept-build-installer` (`LaunchAnywayQuestion::kind`).
+    kind: String,
+    /// Programas que seguram a trava (`LaunchAnywayQuestion::programs`), para o diálogo do PC.
+    programs: String,
+    /// Passou do celular para a tela do PC: o lote de origem.
+    handed_from: Option<u64>,
+}
+
+/// Resposta pendente do "abrir mesmo assim?" (`multi-roblox-confirm`), uma por
+/// dono. Uma pergunta nova do mesmo dono responde "não" à anterior dele.
+static LAUNCH_ANYWAY_ANSWER: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<QuestionOwner, PendingAnyway>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+static LAUNCH_ANYWAY_NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// Quanto o launch espera a pessoa responder. Sem resposta (ninguém na frente
 /// do PC, reconexão automática), conta como "não": nada é fechado.
 const LAUNCH_ANYWAY_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
 
-fn register_launch_anyway_question() -> tokio::sync::oneshot::Receiver<bool> {
+/// O mesmo, para a pergunta que foi ao celular.
+const LAUNCH_ANYWAY_REMOTE_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn register_launch_anyway_question_for(owner: QuestionOwner, kind: &str) -> tokio::sync::oneshot::Receiver<bool> {
+    register_launch_anyway_question_with(owner, kind, "")
+}
+
+fn register_launch_anyway_question_with(owner: QuestionOwner, kind: &str, programs: &str) -> tokio::sync::oneshot::Receiver<bool> {
     let (tx, rx) = tokio::sync::oneshot::channel();
+    let id = LAUNCH_ANYWAY_NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let previous = LAUNCH_ANYWAY_ANSWER
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .replace(tx);
+        .insert(owner, PendingAnyway { tx, id, kind: kind.to_string(), programs: programs.to_string(), handed_from: None });
     if let Some(previous) = previous {
-        let _ = previous.send(false);
+        let _ = previous.tx.send(false);
     }
     rx
 }
 
-/// Entrega a resposta da tela. `false` se não havia pergunta pendente.
+/// A pergunta do PC (a tela do app).
+fn register_launch_anyway_question() -> tokio::sync::oneshot::Receiver<bool> {
+    register_launch_anyway_question_for(QuestionOwner::Pc, "")
+}
+
+/// Entrega a resposta ao dono da pergunta. `false` se ele não tinha pergunta pendente.
+fn answer_launch_anyway_for(owner: QuestionOwner, allow: bool) -> bool {
+    let pending = LAUNCH_ANYWAY_ANSWER.lock().unwrap_or_else(|e| e.into_inner()).remove(&owner);
+    pending.map(|p| p.tx.send(allow).is_ok()).unwrap_or(false)
+}
+
+/// A resposta da tela do PC: só alcança a pergunta do PC.
 fn answer_launch_anyway(allow: bool) -> bool {
-    let pending = LAUNCH_ANYWAY_ANSWER.lock().unwrap_or_else(|e| e.into_inner()).take();
-    pending.map(|tx| tx.send(allow).is_ok()).unwrap_or(false)
+    answer_launch_anyway_for(QuestionOwner::Pc, allow)
+}
+
+/// A pergunta pendente do lote do celular: número e tipo, para o celular dono dela.
+pub(crate) fn pending_remote_anyway(batch: u64) -> Option<(u64, String)> {
+    LAUNCH_ANYWAY_ANSWER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&QuestionOwner::Remote(batch))
+        // Já respondida, vencida ou abandonada: não há pergunta.
+        .filter(|p| !p.tx.is_closed())
+        .map(|p| (p.id, p.kind.clone()))
+}
+
+/// A resposta do celular à pergunta **do lote dele**, só se ainda for a pergunta
+/// de número `id` (uma resposta atrasada não vale para a seguinte).
+pub(crate) fn answer_remote_anyway(batch: u64, id: u64, allow: bool) -> bool {
+    let mut map = LAUNCH_ANYWAY_ANSWER.lock().unwrap_or_else(|e| e.into_inner());
+    if map.get(&QuestionOwner::Remote(batch)).filter(|p| !p.tx.is_closed()).map(|p| p.id) != Some(id) {
+        return false;
+    }
+    let pending = map.remove(&QuestionOwner::Remote(batch));
+    drop(map);
+    pending.map(|p| p.tx.send(allow).is_ok()).unwrap_or(false)
+}
+
+/// Recusa do "sim" do celular (fecharia um cliente fora do perfil): a pergunta
+/// **não** é cancelada, passa a ser do PC (dono = o mesmo pedido, origem = celular)
+/// e só a resposta da tela do PC, ou o tempo, a encerra. Devolve o tipo e os
+/// programas para o chamador mostrar o diálogo normal. `None` se a pergunta já
+/// não existe ou se o PC já tem uma própria na tela (essa nunca é trocada).
+pub(crate) fn hand_question_to_pc(batch: u64, id: u64) -> Option<(String, String)> {
+    let mut map = LAUNCH_ANYWAY_ANSWER.lock().unwrap_or_else(|e| e.into_inner());
+    if map.get(&QuestionOwner::Remote(batch)).filter(|p| !p.tx.is_closed()).map(|p| p.id) != Some(id) {
+        return None;
+    }
+    if map.get(&QuestionOwner::Pc).is_some_and(|p| !p.tx.is_closed()) {
+        return None;
+    }
+    let mut pending = map.remove(&QuestionOwner::Remote(batch))?;
+    pending.handed_from = Some(batch);
+    let shown = (pending.kind.clone(), pending.programs.clone());
+    map.insert(QuestionOwner::Pc, pending);
+    Some(shown)
+}
+
+/// A pergunta deste lote está na tela do PC (passou do celular)?
+fn question_is_on_pc_for(batch: u64) -> bool {
+    LAUNCH_ANYWAY_ANSWER
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&QuestionOwner::Pc)
+        .is_some_and(|p| !p.tx.is_closed() && p.handed_from == Some(batch))
+}
+
+/// Espera a resposta do dono. A do celular, vencido o seu minuto, ganha o tempo
+/// da tela do PC se a pergunta passou para lá.
+async fn wait_question_answer(owner: QuestionOwner, mut rx: tokio::sync::oneshot::Receiver<bool>) -> bool {
+    match tokio::time::timeout(owner.wait(), &mut rx).await {
+        Ok(answer) => matches!(answer, Ok(true)),
+        Err(_) => match owner {
+            QuestionOwner::Remote(batch) if question_is_on_pc_for(batch) => wait_launch_anyway_answer(rx, LAUNCH_ANYWAY_WAIT).await,
+            _ => false,
+        },
+    }
 }
 
 async fn wait_launch_anyway_answer(
@@ -1215,6 +1797,560 @@ async fn wait_launch_anyway_answer(
 #[tauri::command]
 fn answer_multi_roblox_confirm(allow: bool) -> bool {
     answer_launch_anyway(allow)
+}
+
+// ── "Atualizar o Roblox?" (item 17, dono 06/12) ──────────────────────────────
+//
+// Duas perguntas, cada uma com uma resposta pendente por vez (uma nova
+// responde "não"/sem efeito à anterior), no desenho do "abrir mesmo assim?":
+// - `roblox-update-confirm`: saiu build nova; atualizar agora? Só num launch
+//   clicado pela pessoa (`ask_roblox_update`), uma vez por pedido, antes da
+//   primeira conta. Sem resposta em 30 s = atualiza como hoje.
+// - `roblox-build-unsupported`: a build mantida pelo "No" pode não ser mais
+//   aceita. Com outros clientes abertos vem ANTES de abrir; sem cliente aberto,
+//   quando o cliente fecha antes de chegar ao jogo. Sem resposta = atualiza como
+//   hoje, nunca a build velha.
+// Nada daqui fecha cliente, grava o canal ou roda o instalador do Roblox
+// (docs/features/launch.md, "Atualizar o Roblox?").
+
+/// A escolha de build de um pedido de launch. Vai junto do pedido para a fila
+/// (`LaunchRequest::build`). O "No" da pessoa, além disso, vale a sessão inteira
+/// (`ROBLOX_NO_FOR_SESSION`, dono, 06/12/2026).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct LaunchBuildChoice {
+    /// A pessoa respondeu "No" (agora, ou lembrado com "não perguntar de novo"):
+    /// abrir a build instalada, com a checagem de suporte.
+    keep_installed: bool,
+    /// O pedido veio de um clique da pessoa: pode perguntar.
+    may_ask: bool,
+}
+
+/// Resposta pendente da primeira pergunta: `(yes, dont_ask)`.
+static ROBLOX_UPDATE_ANSWER: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<(bool, bool)>>> =
+    std::sync::Mutex::new(None);
+/// Resposta pendente do "esta versão não é mais aceita": `yes`.
+static BUILD_UNSUPPORTED_ANSWER: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<bool>>> =
+    std::sync::Mutex::new(None);
+
+fn register_roblox_update_question() -> tokio::sync::oneshot::Receiver<(bool, bool)> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let previous = ROBLOX_UPDATE_ANSWER.lock().unwrap_or_else(|e| e.into_inner()).replace(tx);
+    // Uma pergunta nova fecha a anterior sem resposta (= atualiza como hoje).
+    drop(previous);
+    rx
+}
+
+fn register_build_unsupported_question() -> tokio::sync::oneshot::Receiver<bool> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let previous = BUILD_UNSUPPORTED_ANSWER.lock().unwrap_or_else(|e| e.into_inner()).replace(tx);
+    drop(previous);
+    rx
+}
+
+/// A resposta, ou `None` quando ninguém respondeu no prazo (ou a pergunta foi
+/// substituída por outra).
+async fn wait_roblox_answer<T>(rx: tokio::sync::oneshot::Receiver<T>, wait: std::time::Duration) -> Option<T> {
+    tokio::time::timeout(wait, rx).await.ok().and_then(Result::ok)
+}
+
+#[tauri::command]
+fn answer_roblox_update_confirm(yes: bool, dont_ask: bool) -> bool {
+    let pending = ROBLOX_UPDATE_ANSWER.lock().unwrap_or_else(|e| e.into_inner()).take();
+    pending.map(|tx| tx.send((yes, dont_ask)).is_ok()).unwrap_or(false)
+}
+
+#[tauri::command]
+fn answer_roblox_build_unsupported(yes: bool) -> bool {
+    let pending = BUILD_UNSUPPORTED_ANSWER.lock().unwrap_or_else(|e| e.into_inner()).take();
+    pending.map(|tx| tx.send(yes).is_ok()).unwrap_or(false)
+}
+
+/// Precisa olhar a build atual (rede) para decidir? Sem "No" lembrado e sem
+/// poder perguntar, o launch segue como hoje sem consulta nenhuma.
+fn update_question_needs_card(auto_update: bool, ask_setting_on: bool, keep_installed: bool, may_ask: bool) -> bool {
+    !auto_update && (keep_installed || (may_ask && ask_setting_on))
+}
+
+/// O que fazer com a resposta do "esta versão não é mais aceita".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UnsupportedAnswer {
+    /// Sim: baixa a build atual (pasta nova, nenhum cliente fechado) e entra.
+    UpdateThenJoin,
+    /// Não: esta conta não abre (escolha da pessoa); as outras seguem.
+    Skip,
+}
+
+fn unsupported_answer_plan(answer: Option<bool>) -> UnsupportedAnswer {
+    match answer {
+        Some(true) => UnsupportedAnswer::UpdateThenJoin,
+        // Sem resposta: a pessoa já escolheu a versão nesta sessão (dono, 06/12/2026: "responsabilidade dele").
+        // Nada atualiza sozinho; esta conta fica fora até ela responder.
+        Some(false) | None => UnsupportedAnswer::Skip,
+    }
+}
+
+/// O erro de uma conta pulada pelo "No" no aviso.
+const SKIPPED_FOR_ROBLOX_UPDATE: &str = "Skipped: this Roblox version needs an update";
+
+/// O fim da vigia da build velha (`watch_old_build_start`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OldBuildWatch {
+    /// O cliente chegou ao jogo: a build vale por mais 6 h.
+    ReachedGame,
+    /// O cliente fechou antes do jogo.
+    ExitedEarly,
+    /// Nem um nem outro no prazo: nada muda.
+    Inconclusive,
+}
+
+/// Quanto a vigia espera o cliente chegar ao jogo.
+const OLD_BUILD_WATCH_LIMIT: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// O laço da vigia: `probe()` diz `(entrou no jogo, processo vivo)`.
+async fn run_old_build_watch(
+    probe: impl Fn() -> (bool, bool),
+    poll: std::time::Duration,
+    limit: std::time::Duration,
+) -> OldBuildWatch {
+    let started = std::time::Instant::now();
+    loop {
+        let (joined, alive) = probe();
+        if joined {
+            return OldBuildWatch::ReachedGame;
+        }
+        if !alive {
+            return OldBuildWatch::ExitedEarly;
+        }
+        if started.elapsed() >= limit {
+            return OldBuildWatch::Inconclusive;
+        }
+        tokio::time::sleep(poll).await;
+    }
+}
+
+/// O que o launch de uma conta faz com a build depois da escolha do pedido.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum KeptBuildPlan {
+    /// O caminho de sempre (`resolve_client_dir` + `launch_url`).
+    Today,
+    /// Abrir a build instalada `exe` (versão `version`); `watch` = vigiar.
+    Open { exe: std::path::PathBuf, version: String, watch: bool },
+    /// A pessoa disse "No" ao aviso: esta conta não abre.
+    Skip,
+}
+
+impl KeptBuildPlan {
+    /// A pasta da build mantida, para o patch do ClientSettings e o log.
+    pub(crate) fn dir(&self) -> Option<String> {
+        match self {
+            KeptBuildPlan::Open { exe, .. } => exe.parent().map(|p| p.to_string_lossy().into_owned()),
+            _ => None,
+        }
+    }
+}
+
+/// Algum cliente do Roblox aberto no PC — inclusive os abertos pelo site, que
+/// o tracker não conhece.
+#[cfg(target_os = "windows")]
+fn any_roblox_client_open() -> bool {
+    !platform::windows::get_roblox_pids().is_empty()
+}
+
+/// "No" no "Update Roblox?" (dono, 06/12/2026): a versão que a pessoa escolheu
+/// é a que abre a sessão inteira. Vale para fila, Auto Rejoin e reconexão, sem
+/// perguntar de novo, até o app fechar. "Don't ask again" é o que guarda entre
+/// sessões (`KeepInstalledRobloxBuild`). Um "Yes" depois solta.
+#[cfg(target_os = "windows")]
+static ROBLOX_NO_FOR_SESSION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_os = "windows")]
+fn remember_update_answer_for_session(use_old: bool) {
+    ROBLOX_NO_FOR_SESSION.store(use_old, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(target_os = "windows")]
+fn update_no_holds_for_session() -> bool {
+    ROBLOX_NO_FOR_SESSION.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// A escolha que vale para esta abertura: a do pedido, ou o "No" desta sessão.
+#[cfg(target_os = "windows")]
+fn effective_keep_installed(choice: LaunchBuildChoice, no_for_session: bool) -> bool {
+    choice.keep_installed || no_for_session
+}
+
+/// A primeira pergunta, uma vez por pedido clicado, antes da primeira conta.
+/// `queue_busy`: já há uma fila rodando (o pedido entra no fim dela e nada
+/// pergunta). Nunca recusa: qualquer falha ou demora = atualizar como hoje.
+#[cfg(target_os = "windows")]
+async fn decide_launch_build_choice(
+    app: &tauri::AppHandle,
+    settings: &SettingsStore,
+    asked_by_click: bool,
+    queue_busy: bool,
+    log_user: Option<i64>,
+) -> LaunchBuildChoice {
+    let may_ask = asked_by_click && !queue_busy;
+    let today = LaunchBuildChoice { keep_installed: false, may_ask };
+    if update_no_holds_for_session() {
+        return LaunchBuildChoice { keep_installed: true, may_ask };
+    }
+    let auto_update = settings.get_bool("General", "AutoDownloadRobloxUpdates");
+    let ask_setting_on = settings.get_string("General", "AskRobloxUpdate").trim() != "false";
+    let keep_installed = settings.get_bool("General", "KeepInstalledRobloxBuild");
+    if !update_question_needs_card(auto_update, ask_setting_on, keep_installed, may_ask) {
+        return today;
+    }
+    let log = |level: &str, message: LogMsg| {
+        if let Some(user_id) = log_user {
+            emit_launch_log(app, user_id, level, "version", message);
+        }
+    };
+    let card = match tokio::time::timeout(
+        platform::windows::BUILD_SUPPORT_CHECK_TIMEOUT,
+        platform::windows::roblox_client_card(),
+    )
+    .await
+    {
+        Ok(card) => card,
+        Err(_) => return today,
+    };
+    let step = platform::windows::roblox_update_step(
+        card.state == "updateAvailable",
+        card.installed.is_some(),
+        auto_update,
+        ask_setting_on,
+        keep_installed,
+        may_ask,
+    );
+    match step {
+        platform::windows::UpdateStep::Update => today,
+        platform::windows::UpdateStep::KeepOld => {
+            log("info", log_msg!("A new Roblox version is out. MultiAlt keeps your installed version, as you chose."));
+            LaunchBuildChoice { keep_installed: true, may_ask }
+        }
+        platform::windows::UpdateStep::Ask => {
+            let rx = register_roblox_update_question();
+            let question = serde_json::json!({
+                "current": card.current,
+                "installed": card.installed,
+                "clientsOpen": any_roblox_client_open(),
+            });
+            if app.emit("roblox-update-confirm", question).is_err() {
+                return today;
+            }
+            match wait_roblox_answer(rx, platform::windows::ROBLOX_UPDATE_WAIT).await {
+                None => {
+                    log("info", log_msg!("No answer about the Roblox update in 30 seconds: updating as usual."));
+                    today
+                }
+                Some((yes, dont_ask)) => {
+                    let effect = platform::windows::roblox_update_answer_effect(yes, dont_ask);
+                    if effect.set_auto {
+                        let _ = settings.set("General", "AutoDownloadRobloxUpdates", "true");
+                    }
+                    if effect.set_keep_installed {
+                        let _ = settings.set("General", "KeepInstalledRobloxBuild", "true");
+                    }
+                    remember_update_answer_for_session(effect.use_old);
+                    if effect.use_old {
+                        log("info", log_msg!("You chose not to update Roblox: opening the version you already have."));
+                    }
+                    LaunchBuildChoice { keep_installed: effect.use_old, may_ask }
+                }
+            }
+        }
+    }
+}
+
+/// Pergunta "esta versão não é mais aceita: atualizar?" para uma conta.
+#[cfg(target_os = "windows")]
+async fn ask_build_unsupported(
+    app: &tauri::AppHandle,
+    user_id: i64,
+    version: &str,
+    current: Option<&str>,
+    certain: bool,
+    clients_open: bool,
+) -> Option<bool> {
+    let rx = register_build_unsupported_question();
+    let question = serde_json::json!({
+        "userId": user_id,
+        "version": version,
+        "current": current,
+        "certain": certain,
+        "clientsOpen": clients_open,
+    });
+    if app.emit("roblox-build-unsupported", question).is_err() {
+        return None;
+    }
+    wait_roblox_answer(rx, platform::windows::ROBLOX_UPDATE_WAIT).await
+}
+
+/// Baixa a build atual pelo fluxo do cartão (pasta nova, nenhum cliente
+/// fechado). Falhou: o launch de hoje tenta de novo sozinho.
+#[cfg(target_os = "windows")]
+async fn download_current_build_for_launch(app: &tauri::AppHandle, user_id: i64) {
+    emit_launch_log(app, user_id, "info", "version", log_msg!("Updating Roblox. Open accounts are not closed."));
+    if let Err(error) = platform::windows::download_current_roblox_build().await {
+        emit_launch_log(app, user_id, "warn", "version", log_msg!("Roblox update: {{error}}", error = error));
+    }
+}
+
+/// A build desta conta, dada a escolha do pedido. Só o caminho do protocolo
+/// (build de produção) entra aqui; versão do catálogo e old join seguem como
+/// hoje. Nunca recusa o launch: o único "não abre" é o "No" da pessoa no aviso.
+#[cfg(target_os = "windows")]
+pub(crate) async fn plan_kept_build_for_account(
+    app: &tauri::AppHandle,
+    user_id: i64,
+    choice: LaunchBuildChoice,
+    use_old_join: bool,
+    has_catalog_version: bool,
+) -> KeptBuildPlan {
+    use platform::windows;
+    let source = windows::client_source(use_old_join, has_catalog_version);
+    // Versão do catálogo (inclusive a velha de "Open the old version anyway"): o item 17 nunca pergunta nem troca a
+    // build dela, nem quando o isolamento tira o old join (dono, 06/12/2026).
+    let settings = app.state::<SettingsStore>();
+    // "Don't ask again" com "No" guardado também é escolha da pessoa, e vale no relançamento de fundo.
+    let saved_keep = settings.get_bool("General", "KeepInstalledRobloxBuild") && !settings.get_bool("General", "AutoDownloadRobloxUpdates");
+    if !effective_keep_installed(choice, update_no_holds_for_session() || saved_keep) || has_catalog_version || !windows::build_question_applies(source) {
+        return KeptBuildPlan::Today;
+    }
+    let Some(kept) = windows::keep_installed_player_exe() else {
+        emit_launch_log(app, user_id, "info", "version", log_msg!("No installed Roblox version to keep: updating as usual."));
+        return KeptBuildPlan::Today;
+    };
+    let current = windows::current_production_build().await;
+    if windows::build_failed_to_start(&kept.version) {
+        // Fechou antes do jogo da última vez: a pessoa escolheu esta versão, então pergunta (o aviso do item 17)
+        // em vez de atualizar sozinho (dono, 06/12/2026).
+        emit_launch_log(
+            app,
+            user_id,
+            "warn",
+            "version",
+            log_msg!("The client on Roblox {{version}} closed before reaching the game.", version = kept.version.as_str()),
+        );
+        let answer = ask_build_unsupported(app, user_id, &kept.version, current.as_deref(), true, any_roblox_client_open()).await;
+        return chosen_build_answer(app, user_id, answer).await;
+    }
+    if current.as_deref() == Some(kept.version.as_str()) {
+        return KeptBuildPlan::Today;
+    }
+    let support = windows::production_build_support(&kept.version, current.as_deref()).await;
+    let clients_open = any_roblox_client_open();
+    let open = |watch: bool| KeptBuildPlan::Open { exe: kept.exe.clone(), version: kept.version.clone(), watch };
+    match windows::old_build_step(support, clients_open) {
+        windows::OldBuildStep::OpenOld => {
+            if !guard_kept_build_installer(app, user_id, &kept, choice.may_ask).await {
+                return KeptBuildPlan::Skip;
+            }
+            emit_launch_log(
+                app,
+                user_id,
+                "info",
+                "version",
+                log_msg!("Opening the installed Roblox {{version}} without updating.", version = kept.version.as_str()),
+            );
+            open(false)
+        }
+        // Talvez não seja mais aceita e há clientes abertos: a pessoa já escolheu esta versão, então abre e vigia,
+        // mesmo num relançamento de fundo (dono, 06/12/2026); se fechar antes do jogo, vem o aviso. O instalador
+        // que uma pasta do próprio Roblox traz fica preso antes (`guard_kept_build_installer`).
+        windows::OldBuildStep::OpenOldAndWatch | windows::OldBuildStep::AskBeforeLaunch => {
+            if !guard_kept_build_installer(app, user_id, &kept, choice.may_ask).await {
+                return KeptBuildPlan::Skip;
+            }
+            emit_launch_log(
+                app,
+                user_id,
+                "info",
+                "version",
+                log_msg!(
+                    "Opening the installed Roblox {{version}} without updating. MultiAlt checks that it reaches the game.",
+                    version = kept.version.as_str()
+                ),
+            );
+            open(true)
+        }
+    }
+}
+
+/// O que fazer com a build escolhida quanto ao instalador da pasta dela (D1, auditoria 06/12/2026).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeptInstallerStep {
+    /// Abrir: instalador preso (ou nenhum na pasta), nenhum cliente aberto, ou a pessoa já disse "abrir mesmo assim".
+    Open,
+    /// Perguntar uma vez: abrir pode fechar os outros clientes.
+    Ask,
+    /// Fundo, sem ninguém para responder (ou a pessoa já disse não): só esta conta fica de fora, com aviso.
+    Skip,
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn kept_installer_step(locked: bool, clients_open: bool, may_ask: bool, earlier_answer: Option<bool>) -> KeptInstallerStep {
+    if locked || !clients_open || earlier_answer == Some(true) {
+        KeptInstallerStep::Open
+    } else if may_ask && earlier_answer.is_none() {
+        KeptInstallerStep::Ask
+    } else {
+        KeptInstallerStep::Skip
+    }
+}
+
+/// A resposta do "abrir mesmo assim?" por versão, até o app fechar: pergunta uma vez só.
+#[cfg(target_os = "windows")]
+static KEPT_BUILD_RISK_ANSWERS: std::sync::LazyLock<std::sync::Mutex<HashMap<String, bool>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+/// Antes de abrir a build escolhida: prende o instalador do Roblox que a pasta dela traz (pasta criada pelo instalador
+/// do próprio Roblox), para um cliente velho dali não o rodar e fechar todos os clientes abertos. A trava dura enquanto
+/// houver cliente aberto (o guarda do instalador solta). Não deu para prender e há outros clientes: pergunta uma vez;
+/// em segundo plano, só esta conta fica de fora com o aviso. `true` = abrir.
+#[cfg(target_os = "windows")]
+async fn guard_kept_build_installer(
+    app: &tauri::AppHandle,
+    user_id: i64,
+    kept: &platform::windows::KeptBuild,
+    may_ask: bool,
+) -> bool {
+    let Some(dir) = kept.exe.parent() else {
+        return true;
+    };
+    let locked = match platform::windows::lock_installers_in_dir(dir) {
+        Ok(count) => {
+            if count > 0 {
+                emit_launch_log(
+                    app,
+                    user_id,
+                    "info",
+                    "installer",
+                    log_msg!("The Roblox installer in this version's folder is blocked while Roblox windows are open."),
+                );
+            }
+            true
+        }
+        Err(error) => {
+            emit_launch_log(
+                app,
+                user_id,
+                "warn",
+                "installer",
+                log_msg!("Could not block the Roblox installer in this version's folder: {{error}}", error = error),
+            );
+            false
+        }
+    };
+    let earlier = lock_or_recover(&KEPT_BUILD_RISK_ANSWERS).get(&kept.version).copied();
+    let opened_anyway = || log_msg!("Opening it anyway, as you confirmed: the other Roblox windows may close.");
+    let skipped = || log_msg!("Skipped: opening this Roblox version could close the other open Roblox windows");
+    match kept_installer_step(locked, any_roblox_client_open(), may_ask, earlier) {
+        KeptInstallerStep::Open => {
+            if !locked && earlier == Some(true) {
+                emit_launch_log(app, user_id, "warn", "installer", opened_anyway());
+            }
+            true
+        }
+        KeptInstallerStep::Ask => {
+            let rx = register_launch_anyway_question();
+            let question = platform::windows::LaunchAnywayQuestion {
+                kind: "kept-build-installer".into(),
+                programs: kept.version.clone(),
+            };
+            let allow =
+                app.emit("multi-roblox-confirm", &question).is_ok() && wait_launch_anyway_answer(rx, LAUNCH_ANYWAY_WAIT).await;
+            lock_or_recover(&KEPT_BUILD_RISK_ANSWERS).insert(kept.version.clone(), allow);
+            emit_launch_log(app, user_id, "warn", "installer", if allow { opened_anyway() } else { skipped() });
+            allow
+        }
+        KeptInstallerStep::Skip => {
+            emit_launch_log(app, user_id, "warn", "installer", skipped());
+            false
+        }
+    }
+}
+
+/// A resposta do aviso para uma build que a pessoa escolheu: Sim baixa a atual e entra; Não ou sem resposta deixam
+/// só esta conta fora, sem atualizar nada sozinho.
+#[cfg(target_os = "windows")]
+async fn chosen_build_answer(app: &tauri::AppHandle, user_id: i64, answer: Option<bool>) -> KeptBuildPlan {
+    match unsupported_answer_plan(answer) {
+        UnsupportedAnswer::UpdateThenJoin => {
+            download_current_build_for_launch(app, user_id).await;
+            KeptBuildPlan::Today
+        }
+        UnsupportedAnswer::Skip => {
+            emit_launch_log(app, user_id, "warn", "version", log_msg!("Skipped: this Roblox version needs an update"));
+            KeptBuildPlan::Skip
+        }
+    }
+}
+
+/// A linha do Console com a pasta da build mantida (a mesma de `client_folder_line`).
+#[cfg(target_os = "windows")]
+pub(crate) fn kept_build_folder_line(app: &tauri::AppHandle, user_id: i64, dir: &str) {
+    emit_launch_log(app, user_id, "info", "version", client_folder_line(None, dir, None));
+}
+
+/// Vigia o cliente aberto na build mantida (até 90 s). Chegou ao jogo: a build
+/// vale por 6 h para as próximas contas. Fechou antes: a build fica marcada
+/// e a pessoa responde o aviso — Sim baixa a atual e a conta volta para a fila;
+/// Não ou sem resposta: fica fora, sem atualizar sozinho. Nunca fecha cliente nenhum.
+#[cfg(target_os = "windows")]
+async fn watch_old_build_start(
+    sequence: &LaunchSequenceGuard,
+    user_id: i64,
+    pid: u32,
+    version: &str,
+    _may_ask: bool,
+) {
+    let app = &sequence.app;
+    let probe = || {
+        let joined = client_join_signals()
+            .get(&user_id)
+            .is_some_and(|signals| signals.pid == pid && signals.joined);
+        let alive = platform::windows::get_roblox_pids().contains(&pid);
+        (joined, alive)
+    };
+    match run_old_build_watch(probe, std::time::Duration::from_millis(500), OLD_BUILD_WATCH_LIMIT).await {
+        OldBuildWatch::ReachedGame => platform::windows::mark_build_seen_in_game(version),
+        OldBuildWatch::Inconclusive => {}
+        OldBuildWatch::ExitedEarly => {
+            platform::windows::mark_build_failed_to_start(version);
+            emit_launch_log(
+                app,
+                user_id,
+                "warn",
+                "version",
+                log_msg!("The client on Roblox {{version}} closed before reaching the game.", version = version),
+            );
+            // A pessoa escolheu esta versão: o aviso aparece sempre, também no relançamento de fundo (dono, 06/12/2026).
+            let current = platform::windows::current_production_build().await;
+            let answer = ask_build_unsupported(app, user_id, version, current.as_deref(), true, any_roblox_client_open()).await;
+            match unsupported_answer_plan(answer) {
+                UnsupportedAnswer::Skip => {
+                    emit_launch_log(app, user_id, "warn", "version", log_msg!("Skipped: this Roblox version needs an update"));
+                }
+                plan => {
+                    if plan == UnsupportedAnswer::UpdateThenJoin {
+                        download_current_build_for_launch(app, user_id).await;
+                    }
+                    if !sequence.requeue_for_roblox_update(user_id) {
+                        emit_launch_log(
+                            app,
+                            user_id,
+                            "info",
+                            "version",
+                            log_msg!("The next launch of this account opens the updated Roblox."),
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
 
 // ── "Outra versão do Roblox está aberta: abrir mesmo assim?" (D1) ──────────
@@ -1445,8 +2581,13 @@ pub(crate) enum OutdatedPrompt {
     Manual { batch: u64 },
     /// Sem a pessoa (reconexão, preset agendado, Auto Rejoin): vale a última resposta dela para a conta e a versão.
     /// Sem resposta ainda, `can_ask` pergunta (reconexão, preset agendado) ou abre a atual (Auto Rejoin). `attempt`:
-    /// a tentativa da reconexão nesta queda (1 nos outros caminhos).
-    Unattended { can_ask: bool, attempt: u32 },
+    /// a tentativa da reconexão nesta queda (1 nos outros caminhos). Não muda a versão: desde 06/12/2026 a velha
+    /// escolhida vale em toda tentativa (sem o teto de 3 de 02/12).
+    Unattended {
+        can_ask: bool,
+        #[allow(dead_code)]
+        attempt: u32,
+    },
 }
 
 /// A resposta da pessoa, do jeito que fica lembrada: a versão antiga ou a atual.
@@ -1465,9 +2606,9 @@ impl RememberedAnswer {
     }
 }
 
-/// Tentativas da reconexão, numa mesma queda, com a build velha lembrada; depois delas a próxima abre a atual. Uma
-/// build que o Roblox passa a recusar não fica sendo reaberta para sempre (a reconexão não tem teto de tentativas).
-const OLD_BUILD_RECONNECT_TRIES: u32 = 3;
+/// "Open the old version anyway" (dono, 06/12/2026, decisão final): o Auto Rejoin e a reconexão entram EXATAMENTE
+/// na versão que a pessoa escolheu, sempre, até o app fechar — sem perguntar e sem trocar de build. Saiu o teto de 3
+/// tentativas por queda (02/12) que passava para a atual. Só uma abertura manual (que pergunta de novo) muda a escolha.
 
 /// A última resposta de cada conta para cada versão velha, desde que o app abriu. Só na memória: com o app reaberto,
 /// os caminhos automáticos voltam ao de antes (perguntar, ou a atual no Auto Rejoin).
@@ -1534,8 +2675,6 @@ enum OutdatedDecision {
     OpenConfirmed,
     /// A pessoa escolheu a atual (neste clique, ou como última resposta num caminho automático).
     CurrentAnswered,
-    /// A reconexão já tentou `OLD_BUILD_RECONNECT_TRIES` vezes com a velha nesta queda: abre a atual, com aviso.
-    OldKeepsFailing,
     Ask,
     /// Ninguém respondeu e o caminho não pode perguntar (Auto Rejoin): a atual.
     UseCurrent,
@@ -1560,8 +2699,7 @@ fn decide_outdated(
             Some(RememberedAnswer::Current) => OutdatedDecision::CurrentAnswered,
             None => OutdatedDecision::Ask,
         },
-        OutdatedPrompt::Unattended { can_ask, attempt } => match last {
-            Some(RememberedAnswer::Old) if attempt > OLD_BUILD_RECONNECT_TRIES => OutdatedDecision::OldKeepsFailing,
+        OutdatedPrompt::Unattended { can_ask, .. } => match last {
             Some(RememberedAnswer::Old) => OutdatedDecision::OpenConfirmed,
             Some(RememberedAnswer::Current) => OutdatedDecision::CurrentAnswered,
             None if can_ask => OutdatedDecision::Ask,
@@ -1761,21 +2899,6 @@ pub(crate) async fn resolve_launch_install(
         }
         OutdatedDecision::OpenConfirmed => OutdatedVersionChoice::OpenOld,
         OutdatedDecision::CurrentAnswered | OutdatedDecision::UseCurrent => OutdatedVersionChoice::UseCurrent,
-        OutdatedDecision::OldKeepsFailing => {
-            emit_launch_log(
-                app,
-                user_id,
-                "warn",
-                "version",
-                log_msg!(
-                    "Roblox {{version}} did not get this account back into the game after {{tries}} tries, so this reconnection opens the current Roblox ({{current}}). The next time you open the account yourself, MultiAlt asks again.",
-                    version = version,
-                    tries = OLD_BUILD_RECONNECT_TRIES,
-                    current = outdated.current.as_str()
-                ),
-            );
-            return (platform::windows::get_roblox_path().unwrap_or_default(), None);
-        }
         OutdatedDecision::Ask => match ask_outdated_version(app, &outdated).await {
             Some(choice) => {
                 let answer = RememberedAnswer::from_choice(choice);
@@ -1907,6 +3030,7 @@ async fn ensure_multi_roblox_enabled(
     auto_close_conflicts: bool,
     reserve_singleton_event: bool,
     ask: Option<&tauri::AppHandle>,
+    owner: QuestionOwner,
 ) -> Result<Option<String>, String> {
     // Experimental e desligado por padrão (ideia 3): com a opção ligada, o
     // `enable_multi_roblox` também reserva o nome `ROBLOX_singletonEvent`.
@@ -1925,10 +3049,14 @@ async fn ensure_multi_roblox_enabled(
     // Abrir fecharia uma janela: pergunta na tela em vez de dar erro. Sem
     // resposta em 2 min (ou recusa), segue o caminho de sempre — nada fecha.
     if let (Some(app), Some(question)) = (ask, platform::windows::launch_anyway_question(&outcome)) {
-        let rx = register_launch_anyway_question();
-        if app.emit("multi-roblox-confirm", &question).is_ok()
-            && wait_launch_anyway_answer(rx, LAUNCH_ANYWAY_WAIT).await
-        {
+        let rx = register_launch_anyway_question_with(owner, &question.kind, &question.programs);
+        // A pergunta do celular não aparece na tela do PC: quem a responde é o
+        // celular dono do pedido (`phone_remote`); a do PC, o diálogo do app.
+        let shown = match owner {
+            QuestionOwner::Pc => app.emit("multi-roblox-confirm", &question).is_ok(),
+            QuestionOwner::Remote(_) => true,
+        };
+        if shown && wait_question_answer(owner, rx).await {
             platform::windows::lock_roblox_cookies()?;
             return Ok(Some(platform::windows::MULTI_ROBLOX_LAUNCHED_ANYWAY.to_string()));
         }
@@ -2465,6 +3593,42 @@ mod settings_record_tests {
             assert!(!source.contains(&gated), "{name} still records only with the option on");
         }
     }
+
+    /// Achado 4.9 (05/12/2026): a falha ao gravar os arquivos do Roblox sumia
+    /// num `.ok()`. O launch segue (regra nº 1), mas o Console da conta diz.
+    #[test]
+    fn a_failed_settings_patch_becomes_a_warning_and_the_launch_goes_on() {
+        let shared = include_str!("launch_shared.rs");
+        let start = shared.find("fn patch_client_settings_for_launch(").expect("patch fn");
+        let body = &shared[start..start + shared[start..].find("\n}\n").expect("end")];
+        assert!(!body.contains(".ok()\n    .flatten()"), "the error is not thrown away");
+        // O erro volta junto com a tela cheia do XML (`AppliedClientSettings`).
+        assert!(body.contains("applied.error"), "the error travels back to the caller");
+        for (name, source, calls) in [
+            ("launch.rs", include_str!("launch.rs"), 2),
+            ("botting.rs", include_str!("botting.rs"), 1),
+        ] {
+            let warned = source.matches(concat!("warn_client_settings_not", "_applied(")).count();
+            assert_eq!(warned, calls, "{name}: every Windows launch path warns");
+        }
+        let line = super::client_settings_not_applied_log("denied");
+        assert!(line.key().contains("Roblox opens with the ones it already had"));
+    }
+
+    /// Auditoria da onda 5 (05/12/2026): o `.or()` jogava fora o aviso das
+    /// configurações avançadas quando o patch base também falhava.
+    #[test]
+    fn both_settings_warnings_reach_the_console() {
+        use super::join_settings_errors;
+        assert_eq!(join_settings_errors(None, None), None);
+        assert_eq!(join_settings_errors(Some("a".into()), None).as_deref(), Some("a"));
+        assert_eq!(join_settings_errors(None, Some("b".into())).as_deref(), Some("b"));
+        assert_eq!(join_settings_errors(Some("a".into()), Some("b".into())).as_deref(), Some("a; b"));
+        let shared = include_str!("launch_shared.rs");
+        let start = shared.find("fn patch_client_settings_for_launch(").expect("patch fn");
+        let body = &shared[start..start + shared[start..].find("\n}\n").expect("end")];
+        assert!(body.contains("join_settings_errors(settings_error, apply_advanced_client_settings_for_launch(settings))"));
+    }
 }
 
 #[cfg(test)]
@@ -2839,6 +4003,173 @@ mod launch_shared_helper_tests {
             .collect()
     }
 
+    #[test]
+    fn account_client_overrides_needs_the_switch_turned_on() {
+        crate::license::set_test_pro(Some(true));
+        // Os valores estão lá, mas o interruptor não: guardar uma configuração
+        // desligada tem que ser possível sem ela vazar para o launch.
+        let fields = campos(&[
+            ("ClientOverrideMaxFPS", "240"),
+            ("ClientOverrideFullscreen", "true"),
+        ]);
+        assert_eq!(account_client_overrides(&fields), None);
+
+        let fields = campos(&[
+            ("ClientOverridesEnabled", "false"),
+            ("ClientOverrideMaxFPS", "240"),
+        ]);
+        assert_eq!(account_client_overrides(&fields), None);
+    }
+
+    #[test]
+    fn account_client_overrides_reads_the_whole_exception() {
+        crate::license::set_test_pro(Some(true));
+        let fields = campos(&[
+            ("ClientOverridesEnabled", "true"),
+            ("ClientOverrideMaxFPS", "240"),
+            ("ClientOverrideVolume", "0.2"),
+            ("ClientOverrideGraphics", "auto"),
+            ("ClientOverrideFullscreen", "true"),
+            ("ClientOverrideStartMinimized", "false"),
+        ]);
+        let o = account_client_overrides(&fields).expect("conta com exceção");
+        assert_eq!(o.max_fps, Some(240));
+        assert_eq!(o.master_volume, Some(0.2));
+        assert_eq!(o.graphics, Some(GraphicsQuality::Automatic));
+        assert_eq!(o.fullscreen, Some(true));
+        assert_eq!(o.start_minimized, Some(false));
+        assert_eq!(o.window_size, None);
+    }
+
+    #[test]
+    fn account_client_overrides_ignores_an_empty_or_broken_value() {
+        crate::license::set_test_pro(Some(true));
+        let fields = campos(&[
+            ("ClientOverridesEnabled", "true"),
+            ("ClientOverrideMaxFPS", "   "),
+            ("ClientOverrideVolume", "alto"),
+            ("ClientOverrideGraphics", "11"),
+            ("ClientOverrideFullscreen", "talvez"),
+        ]);
+        assert_eq!(account_client_overrides(&fields), None);
+    }
+
+    #[test]
+    fn account_client_overrides_takes_a_fixed_graphics_level() {
+        crate::license::set_test_pro(Some(true));
+        let fields = campos(&[
+            ("ClientOverridesEnabled", "true"),
+            ("ClientOverrideGraphics", "7"),
+        ]);
+        let o = account_client_overrides(&fields).expect("nível fixo");
+        assert_eq!(o.graphics, Some(GraphicsQuality::Level(7)));
+    }
+
+    #[test]
+    fn account_client_overrides_clamps_the_volume() {
+        crate::license::set_test_pro(Some(true));
+        let fields = campos(&[
+            ("ClientOverridesEnabled", "true"),
+            ("ClientOverrideVolume", "5"),
+        ]);
+        let o = account_client_overrides(&fields).expect("volume");
+        assert_eq!(o.master_volume, Some(1.0));
+    }
+
+    #[test]
+    fn account_client_overrides_needs_both_sides_of_the_window() {
+        crate::license::set_test_pro(Some(true));
+        // Largura sem altura é configuração incompleta: aplicar só uma deixaria
+        // o cliente num tamanho que ninguém pediu.
+        let fields = campos(&[
+            ("ClientOverridesEnabled", "true"),
+            ("ClientOverrideWindowWidth", "1920"),
+        ]);
+        assert_eq!(account_client_overrides(&fields), None);
+
+        let fields = campos(&[
+            ("ClientOverridesEnabled", "true"),
+            ("ClientOverrideWindowWidth", "1920"),
+            ("ClientOverrideWindowHeight", "1080"),
+        ]);
+        let o = account_client_overrides(&fields).expect("janela");
+        assert_eq!(o.window_size, Some((1920, 1080)));
+    }
+
+    /// "Tela: janela maximizada" (pedido do dono, 14/11/2026): ocupa o monitor
+    /// com a moldura. É janela (`Fullscreen=false`), sem tamanho — o W×H
+    /// guardado de antes fica no arquivo, mas não vale enquanto ela for
+    /// maximizada — e fica fora da grade como as outras janelas próprias.
+    #[test]
+    fn account_client_overrides_reads_a_maximized_window() {
+        crate::license::set_test_pro(Some(true));
+        let fields = campos(&[
+            ("ClientOverridesEnabled", "true"),
+            ("ClientOverrideFullscreen", "maximized"),
+            ("ClientOverrideWindowWidth", "1280"),
+            ("ClientOverrideWindowHeight", "720"),
+        ]);
+        let o = account_client_overrides(&fields).expect("maximizada");
+        assert!(o.maximized);
+        assert_eq!(o.fullscreen, Some(false));
+        assert_eq!(o.window_size, None);
+        assert!(o.keeps_own_window());
+        assert!(account_keeps_own_window(&fields));
+        let by_user: HashMap<i64, HashMap<String, String>> =
+            [(7_i64, fields.clone())].into_iter().collect();
+        assert_eq!(
+            pids_keeping_own_window(&[(7, 700), (8, 800)], &by_user),
+            [700_u32].into_iter().collect::<HashSet<u32>>()
+        );
+        crate::license::set_test_pro(None);
+    }
+
+    /// Os valores antigos continuam valendo do mesmo jeito: `true`/`false` e o
+    /// W×H solto.
+    #[test]
+    fn account_client_overrides_keeps_the_legacy_screen_values() {
+        crate::license::set_test_pro(Some(true));
+        let windowed = account_client_overrides(&campos(&[
+            ("ClientOverridesEnabled", "true"),
+            ("ClientOverrideFullscreen", "false"),
+            ("ClientOverrideWindowWidth", "1000"),
+            ("ClientOverrideWindowHeight", "700"),
+        ]))
+        .expect("em janela");
+        assert!(!windowed.maximized);
+        assert_eq!(windowed.fullscreen, Some(false));
+        assert_eq!(windowed.window_size, Some((1000, 700)));
+        let full = account_client_overrides(&campos(&[
+            ("ClientOverridesEnabled", "true"),
+            ("ClientOverrideFullscreen", "TRUE"),
+        ]))
+        .expect("tela cheia");
+        assert!(!full.maximized);
+        assert_eq!(full.fullscreen, Some(true));
+        crate::license::set_test_pro(None);
+    }
+
+    /// A maximizada passa para o XML como janela sem tamanho, e o tamanho do
+    /// perfil global não entra por baixo dela.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_client_overrides_open_a_maximized_account_without_a_size() {
+        let settings = temp_settings("acc-override-maximized");
+        settings.set("General", "OverrideClientWindowSize", "true").unwrap();
+        settings.set("General", "ClientWindowWidth", "800").unwrap();
+        settings.set("General", "ClientWindowHeight", "600").unwrap();
+        let conta = AccountClientOverrides {
+            fullscreen: Some(false),
+            maximized: true,
+            ..AccountClientOverrides::default()
+        };
+        let o = windows_client_overrides(&settings, true, LaunchClientProfile::Normal, Some(&conta));
+        assert!(o.maximized);
+        assert_eq!(o.fullscreen, Some(false));
+        assert_eq!(o.window_size, None);
+        assert!(o.from_account.window);
+    }
+
     /// Uma conta com tudo: exceção ligada, FPS, volume, qualidade, tela cheia,
     /// janela própria e minimizar.
     fn every_exception() -> HashMap<String, String> {
@@ -2855,25 +4186,109 @@ mod launch_shared_helper_tests {
         ])
     }
 
-    /// Build grátis (13/11/2026): exceções por conta são PRO. Valem só as
-    /// configurações globais, com qualquer licença, e a conta entra na grade.
+    /// Grátis desde 05/12/2026 (era PRO): sem licença nenhuma, em qualquer
+    /// build, as exceções gravadas na conta valem e a conta com janela própria
+    /// fica fora da grade. Nada é reescrito.
     #[test]
-    fn the_free_build_never_applies_account_exceptions() {
+    fn account_exceptions_apply_without_a_license() {
         let fields = every_exception();
-        for forced in [Some(true), Some(false), None] {
+        let by_user: HashMap<i64, HashMap<String, String>> =
+            [(1_i64, fields.clone())].into_iter().collect();
+        for forced in [Some(false), Some(true), None] {
             crate::license::set_test_pro(forced);
-            assert_eq!(account_client_overrides(&fields), None);
-            assert!(!account_keeps_own_window(&fields));
-            let by_user: HashMap<i64, HashMap<String, String>> =
-                [(1_i64, fields.clone())].into_iter().collect();
-            assert!(pids_keeping_own_window(&[(1, 100)], &by_user).is_empty());
+            let o = account_client_overrides(&fields).expect("no licence needed");
+            assert_eq!(o.max_fps, Some(240));
+            assert_eq!(o.start_minimized, Some(true));
+            assert_eq!(o.fast_flags, Some(AccountFastFlags::Off));
+            assert!(account_keeps_own_window(&fields));
+            assert_eq!(
+                pids_keeping_own_window(&[(1, 100)], &by_user),
+                [100_u32].into_iter().collect()
+            );
         }
         crate::license::set_test_pro(None);
-        // Nada é apagado nem reescrito: só não é aplicado.
         assert_eq!(fields, every_exception());
     }
 
     // ---- FastFlags por conta (13/11/2026) -------------------------------------
+
+    #[test]
+    fn account_fast_flags_follow_the_global_profile_by_default() {
+        crate::license::set_test_pro(Some(true));
+        // Modo ausente ou `global`: o JSON guardado não vale (dá para deixar
+        // uma configuração guardada sem ela vazar para o launch).
+        for mode in [None, Some("global"), Some("nonsense")] {
+            let mut pares = vec![
+                ("ClientOverridesEnabled", "true"),
+                ("ClientOverrideMaxFPS", "240"),
+                ("ClientOverrideFastFlags", r#"{"FFlagDebugSkyGray": "True"}"#),
+            ];
+            if let Some(mode) = mode {
+                pares.push(("ClientOverrideFastFlagsMode", mode));
+            }
+            let o = account_client_overrides(&campos(&pares)).expect("FPS");
+            assert_eq!(o.fast_flags, None, "{mode:?}");
+        }
+        crate::license::set_test_pro(None);
+    }
+
+    #[test]
+    fn account_fast_flags_can_be_turned_off_for_one_account() {
+        crate::license::set_test_pro(Some(true));
+        let o = account_client_overrides(&campos(&[
+            ("ClientOverridesEnabled", "true"),
+            ("ClientOverrideFastFlagsMode", "off"),
+        ]))
+        .expect("off sozinho já é exceção");
+        assert_eq!(o.fast_flags, Some(AccountFastFlags::Off));
+        crate::license::set_test_pro(None);
+    }
+
+    #[test]
+    fn account_fast_flags_read_the_custom_json() {
+        crate::license::set_test_pro(Some(true));
+        let o = account_client_overrides(&campos(&[
+            ("ClientOverridesEnabled", "true"),
+            ("ClientOverrideFastFlagsMode", "Custom"),
+            ("ClientOverrideFastFlags", r#"{"FFlagDebugSkyGray": "True", "NotAFlag": 1}"#),
+        ]))
+        .expect("custom");
+        let Some(AccountFastFlags::Custom(map)) = o.fast_flags else {
+            panic!("custom esperado: {:?}", o.fast_flags);
+        };
+        // A lista do Roblox é aplicada no launch (Windows), não aqui.
+        assert_eq!(map.len(), 2);
+        assert_eq!(map["FFlagDebugSkyGray"], "True");
+        crate::license::set_test_pro(None);
+    }
+
+    #[test]
+    fn broken_or_empty_custom_fast_flags_follow_the_global_profile() {
+        crate::license::set_test_pro(Some(true));
+        for raw in ["", "   ", "{", "[1,2]", "\"x\"", "{}"] {
+            let fields = campos(&[
+                ("ClientOverridesEnabled", "true"),
+                ("ClientOverrideFastFlagsMode", "custom"),
+                ("ClientOverrideFastFlags", raw),
+            ]);
+            // Regra nº 1: JSON quebrado não trava o launch, só não vale (sem FastFlags da
+            // conta, vale o perfil global); o log do launch pode dizer por quê.
+            let overrides = account_client_overrides(&fields);
+            assert!(overrides.as_ref().map_or(true, |o| o.fast_flags.is_none()), "{raw:?}: {overrides:?}");
+        }
+        crate::license::set_test_pro(None);
+    }
+
+    #[test]
+    fn account_fast_flags_need_the_exception_switch() {
+        crate::license::set_test_pro(Some(true));
+        let fields = campos(&[
+            ("ClientOverrideFastFlagsMode", "off"),
+            ("ClientOverrideFastFlags", r#"{"FFlagDebugSkyGray": "True"}"#),
+        ]);
+        assert_eq!(account_client_overrides(&fields), None);
+        crate::license::set_test_pro(None);
+    }
 
     #[cfg(target_os = "windows")]
     fn global_fast_flags(settings: &SettingsStore, json: &str) {
@@ -3305,6 +4720,34 @@ mod launch_shared_helper_tests {
         assert!(store.get_all().unwrap().is_empty());
     }
 
+    /// Regra nº 1 (auditoria, 05/12/2026): com o disco sem gravar, o primeiro
+    /// launch de uma conta sem id era recusado — e todos os seguintes. Agora
+    /// segue com o id, avisa no log do launch e reusa o mesmo id depois.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_disk_that_cannot_save_the_tracker_id_never_refuses_the_launch() {
+        crypto::init();
+        let nanos = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos();
+        let path = std::env::temp_dir().join(format!("ram-lshared-btid-disk-{nanos}.json"));
+        let store = AccountStore::new(path.clone());
+        store.add(data::accounts::Account::new("TOK".into(), "u".into(), 77)).unwrap();
+        let temp = path.with_extension("json.tmp");
+        std::fs::create_dir(&temp).unwrap();
+
+        let first = get_or_create_browser_tracker_id(&store, 77).expect("the launch goes on");
+        assert!(!first.is_empty());
+        assert_eq!(get_or_create_browser_tracker_id(&store, 77).unwrap(), first, "same id next time");
+        let warned = crate::log_msg::launch_log_since(None)
+            .into_iter()
+            .any(|line| line.user_id == Some(77) && line.level == "warn");
+        assert!(warned, "the launch log says the id could not be saved");
+
+        std::fs::remove_dir(&temp).unwrap();
+        for extra in ["json", "key", "json.1"] {
+            let _ = std::fs::remove_file(path.with_extension(extra));
+        }
+    }
+
     #[test]
     fn save_browser_tracker_id_is_a_no_op_for_a_missing_account() {
         let store = temp_accounts("btid-save-missing");
@@ -3641,6 +5084,197 @@ mod launch_shared_helper_tests {
         let started = std::time::Instant::now();
         apply_windows_post_launch_profile(None, &settings, LaunchClientProfile::Normal, 0).await;
         assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn a_client_reopened_by_the_installer_gets_the_launch_profile_cap() {
+        let settings = temp_settings("reclaim-profile");
+        settings.set("General", "BottingUseSharedClientProfile", "false").unwrap();
+        // The account launched as an Auto Rejoin bot; the installer later reopens it under a new PID.
+        platform::windows::remember_account_launch_profile(910_001, LaunchClientProfile::BottingBot);
+        let new_pid = 4_000_123;
+        assert_eq!(platform::windows::launch_profile_of(new_pid), None);
+        apply_profile_to_reclaimed_client(None, &settings, 910_001, new_pid).await;
+        assert_eq!(
+            platform::windows::launch_profile_of(new_pid),
+            Some(LaunchClientProfile::BottingBot)
+        );
+        // An account never launched here falls back to the Normal profile.
+        apply_profile_to_reclaimed_client(None, &settings, 910_002, new_pid + 1).await;
+        assert_eq!(
+            platform::windows::launch_profile_of(new_pid + 1),
+            Some(LaunchClientProfile::Normal)
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn a_reopened_client_after_an_app_restart_gets_its_own_profile() {
+        let settings = temp_settings("reclaim-restart");
+        settings.set("General", "BottingUseSharedClientProfile", "false").unwrap();
+        // Auto Rejoin bot and player launched before the restart; a third account has no role (Normal launch).
+        platform::windows::remember_account_launch_profile(910_101, LaunchClientProfile::BottingBot);
+        platform::windows::remember_account_launch_profile(910_102, LaunchClientProfile::BottingPlayer);
+        platform::windows::remember_account_launch_profile(910_103, LaunchClientProfile::Normal);
+        platform::windows::simulate_app_restart_for_launch_profiles();
+        let pid = 4_100_000;
+        for (offset, user_id) in [(0, 910_101), (1, 910_102), (2, 910_103), (3, 910_104)] {
+            apply_profile_to_reclaimed_client(None, &settings, user_id, pid + offset).await;
+        }
+        let got = |offset| platform::windows::launch_profile_of(pid + offset);
+        assert_eq!(got(0), Some(LaunchClientProfile::BottingBot), "bot lost its profile after the restart");
+        assert_eq!(got(1), Some(LaunchClientProfile::BottingPlayer), "player lost its profile after the restart");
+        // No Auto Rejoin role / never launched here: Normal.
+        assert_eq!(got(2), Some(LaunchClientProfile::Normal));
+        assert_eq!(got(3), Some(LaunchClientProfile::Normal));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn deleting_an_account_removes_its_saved_launch_profile() {
+        let settings = temp_settings("forget-profile");
+        settings.set("General", "BottingUseSharedClientProfile", "false").unwrap();
+        for id in [910_201, 910_202, 910_203] {
+            platform::windows::remember_account_launch_profile(id, LaunchClientProfile::BottingBot);
+        }
+        // One account deleted, then two at once (bulk delete); 910_203 stays.
+        platform::windows::forget_account_launch_profiles(&[910_201]);
+        platform::windows::forget_account_launch_profiles(&[910_202, 910_999]);
+        platform::windows::simulate_app_restart_for_launch_profiles();
+        assert_eq!(platform::windows::account_launch_profile(910_201), None, "single delete left its profile in the file");
+        assert_eq!(platform::windows::account_launch_profile(910_202), None, "bulk delete left its profile in the file");
+        assert_eq!(
+            platform::windows::account_launch_profile(910_203),
+            Some(LaunchClientProfile::BottingBot),
+            "another account's profile must stay"
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_failed_cpu_cap_shows_in_the_launch_log() {
+        report_optimization_failure(None, 4_000_777, "Access is denied");
+        let lines = log_msg::launch_log_since(None);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.level == "warn" && l.message.contains("4000777") && l.message.contains("Access is denied")),
+            "no warn line in the launch log: {lines:?}"
+        );
+    }
+
+    // ---- the launch log tells what the settings patch did ------------------
+
+    #[cfg(target_os = "windows")]
+    fn overrides_with_flags(tag: &str, json: &str) -> WindowsClientOverrides {
+        let settings = temp_settings(tag);
+        settings.set("Optimization", "NormalEnableFastFlags", "true").unwrap();
+        settings.set("Optimization", "NormalFastFlagsJson", json).unwrap();
+        windows_client_overrides(&settings, true, LaunchClientProfile::Normal, None)
+    }
+
+    #[cfg(target_os = "windows")]
+    fn log_of(user_id: i64) -> Vec<(String, String)> {
+        log_msg::launch_log_since(None)
+            .into_iter()
+            .filter(|l| l.user_id == Some(user_id))
+            .map(|l| (l.level, l.message))
+            .collect()
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn the_launch_log_lists_ignored_fast_flags() {
+        let overrides = overrides_with_flags(
+            "ignored-flags",
+            r#"{"FFlagDebugSkyGray":"True","DFIntTaskSchedulerTargetFps":30}"#,
+        );
+        assert_eq!(overrides.fast_flags.as_ref().map(|f| f.len()), Some(1));
+        let notes = client_settings_notes(&overrides, &platform::windows::AppliedClientSettings::default());
+        record_client_settings_notes(Some(930_001), &notes);
+        let log = log_of(930_001);
+        assert!(
+            log.iter().any(|(level, msg)| level == "warn"
+                && msg.contains("DFIntTaskSchedulerTargetFps")
+                && msg.contains("not on its allowed list")),
+            "the ignored flag is not named in the launch log: {log:?}"
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_broken_entry_is_listed_in_the_launch_log_and_the_rest_still_applies() {
+        let overrides = overrides_with_flags(
+            "broken-entry",
+            r#"{"FFlagDebugSkyGray":"True","FIntDebugForceMSAASamples": tru,"DFFlagDisableDPIScale":"True"}"#,
+        );
+        assert_eq!(overrides.fast_flags.as_ref().map(|f| f.len()), Some(2), "the two good flags apply");
+        let notes = client_settings_notes(&overrides, &platform::windows::AppliedClientSettings::default());
+        record_client_settings_notes(Some(930_005), &notes);
+        let log = log_of(930_005);
+        assert!(
+            log.iter().any(|(level, msg)| level == "warn"
+                && msg.contains("FIntDebugForceMSAASamples")
+                && msg.contains("not a string, number or true/false")),
+            "the broken entry is not named in the launch log: {log:?}"
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn the_launch_log_names_the_client_settings_file_written() {
+        let overrides = overrides_with_flags(
+            "file-written",
+            r#"{"FFlagDebugSkyGray":"True","DFFlagDisableDPIScale":"True"}"#,
+        );
+        let applied = platform::windows::AppliedClientSettings {
+            json_written: Some(std::path::PathBuf::from("C:/Roblox/ClientSettings/ClientAppSettings.json")),
+            ..Default::default()
+        };
+        let notes = client_settings_notes(&overrides, &applied);
+        record_client_settings_notes(Some(930_002), &notes);
+        let log = log_of(930_002);
+        assert!(
+            log.iter().any(|(level, msg)| level == "info"
+                && msg.contains("ClientAppSettings.json")
+                && msg.contains("2 FastFlags applied")),
+            "the written file is not in the launch log: {log:?}"
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_missing_global_basic_settings_is_reported_not_silent() {
+        let overrides = WindowsClientOverrides { graphics: Some(GraphicsQuality::Level(3)), ..Default::default() };
+        for status in [platform::windows::XmlStatus::Missing, platform::windows::XmlStatus::NoSection] {
+            let applied = platform::windows::AppliedClientSettings { xml: status, ..Default::default() };
+            let notes = client_settings_notes(&overrides, &applied);
+            assert!(notes.contains(&ClientSettingsNote::GraphicsFileMissing), "{status:?}: {notes:?}");
+        }
+        let notes = client_settings_notes(
+            &overrides,
+            &platform::windows::AppliedClientSettings { xml: platform::windows::XmlStatus::Written, ..Default::default() },
+        );
+        assert!(notes.contains(&ClientSettingsNote::GraphicsWritten(3)), "{notes:?}");
+        assert!(!notes.contains(&ClientSettingsNote::GraphicsFileMissing));
+        record_client_settings_notes(Some(930_003), &[ClientSettingsNote::GraphicsFileMissing]);
+        assert!(log_of(930_003).iter().any(|(level, msg)| level == "warn"
+            && msg.contains("GlobalBasicSettings_13.xml not found; Roblox creates it after the first close")));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn the_web_server_launch_reports_a_settings_error() {
+        let window = ResolvedClientWindow {
+            settings_error: Some("denied by the disk".into()),
+            notes: vec![ClientSettingsNote::RobloxPlayerFallback],
+            ..Default::default()
+        };
+        report_web_launch_settings(930_004, &window);
+        let log = log_of(930_004);
+        assert!(log.iter().any(|(level, msg)| level == "warn" && msg.contains("denied by the disk")), "{log:?}");
+        assert!(log.iter().any(|(level, msg)| level == "warn" && msg.contains("its own handler")), "{log:?}");
     }
 
     // ---- botting status payload --------------------------------------------
@@ -4025,8 +5659,66 @@ mod client_window_plan_tests {
     }
 
     // ── quem fica fora da grade ─────────────────────────────────────────────
-    // Janela própria vem da exceção da conta, que é PRO (13/11/2026): sem a
-    // licença ninguém fica fora (`launch_shared_helper_tests`).
+    // Janela própria vem da exceção da conta (grátis desde 05/12/2026).
+
+    fn campos(pares: &[(&str, &str)]) -> HashMap<String, String> {
+        pares.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    #[test]
+    fn an_account_window_size_exception_keeps_its_own_window() {
+        crate::license::set_test_pro(Some(true));
+        assert!(account_keeps_own_window(&campos(&[
+            ("ClientOverridesEnabled", "true"),
+            ("ClientOverrideWindowWidth", "1000"),
+            ("ClientOverrideWindowHeight", "1000"),
+        ])));
+    }
+
+    #[test]
+    fn an_account_fullscreen_exception_keeps_its_own_window() {
+        crate::license::set_test_pro(Some(true));
+        assert!(account_keeps_own_window(&campos(&[
+            ("ClientOverridesEnabled", "true"),
+            ("ClientOverrideFullscreen", "true"),
+        ])));
+    }
+
+    #[test]
+    fn an_exception_that_does_not_touch_the_window_joins_the_grid() {
+        crate::license::set_test_pro(Some(true));
+        assert!(!account_keeps_own_window(&campos(&[
+            ("ClientOverridesEnabled", "true"),
+            ("ClientOverrideMaxFPS", "240"),
+        ])));
+        // Exceção desligada não vale, nem para a janela.
+        assert!(!account_keeps_own_window(&campos(&[
+            ("ClientOverridesEnabled", "false"),
+            ("ClientOverrideWindowWidth", "1000"),
+            ("ClientOverrideWindowHeight", "1000"),
+        ])));
+        assert!(!account_keeps_own_window(&HashMap::new()));
+    }
+
+    #[test]
+    fn only_the_pids_of_accounts_with_their_own_window_are_excluded() {
+        crate::license::set_test_pro(Some(true));
+        let mut fields = HashMap::new();
+        fields.insert(
+            1_i64,
+            campos(&[
+                ("ClientOverridesEnabled", "true"),
+                ("ClientOverrideWindowWidth", "1000"),
+                ("ClientOverrideWindowHeight", "1000"),
+            ]),
+        );
+        fields.insert(2_i64, campos(&[]));
+        // A conta 3 está rastreada mas não existe mais na lista: entra na grade.
+        let tracked = [(1_i64, 100_u32), (2, 200), (3, 300)];
+
+        let excluded = pids_keeping_own_window(&tracked, &fields);
+        assert_eq!(excluded, [100_u32].into_iter().collect());
+    }
 
     // ── configuração da grade ───────────────────────────────────────────────
 
@@ -4066,8 +5758,17 @@ mod client_window_plan_tests {
                 borderless: true,
                 auto_fit: false,
                 align: platform::windows::GridAlign::Start,
+                cover_taskbar: false,
+                keep_landscape: false,
             }
         );
+        // Cobrir a barra de tarefas (lote RAM+, onda 2): desligado até ligar.
+        settings.set("General", "GridCoverTaskbar", "true").unwrap();
+        assert!(grid_window_style(&settings).cover_taskbar);
+        // Manter deitadas (item 7 da referência): desligado até ligar.
+        assert!(!grid_window_style(&settings).keep_landscape);
+        settings.set("General", "GridKeepLandscape", "true").unwrap();
+        assert!(grid_window_style(&settings).keep_landscape);
     }
 
     /// Pedido do dono (14/11/2026): a grade começa no canto de cima à esquerda
@@ -4240,6 +5941,112 @@ mod launch_anyway_tests {
         assert!(answer_launch_anyway(true));
         assert!(wait_launch_anyway_answer(new, std::time::Duration::from_secs(1)).await);
     }
+
+    #[tokio::test]
+    async fn a_refused_phone_yes_hands_the_question_to_the_pc_instead_of_cancelling() {
+        let _serial = SERIAL.lock().await;
+        let mut rx = register_launch_anyway_question_for(QuestionOwner::Remote(31), "admin");
+        let (id, _) = pending_remote_anyway(31).unwrap();
+        let (kind, _) = hand_question_to_pc(31, id).expect("the question moves to the PC");
+        assert_eq!(kind, "admin");
+        // Segue aberta (nao foi cancelada) e o celular nao a alcanca mais.
+        assert!(rx.try_recv().is_err());
+        assert_eq!(pending_remote_anyway(31), None);
+        assert!(!answer_remote_anyway(31, id, true));
+        // Quem decide e o dono, na tela do PC.
+        assert!(answer_launch_anyway(true));
+        assert!(wait_launch_anyway_answer(rx, std::time::Duration::from_secs(1)).await);
+    }
+
+    #[tokio::test]
+    async fn a_handed_over_question_never_replaces_one_the_pc_already_shows() {
+        let _serial = SERIAL.lock().await;
+        let pc = register_launch_anyway_question();
+        let _phone = register_launch_anyway_question_for(QuestionOwner::Remote(32), "admin");
+        let (id, _) = pending_remote_anyway(32).unwrap();
+        assert!(hand_question_to_pc(32, id).is_none());
+        assert!(answer_launch_anyway(true));
+        assert!(wait_launch_anyway_answer(pc, std::time::Duration::from_secs(1)).await);
+    }
+
+    // Auditoria 09/12/2026, A1: cada pergunta tem dono.
+
+    #[tokio::test]
+    async fn the_phone_cannot_answer_a_launch_anyway_raised_by_the_pc() {
+        let _serial = SERIAL.lock().await;
+        let rx = register_launch_anyway_question();
+        // O celular tenta pelo lote dele, com qualquer número: nada chega à pergunta do PC.
+        for id in 0..5 {
+            assert!(!answer_remote_anyway(7, id, true));
+        }
+        assert!(!answer_launch_anyway_for(QuestionOwner::Remote(7), true));
+        assert_eq!(pending_remote_anyway(7), None);
+        // A pergunta do PC segue de pé e só a tela dele a responde.
+        assert!(answer_launch_anyway(true));
+        assert!(wait_launch_anyway_answer(rx, std::time::Duration::from_secs(1)).await);
+    }
+
+    #[tokio::test]
+    async fn a_phone_launch_never_cancels_the_pc_question() {
+        let _serial = SERIAL.lock().await;
+        let pc = register_launch_anyway_question();
+        let phone = register_launch_anyway_question_for(QuestionOwner::Remote(9), "admin");
+        let other_phone = register_launch_anyway_question_for(QuestionOwner::Remote(10), "admin");
+        assert!(pending_remote_anyway(9).is_some() && pending_remote_anyway(10).is_some());
+        // A do PC ainda espera a pessoa (um "não" automático seria cancelar).
+        assert!(answer_launch_anyway(true));
+        assert!(wait_launch_anyway_answer(pc, std::time::Duration::from_secs(1)).await);
+        // Um celular novo no mesmo lote só substitui a do mesmo dono.
+        let again = register_launch_anyway_question_for(QuestionOwner::Remote(9), "admin");
+        assert!(!wait_launch_anyway_answer(phone, std::time::Duration::from_secs(1)).await);
+        // Outro celular não é cancelado por ele.
+        assert!(pending_remote_anyway(10).is_some());
+        drop(other_phone);
+        let (id, _) = pending_remote_anyway(9).unwrap();
+        assert!(answer_remote_anyway(9, id, true));
+        assert!(wait_launch_anyway_answer(again, std::time::Duration::from_secs(1)).await);
+    }
+
+    #[tokio::test]
+    async fn the_phone_answers_only_the_question_number_it_was_shown() {
+        let _serial = SERIAL.lock().await;
+        let first = register_launch_anyway_question_for(QuestionOwner::Remote(3), "admin");
+        let (old_id, _) = pending_remote_anyway(3).unwrap();
+        let second = register_launch_anyway_question_for(QuestionOwner::Remote(3), "program");
+        assert!(!wait_launch_anyway_answer(first, std::time::Duration::from_secs(1)).await);
+        // Resposta atrasada à pergunta velha não vale para a nova.
+        assert!(!answer_remote_anyway(3, old_id, true));
+        let (new_id, kind) = pending_remote_anyway(3).unwrap();
+        assert_eq!(kind, "program");
+        assert!(answer_remote_anyway(3, new_id, false));
+        assert!(!wait_launch_anyway_answer(second, std::time::Duration::from_secs(1)).await);
+        assert_eq!(pending_remote_anyway(3), None, "answered: no question left");
+    }
+
+    #[test]
+    fn the_phone_question_waits_60_seconds_and_the_pc_one_120() {
+        assert_eq!(QuestionOwner::Remote(1).wait(), std::time::Duration::from_secs(60));
+        assert_eq!(QuestionOwner::Pc.wait(), LAUNCH_ANYWAY_WAIT);
+        assert_eq!(QuestionOwner::of_request(true, 5), QuestionOwner::Remote(5));
+        assert_eq!(QuestionOwner::of_request(false, 5), QuestionOwner::Pc);
+    }
+
+    #[tokio::test]
+    async fn the_phone_question_with_no_answer_expires_as_a_no() {
+        let _serial = SERIAL.lock().await;
+        let rx = register_launch_anyway_question_for(QuestionOwner::Remote(4), "admin");
+        assert!(!wait_launch_anyway_answer(rx, std::time::Duration::from_millis(50)).await);
+        assert_eq!(pending_remote_anyway(4), None, "an expired question is not offered to the phone");
+    }
+
+    #[test]
+    fn a_launch_from_the_phone_never_raises_a_question_on_the_pc_screen() {
+        let src = include_str!("launch.rs");
+        let production = src;
+        // O aviso "ligar o Multi Roblox?" e o "outra versão aberta?" não são feitos pelo celular.
+        assert!(production.contains("if remote_launch_batch().is_none() {"));
+        assert!(production.contains("request.remote || !ask_version_conflict("));
+    }
 }
 
 #[cfg(test)]
@@ -4350,20 +6157,41 @@ mod outdated_version_choice_tests {
         assert_eq!(batch_answer(first, "LIVE:version-batch-answer-other"), None);
     }
 
-    /// Ressalva da auditoria (02/12/2026): uma build que o Roblox passa a recusar fazia a reconexão (sem teto de
-    /// tentativas) reabrir a build velha para sempre. Depois de `OLD_BUILD_RECONNECT_TRIES` tentativas sem voltar ao
-    /// jogo, a próxima da mesma queda abre a atual, com aviso no log; a queda seguinte (tentativa 1) volta à antiga.
+    /// Dono, 06/12/2026 (final): depois de "Open the old version anyway", Auto Rejoin e reconexão entram exatamente
+    /// na versão escolhida, em toda tentativa, até o app fechar — nunca perguntam e nunca passam para a atual (o teto
+    /// de 3 tentativas de 02/12 saiu).
     #[test]
-    fn a_reconnect_that_keeps_failing_on_the_old_build_opens_the_current_one() {
-        for attempt in 1..=OLD_BUILD_RECONNECT_TRIES {
-            let prompt = OutdatedPrompt::Unattended { can_ask: true, attempt };
-            assert_eq!(decide_outdated(false, prompt, OLD, None), OutdatedDecision::OpenConfirmed, "attempt {attempt}");
+    fn open_old_anyway_holds_for_every_background_relaunch() {
+        for can_ask in [false, true] {
+            for attempt in [1, 3, 4, 100] {
+                let prompt = OutdatedPrompt::Unattended { can_ask, attempt };
+                assert_eq!(
+                    decide_outdated(false, prompt, OLD, None),
+                    OutdatedDecision::OpenConfirmed,
+                    "can_ask {can_ask} attempt {attempt}"
+                );
+                assert_eq!(decide_outdated(false, prompt, CURRENT, None), OutdatedDecision::CurrentAnswered);
+                assert_eq!(decide_outdated(true, prompt, OLD, None), OutdatedDecision::OpenKept);
+            }
         }
-        let next = OutdatedPrompt::Unattended { can_ask: true, attempt: OLD_BUILD_RECONNECT_TRIES + 1 };
-        assert_eq!(decide_outdated(false, next, OLD, None), OutdatedDecision::OldKeepsFailing);
-        // Só a build velha lembrada: a atual não tem para onde cair, e "Keep" é escolha de propósito.
-        assert_eq!(decide_outdated(false, next, CURRENT, None), OutdatedDecision::CurrentAnswered);
-        assert_eq!(decide_outdated(true, next, OLD, None), OutdatedDecision::OpenKept);
+    }
+
+    /// Quem abre como: o clique (launch avulso, lote) é manual; reconexão e Auto Rejoin são automáticos (o preset
+    /// agendado tem a trava dele em launch_preset_runs.rs). Nenhum caminho resolve a pasta por conta própria.
+    #[test]
+    fn each_path_says_whether_it_is_manual() {
+        let botting = include_str!("botting.rs");
+        let cycle = botting.split("async fn launch_account_for_cycle(").nth(1).expect("launch_account_for_cycle");
+        assert!(cycle.contains("OutdatedPrompt::Unattended { can_ask: false, attempt: 1 }"));
+        let reconnect = include_str!("reconnect.rs");
+        let attempt = reconnect.split("async fn run_reconnect_attempt(").nth(1).expect("run_reconnect_attempt");
+        assert!(attempt.contains("OutdatedPrompt::Unattended { can_ask: true, attempt }"));
+        let launch = include_str!("launch.rs");
+        let single = launch.split("async fn launch_roblox(").nth(1).expect("launch_roblox");
+        assert!(single.contains("batch: next_launch_batch(),"));
+        assert!(single.contains("request.outdated_prompt(),"));
+        let queue = launch.split("async fn run_launch_queue_windows(").nth(1).expect("queue");
+        assert!(queue.contains("request.outdated_prompt()"));
     }
 
     /// Duas aberturas da mesma versão velha ao mesmo tempo (a fila de uma conta e a reconexão de outra, 02/12/2026):
@@ -4507,9 +6335,46 @@ mod moderated_ticket_tests {
         crate::api::auth::account_moderated_error(RAW)
     }
 
+    fn status(state: ModerationState) -> ModerationStatus {
+        ModerationStatus { state, until: None, note: None, punishment: None }
+    }
+
+    /// Bug (04/12/2026): a captcha lock ("confirm you're human") also answers
+    /// 403 "User is moderated". Before Roblox's real state is known, the ticket
+    /// error must not be called a ban.
+    #[test]
+    fn a_locked_account_is_told_it_is_not_a_ban() {
+        let locked = status(ModerationState::Locked);
+        let lines = auth_ticket_failure_lines(&moderated(), Some(&locked));
+        let first = lines[0].2.render();
+        assert!(first.contains("Not a ban") && first.contains("human"), "{first}");
+        assert!(!first.contains("banned or restricted"), "{first}");
+        assert!(matches!(auth_ticket_webhook_reason(&moderated(), Some(&locked)), WebhookReason::AuthTicketFailed));
+    }
+
+    #[test]
+    fn an_unknown_state_is_not_called_a_ban_either() {
+        let lines = auth_ticket_failure_lines(&moderated(), None);
+        let first = lines[0].2.render();
+        assert!(first.contains("locked") && first.contains("banned"), "{first}");
+        assert!(!first.starts_with("Roblox says this account is banned or restricted"), "{first}");
+        assert!(matches!(auth_ticket_webhook_reason(&moderated(), None), WebhookReason::AuthTicketFailed));
+    }
+
+    /// The move to `moderadas` only happens once Roblox's real state is read
+    /// (`fetch_moderation`, any moderation but clean): the ticket paths never
+    /// move the account on the error text alone.
+    #[test]
+    fn the_ticket_paths_never_move_the_account_on_the_error_text() {
+        let source = include_str!("launch.rs");
+        assert_eq!(source.matches("mark_account_moderated(").count(), 0);
+        assert!(!source.contains("is_moderated_error(&e)"));
+    }
+
     #[test]
     fn a_moderated_ticket_logs_a_plain_sentence_and_keeps_roblox_text_apart() {
-        let lines = auth_ticket_failure_lines(&moderated());
+        let banned = status(ModerationState::Banned);
+        let lines = auth_ticket_failure_lines(&moderated(), Some(&banned));
         assert_eq!(lines.len(), 2);
         let (level, step, first) = &lines[0];
         assert_eq!((*level, *step), ("error", "moderated"));
@@ -4525,7 +6390,7 @@ mod moderated_ticket_tests {
 
     #[test]
     fn any_other_ticket_failure_keeps_the_single_raw_line() {
-        let lines = auth_ticket_failure_lines("Failed to get authentication ticket (status 500): boom");
+        let lines = auth_ticket_failure_lines("Failed to get authentication ticket (status 500): boom", None);
         assert_eq!(lines.len(), 1);
         assert_eq!((lines[0].0, lines[0].1), ("error", "auth"));
         assert!(lines[0].2.render().contains("status 500"));
@@ -4533,9 +6398,10 @@ mod moderated_ticket_tests {
 
     #[test]
     fn the_discord_alert_says_banned_for_a_moderated_ticket_only() {
-        assert!(matches!(auth_ticket_webhook_reason(&moderated()), WebhookReason::Banned));
+        let banned = status(ModerationState::Banned);
+        assert!(matches!(auth_ticket_webhook_reason(&moderated(), Some(&banned)), WebhookReason::Banned));
         assert!(matches!(
-            auth_ticket_webhook_reason("Failed to get authentication ticket (status 500): "),
+            auth_ticket_webhook_reason("Failed to get authentication ticket (status 500): ", Some(&banned)),
             WebhookReason::AuthTicketFailed
         ));
     }
@@ -4565,9 +6431,23 @@ mod moderated_ticket_tests {
     #[test]
     fn both_windows_ticket_paths_use_the_plain_handling() {
         let source = include_str!("launch.rs");
-        assert_eq!(source.matches("auth_ticket_failure_lines(&e)").count(), 2);
-        assert_eq!(source.matches("auth_ticket_webhook_reason(&e)").count(), 2);
+        assert_eq!(source.matches("auth_ticket_failure_lines(&e, ").count(), 2);
+        assert_eq!(source.matches("auth_ticket_webhook_reason(&e, ").count(), 2);
         assert_eq!(source.matches("refresh_moderation_after_ticket_failure(").count(), 2);
+    }
+
+    /// A real ban with a cold cache must still reach Discord as "banned": the
+    /// alert of a moderated ticket is sent only after the state is read.
+    #[test]
+    fn the_moderated_ticket_alert_waits_for_the_real_state() {
+        let source = include_str!("launch.rs");
+        assert_eq!(source.matches("refresh_moderation_after_ticket_failure(&app, user_id, e.clone())").count(), 1);
+        assert_eq!(source.matches("refresh_moderation_after_ticket_failure(app, uid, e.clone())").count(), 1);
+        let shared = include_str!("launch_shared.rs");
+        let start = shared.find("pub(crate) fn refresh_moderation_after_ticket_failure(").expect("fn");
+        let body = &shared[start..start + shared[start..].find("\n}\n").expect("end")];
+        assert!(body.contains("auth_ticket_webhook_reason(&error, known.as_ref())"), "{body}");
+        assert!(body.contains("WebhookEventKind::LaunchFailed"), "{body}");
     }
 }
 
@@ -4727,7 +6607,7 @@ pub(crate) fn spawn_playability_note(app: &tauri::AppHandle, store: &AccountStor
         let Ok(universe_id) = api::roblox::get_universe_of_place(place_id).await else { return };
         let url = format!("{}/v1/games/multiget-playability-status?universeIds={universe_id}", api::endpoints::host("games"));
         let client = api::http_client::client();
-        let Ok(response) = client.get(url).header("Cookie", format!(".ROBLOSECURITY={cookie}")).send().await else { return };
+        let Ok(response) = api::http_client::send(client.get(url).header("Cookie", format!(".ROBLOSECURITY={cookie}"))).await else { return };
         if !response.status().is_success() {
             return;
         }
@@ -4792,5 +6672,258 @@ mod playability_note_tests {
         assert!(body.contains("tauri::async_runtime::spawn("), "runs beside the launch");
         assert!(!body.contains("run_with_session_retry") && !body.contains("refresh_account_session"), "never refreshes the session");
         assert!(!body.contains("return Err"), "only informs");
+    }
+}
+
+// Item 17 (dono, 06/12): as duas perguntas da atualização do Roblox e a vigia
+// da build velha (docs/features/launch.md, "Atualizar o Roblox?").
+#[cfg(all(test, target_os = "windows"))]
+mod old_build_watch_tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// O corpo de uma função deste arquivo, sem comentários.
+    fn body_of(signature: &str) -> String {
+        let source = include_str!("launch_shared.rs");
+        let production = source.split("mod old_build_watch_tests {").next().unwrap();
+        let start = production.find(signature).unwrap_or_else(|| panic!("{signature}"));
+        let rest = &production[start..];
+        let end = rest.find("\n}\n").unwrap_or(rest.len());
+        rest[..end]
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn launch_body(signature: &str) -> String {
+        let source = include_str!("launch.rs");
+        let start = source.find(signature).unwrap_or_else(|| panic!("{signature}"));
+        let rest = &source[start..];
+        let end = rest.find("\n}\n").unwrap_or(rest.len());
+        rest[..end].to_string()
+    }
+
+    /// Dono, 06/12/2026 (final): depois de "Open the old version anyway" o item 17 nunca pergunta nem troca a build
+    /// em relançamento de fundo (Auto Rejoin, reconexão, fila). A versão escolhida é do catálogo: o item 17 a ignora,
+    /// com ou sem old join, e os caminhos de fundo nunca levam a escolha de manter/perguntar.
+    #[test]
+    fn item_17_never_overrides_a_chosen_catalog_version() {
+        use platform::windows::{build_question_applies, client_source};
+        assert!(!build_question_applies(client_source(true, true)));
+        let plan = body_of("pub(crate) async fn plan_kept_build_for_account(");
+        let guard = &plan[..plan.find("keep_installed_player_exe()").expect("kept build lookup")];
+        assert!(guard.contains("has_catalog_version ||"), "a catalog version always takes today's path");
+        assert!(guard.contains("KeptBuildPlan::Today"));
+        let reconnect = include_str!("reconnect.rs");
+        assert!(reconnect.contains("LaunchBuildChoice::default()"));
+        for source in [reconnect, include_str!("botting.rs")] {
+            assert!(!source.contains("keep_installed: true"));
+            assert!(!source.contains("may_ask: true"));
+            assert!(!source.contains("plan_kept_build_for_account("));
+            assert!(!source.contains("decide_launch_build_choice("));
+        }
+    }
+
+    /// Dono, 06/12/2026: um "No" simples no "Update Roblox?" também segura a sessão inteira. Fila, Auto Rejoin e
+    /// reconexão (que levam `LaunchBuildChoice::default()`) abrem a versão instalada sem perguntar de novo; um "Yes"
+    /// depois solta. "Don't ask again" continua sendo o que guarda entre sessões.
+    /// Dono, 06/12/2026: depois de a pessoa escolher a versão, nem relançamento de fundo com outros clientes abertos
+    /// atualiza sozinho. A build talvez aposentada abre e é vigiada; se fechar antes do jogo (ou já tiver fechado),
+    /// vem o aviso do item 17, sempre, e sem resposta nada atualiza. "No" guardado também conta no fundo.
+    #[test]
+    fn a_chosen_version_never_updates_on_its_own_even_in_the_background() {
+        let plan = body_of("pub(crate) async fn plan_kept_build_for_account(");
+        assert!(plan.contains("windows::OldBuildStep::OpenOldAndWatch | windows::OldBuildStep::AskBeforeLaunch => {"));
+        assert!(!plan.contains("AskBeforeLaunch if !choice.may_ask"));
+        assert!(plan.contains("KeepInstalledRobloxBuild"), "a saved No counts in the background too");
+        let failed = &plan[plan.find("build_failed_to_start(").expect("failed branch")..];
+        let failed = &failed[..failed.find("return chosen_build_answer(").expect("asks after a failed start")];
+        assert!(failed.contains("ask_build_unsupported("));
+        assert!(!failed.contains("KeptBuildPlan::Today"));
+        let watch = body_of("async fn watch_old_build_start(");
+        assert!(!watch.contains("if may_ask"), "the notice shows in background relaunches too");
+        assert_eq!(unsupported_answer_plan(None), UnsupportedAnswer::Skip);
+    }
+
+    #[test]
+    fn a_plain_no_holds_for_every_launch_of_the_session() {
+        let background = LaunchBuildChoice::default();
+        assert!(!effective_keep_installed(background, false), "no answer yet: today's path");
+        assert!(effective_keep_installed(background, true), "after a plain No: the installed build, in the background too");
+        assert!(effective_keep_installed(LaunchBuildChoice { keep_installed: true, may_ask: true }, false));
+        assert!(platform::windows::roblox_update_answer_effect(false, false).use_old);
+        assert!(!platform::windows::roblox_update_answer_effect(false, false).set_keep_installed, "a plain No is not saved across sessions");
+        let decide = body_of("async fn decide_launch_build_choice(");
+        let short = decide.find("update_no_holds_for_session()").expect("decide reads the session No");
+        assert!(short < decide.find("roblox_client_card()").expect("card"), "the session No answers before any question");
+        assert!(decide.contains("remember_update_answer_for_session(effect.use_old);"));
+        let plan = body_of("pub(crate) async fn plan_kept_build_for_account(");
+        assert!(plan.contains("effective_keep_installed(choice, update_no_holds_for_session() || saved_keep)"));
+    }
+
+    #[tokio::test]
+    async fn early_exit_before_in_game_emits_the_notice_and_clears_the_seen_mark() {
+        let got = run_old_build_watch(|| (false, false), Duration::from_millis(5), Duration::from_secs(1)).await;
+        assert_eq!(got, OldBuildWatch::ExitedEarly);
+        let watch = body_of("async fn watch_old_build_start(");
+        let exited = &watch[watch.find("OldBuildWatch::ExitedEarly =>").expect("early exit branch")..];
+        assert!(exited.contains("mark_build_failed_to_start(version)"), "the seen mark is cleared");
+        assert!(exited.contains("ask_build_unsupported("), "the notice is shown");
+    }
+
+    #[tokio::test]
+    async fn reaching_the_game_marks_the_version_seen() {
+        let got = run_old_build_watch(|| (true, true), Duration::from_millis(5), Duration::from_secs(1)).await;
+        assert_eq!(got, OldBuildWatch::ReachedGame);
+        assert!(body_of("async fn watch_old_build_start(").contains("OldBuildWatch::ReachedGame => platform::windows::mark_build_seen_in_game(version)"));
+        // Ainda carregando no prazo: nada muda.
+        let got = run_old_build_watch(|| (false, true), Duration::from_millis(5), Duration::from_millis(30)).await;
+        assert_eq!(got, OldBuildWatch::Inconclusive);
+        assert_eq!(OLD_BUILD_WATCH_LIMIT, Duration::from_secs(90));
+    }
+
+    #[test]
+    fn notice_yes_downloads_through_the_wave_five_flow_then_joins() {
+        assert_eq!(unsupported_answer_plan(Some(true)), UnsupportedAnswer::UpdateThenJoin);
+        let download = body_of("async fn download_current_build_for_launch(");
+        assert!(download.contains("platform::windows::download_current_roblox_build()"));
+        let plan = body_of("async fn chosen_build_answer(");
+        let yes = &plan[plan.find("UnsupportedAnswer::UpdateThenJoin =>").unwrap()..];
+        let yes = &yes[..yes.find("UnsupportedAnswer::Skip").unwrap()];
+        assert!(yes.contains("download_current_build_for_launch("));
+        assert!(yes.contains("KeptBuildPlan::Today"), "then joins on the current build");
+        // Depois da vigia: baixa e a conta volta para a fila.
+        let watch = body_of("async fn watch_old_build_start(");
+        assert!(watch.contains("download_current_build_for_launch("));
+        assert!(watch.contains("requeue_for_roblox_update(user_id)"));
+    }
+
+    #[test]
+    fn notice_no_skips_only_this_account_and_logs_it() {
+        assert_eq!(unsupported_answer_plan(Some(false)), UnsupportedAnswer::Skip);
+        assert_eq!(SKIPPED_FOR_ROBLOX_UPDATE, "Skipped: this Roblox version needs an update");
+        let plan = body_of("async fn chosen_build_answer(");
+        let no = &plan[plan.find("UnsupportedAnswer::Skip =>").unwrap()..];
+        assert!(no.contains("Skipped: this Roblox version needs an update"));
+        assert!(no.contains("KeptBuildPlan::Skip"));
+        // Só esta conta: a fila marca a conta e segue (o erro é dela).
+        for function in ["async fn launch_roblox_windows(", "async fn run_launch_queue_windows("] {
+            let body = launch_body(function);
+            assert!(body.contains("KeptBuildPlan::Skip"), "{function}");
+            assert!(body.contains("SKIPPED_FOR_ROBLOX_UPDATE"), "{function}");
+        }
+    }
+
+    #[tokio::test]
+    async fn notice_no_answer_never_updates_on_its_own() {
+        // Dono, 06/12/2026: a pessoa já escolheu a versão nesta sessão; sem resposta, nada atualiza sozinho.
+        assert_eq!(unsupported_answer_plan(None), UnsupportedAnswer::Skip);
+        // Sem resposta no prazo = None.
+        let (_tx, rx) = tokio::sync::oneshot::channel::<bool>();
+        assert_eq!(wait_roblox_answer(rx, Duration::from_millis(20)).await, None);
+    }
+
+    #[tokio::test]
+    async fn no_answer_within_the_wait_updates_as_today() {
+        // A primeira pergunta: uma resposta entregue chega; uma pergunta nova
+        // fecha a anterior sem resposta (= atualiza como hoje).
+        let first = register_roblox_update_question();
+        let second = register_roblox_update_question();
+        assert_eq!(wait_roblox_answer(first, Duration::from_millis(50)).await, None);
+        assert!(answer_roblox_update_confirm(false, true));
+        assert_eq!(wait_roblox_answer(second, Duration::from_millis(50)).await, Some((false, true)));
+        assert!(!answer_roblox_update_confirm(true, false), "nothing pending");
+        let decide = body_of("async fn decide_launch_build_choice(");
+        let none = &decide[decide.find("None => {").unwrap()..];
+        assert!(none.contains("today"), "no answer keeps today's flow");
+    }
+
+    #[tokio::test]
+    async fn the_unsupported_question_delivers_one_answer() {
+        let rx = register_build_unsupported_question();
+        assert!(answer_roblox_build_unsupported(true));
+        assert_eq!(wait_roblox_answer(rx, Duration::from_millis(50)).await, Some(true));
+        assert!(!answer_roblox_build_unsupported(false));
+    }
+
+    #[test]
+    fn queue_waits_for_the_first_watch_instead_of_asking_twice() {
+        // A vigia roda dentro do launch da conta (awaited), então a próxima
+        // conta da fila só começa depois dela; e uma build que chegou ao jogo
+        // abre sem pergunta nenhuma.
+        for function in ["async fn launch_roblox_windows(", "async fn run_launch_queue_windows("] {
+            let body = launch_body(function);
+            let watch = body.find("watch_old_build_start(").unwrap_or_else(|| panic!("{function}: watch"));
+            assert!(body[watch..].contains(".await"), "{function}: the watch is awaited");
+        }
+        assert_eq!(
+            platform::windows::old_build_step(platform::windows::BuildSupport::Supported, true),
+            platform::windows::OldBuildStep::OpenOld
+        );
+    }
+
+    #[test]
+    fn without_a_click_or_a_remembered_no_nothing_is_fetched() {
+        assert!(!update_question_needs_card(false, true, false, false), "no click, no remembered No");
+        assert!(!update_question_needs_card(true, true, true, true), "auto update on");
+        assert!(!update_question_needs_card(false, false, false, true), "ask setting off");
+        assert!(update_question_needs_card(false, true, false, true));
+        assert!(update_question_needs_card(false, false, true, false), "remembered No");
+    }
+
+    #[test]
+    fn the_chosen_build_opens_when_its_installer_is_locked_or_no_client_is_open() {
+        assert_eq!(kept_installer_step(true, true, false, None), KeptInstallerStep::Open);
+        assert_eq!(kept_installer_step(false, false, false, None), KeptInstallerStep::Open);
+        assert_eq!(kept_installer_step(false, true, false, Some(true)), KeptInstallerStep::Open, "confirmed earlier this session");
+    }
+
+    #[test]
+    fn an_unlockable_installer_with_clients_open_asks_once_or_skips_in_background() {
+        assert_eq!(kept_installer_step(false, true, true, None), KeptInstallerStep::Ask);
+        assert_eq!(kept_installer_step(false, true, false, None), KeptInstallerStep::Skip, "background: nobody to answer");
+        assert_eq!(kept_installer_step(false, true, true, Some(false)), KeptInstallerStep::Skip, "asked once already");
+    }
+
+    #[test]
+    fn every_open_of_the_chosen_build_goes_through_the_installer_lock() {
+        let source = include_str!("launch_shared.rs");
+        let start = source.find("pub(crate) async fn plan_kept_build_for_account(").unwrap();
+        let end = source[start..].find("\n}\n").unwrap() + start;
+        let plan = &source[start..end];
+        assert_eq!(plan.matches("guard_kept_build_installer(app, user_id, &kept, choice.may_ask)").count(), 2);
+        assert_eq!(plan.matches("open(true)").count() + plan.matches("open(false)").count(), 2);
+    }
+
+    #[test]
+    fn the_choice_defaults_to_todays_flow() {
+        let choice = LaunchBuildChoice::default();
+        assert!(!choice.keep_installed && !choice.may_ask);
+    }
+
+    #[test]
+    fn the_update_paths_never_close_a_client_or_touch_the_channel() {
+        let source = include_str!("launch_shared.rs");
+        let start = source.find("// ── \"Atualizar o Roblox?\" (item 17").expect("block");
+        let end = source[start..].find("// ── \"Outra versão do Roblox").expect("block end") + start;
+        let code: String = source[start..end]
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        for forbidden in [
+            "set_player_channel",
+            "RobloxPlayerInstaller",
+            "roblox-player:",
+            "resume_installer",
+            "stop_installer",
+            "kill",
+            "TerminateProcess",
+            "refresh_account_session",
+            "run_with_session_retry",
+        ] {
+            assert!(!code.contains(forbidden), "{forbidden}");
+        }
     }
 }

@@ -20,13 +20,20 @@ import type { StoreValue } from "../../../store";
 const ANN = makeAccount({ UserID: 11, Username: "ann" });
 const BOB = makeAccount({ UserID: 22, Username: "bob" });
 
+// Item 22 (dono, 06/12/2026): o tour mostra o essencial, cada passo num
+// elemento de verdade (walkthroughSteps.ts). Saíram "What the account list
+// tells you", "Launching from the panel" (texto velho: o painel lateral nunca
+// foi o jeito de jogar) e "Advanced settings, with care".
 const TITLES_WITH_ACCOUNTS = [
   "Select language",
   "Start with one account",
-  "What the account list tells you",
-  "Launching from the panel",
-  "Watch running clients in the Session panel",
-  "Advanced settings, with care",
+  "Pick the accounts to play",
+  "Play opens Choose Game",
+  "Choose the game, then the server",
+  "Use less of your PC",
+  "Put the windows in a grid",
+  "Stay in game while you're away",
+  "Watch your accounts in Session",
   "All set",
 ];
 
@@ -72,7 +79,7 @@ describe("FirstRunWalkthrough — steps", () => {
     expect(screen.getByRole("dialog", { name: "First-Time Walkthrough" })).toHaveAttribute("aria-modal", "false");
   });
 
-  it("walks the seven steps in order when there are accounts", async () => {
+  it("walks the ten steps in order when there are accounts", async () => {
     open();
     const seen: string[] = [];
     for (let i = 0; i < TITLES_WITH_ACCOUNTS.length; i++) {
@@ -83,19 +90,19 @@ describe("FirstRunWalkthrough — steps", () => {
     expect(next()).toHaveTextContent("Finish");
   });
 
-  it("skips the launch panel step when there are no accounts", async () => {
+  it("keeps the same steps when there are no accounts", async () => {
     open({ accounts: [], orderedUserIds: [] });
     const seen: string[] = [];
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < TITLES_WITH_ACCOUNTS.length; i++) {
       seen.push(title().textContent ?? "");
-      if (i < 5) await userEvent.click(next());
+      if (i < TITLES_WITH_ACCOUNTS.length - 1) await userEvent.click(next());
     }
-    expect(seen).toEqual(TITLES_WITH_ACCOUNTS.filter((t) => t !== "Launching from the panel"));
+    expect(seen).toEqual(TITLES_WITH_ACCOUNTS);
   });
 
   it("counts the steps in its header", () => {
     open();
-    expect(screen.getByRole("dialog")).toHaveTextContent(/1\s*\/\s*7|1 of 7/);
+    expect(screen.getByRole("dialog")).toHaveTextContent(/1\s*\/\s*10|1 of 10/);
   });
 
   it("Back is disabled on the first step and goes back elsewhere", async () => {
@@ -174,33 +181,30 @@ describe("FirstRunWalkthrough — step actions", () => {
     expect(store.openLoginBrowser).toHaveBeenCalledTimes(1);
   });
 
-  it("the launch panel step opens the side panel and selects the first account in list order", async () => {
+  it("the pick step selects the first account in list order", async () => {
     const store = open();
-    await goTo("Launching from the panel");
-    await waitFor(() => expect(store.setSidebarOpen).toHaveBeenCalledWith(true));
-    expect(store.selectSingle).toHaveBeenCalledWith(22);
-    await userEvent.click(screen.getByRole("button", { name: /Show the launch panel/ }));
-    expect(store.setSidebarOpen).toHaveBeenLastCalledWith(true);
+    await goTo("Pick the accounts to play");
+    await waitFor(() => expect(store.selectSingle).toHaveBeenCalledWith(22));
   });
 
-  it("the launch panel step keeps an existing selection", async () => {
+  it("the pick step keeps an existing selection", async () => {
     const store = open({ selectedIds: new Set([11]) });
-    await goTo("Launching from the panel");
+    await goTo("Pick the accounts to play");
     expect(store.selectSingle).not.toHaveBeenCalled();
   });
 
   it("the Session step opens the Session page", async () => {
     const store = open();
-    await goTo("Watch running clients in the Session panel");
-    await userEvent.click(screen.getByRole("button", { name: /Open Session Panel/ }));
+    await goTo("Watch your accounts in Session");
+    await userEvent.click(screen.getByRole("button", { name: /Open Session/ }));
     expect(store.setActivePage).toHaveBeenCalledWith("session");
   });
 
-  it("the settings step opens Settings › Launch", async () => {
+  it("the Easy setup step opens Easy setup and never applies", async () => {
     const store = open();
-    await goTo("Advanced settings, with care");
-    await userEvent.click(screen.getByRole("button", { name: /Open Settings/ }));
-    expect(store.openSettingsSection).toHaveBeenCalledWith("launch");
+    await goTo("Use less of your PC");
+    await userEvent.click(screen.getByRole("button", { name: /Open Easy setup/ }));
+    expect(store.setActivePage).toHaveBeenCalledWith("easySetup");
   });
 
   it("account-list steps bring the user back to the account page", async () => {
@@ -227,20 +231,18 @@ describe("FirstRunWalkthrough — step actions", () => {
 
   it("shows the missing-target hint when the step's anchor is not on screen", async () => {
     open();
-    await goTo("Launching from the panel");
-    expect(screen.getByText("Pick one account to open the launch panel, then go on")).toBeInTheDocument();
+    await goTo("Put the windows in a grid");
+    expect(screen.getByText("Window management is in the sidebar")).toBeInTheDocument();
   });
 
   it("hides the hint when the anchor exists", async () => {
     const anchor = document.createElement("div");
-    anchor.setAttribute("data-tour", "launch-sidebar");
+    anchor.setAttribute("data-tour", "nav-windows");
     document.body.appendChild(anchor);
     try {
       open();
-      await goTo("Launching from the panel");
-      await waitFor(() =>
-        expect(screen.queryByText("Pick one account to open the launch panel, then go on")).not.toBeInTheDocument()
-      );
+      await goTo("Put the windows in a grid");
+      await waitFor(() => expect(screen.queryByText("Window management is in the sidebar")).not.toBeInTheDocument());
     } finally {
       anchor.remove();
     }

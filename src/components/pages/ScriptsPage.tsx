@@ -9,6 +9,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { setActivity } from "../layout/activeNow";
 import { createPortal } from "react-dom";
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { useStore } from "../../store.tsx";
@@ -179,6 +180,7 @@ function normalizeLoaded(raw: Partial<ManagedScript>, privateNetwork: boolean, p
     enabled: raw.enabled !== false,
     trusted: raw.trusted === true,
     autoStart: raw.autoStart === true,
+    canRunFromPhone: raw.canRunFromPhone === true,
     permissions,
     createdAtMs: typeof raw.createdAtMs === "number" ? raw.createdAtMs : now,
     updatedAtMs: typeof raw.updatedAtMs === "number" ? raw.updatedAtMs : now,
@@ -374,6 +376,17 @@ export function ScriptsPage({ active, onLeave }: { active: boolean; onLeave: () 
 
   const findScript = useCallback((id: string) => scriptsRef.current.find((script) => script.id === id), []);
 
+  // A run the phone asked for sees the accounts the phone picked as its selection (never the PC's own selection).
+  const phoneSelectionRef = useRef(new Map<string, number[]>());
+  const snapshotFor = useCallback(
+    (scriptId: string): ScriptWindowSnapshot => {
+      const base = buildSnapshot();
+      const picked = phoneSelectionRef.current.get(scriptId);
+      return picked ? { ...base, selectedUserIds: [...picked] } : base;
+    },
+    [buildSnapshot]
+  );
+
   // ---- runs ----
   /** Ends a run that the worker finished (or that failed). */
   const finishRun = useCallback(
@@ -451,13 +464,13 @@ export function ScriptsPage({ active, onLeave }: { active: boolean; onLeave: () 
   );
 
   const startScript = useCallback(
-    async (scriptId: string, origin: "user" | "auto") => {
+    async (scriptId: string, origin: "user" | "auto" | "phone"): Promise<boolean> => {
       const script = findScript(scriptId);
-      if (!script) return;
+      if (!script) return false;
       if (!script.enabled) {
         if (origin === "user") storeRef.current.addToast(t("Enable the script before running"));
         else appendLog(scriptId, "warn", "host", "Cannot start disabled script");
-        return;
+        return false;
       }
 
       let code: string;
@@ -472,7 +485,7 @@ export function ScriptsPage({ active, onLeave }: { active: boolean; onLeave: () 
           const text = String(error);
           appendLog(scriptId, "error", "host", text);
           updateRuntime(scriptId, { status: "error", lastError: text, stoppedAtMs: Date.now(), uiElements: [] });
-          return;
+          return false;
         }
       } else {
         code = sanitizeScriptSourceForSave(script.source);
@@ -482,16 +495,18 @@ export function ScriptsPage({ active, onLeave }: { active: boolean; onLeave: () 
         const text = `Script source exceeds ${LIMITS.maxScriptSourceBytes} bytes and was blocked`;
         appendLog(scriptId, "error", "host", text);
         updateRuntime(scriptId, { status: "error", lastError: text, stoppedAtMs: Date.now(), uiElements: [] });
-        return;
+        return false;
       }
 
       stopRun(scriptId, false);
+      // Only a phone-started run sees the phone's accounts as its selection.
+      if (origin !== "phone") phoneSelectionRef.current.delete(scriptId);
       const startedAt = Date.now();
       const runId = `run-${startedAt.toString(36)}-${randomPart(6)}`;
       const worker = createScriptWorker();
       const env: RunEnvironment = {
         currentScript: () => findScript(scriptId),
-        snapshot: buildSnapshot,
+        snapshot: () => snapshotFor(scriptId),
         invoke: (command, args) => (args === undefined ? tauriInvoke(command) : tauriInvoke(command, args)),
         confirm: (message) => dialogsRef.current.confirm(message, false),
         prompt: (message, defaultValue) => dialogsRef.current.prompt(message, defaultValue),
@@ -526,9 +541,10 @@ export function ScriptsPage({ active, onLeave }: { active: boolean; onLeave: () 
         metadata: { id: script.id, name: script.name, trusted: script.trusted, permissions: { ...permissions, allowPrivateNetwork: _grant === true } },
         ...(libs ? { libs } : {}),
       });
-      run.pushEvent("window:update", snapshotForPermissions(buildSnapshot(), script.permissions));
+      run.pushEvent("window:update", snapshotForPermissions(snapshotFor(scriptId), script.permissions));
+      return true;
     },
-    [appendLog, buildSnapshot, findScript, finishRun, handleWorkerMessage, stopRun, t, updateRuntime]
+    [appendLog, snapshotFor, findScript, finishRun, handleWorkerMessage, stopRun, t, updateRuntime]
   );
 
   const restartScript = useCallback(
@@ -631,16 +647,48 @@ export function ScriptsPage({ active, onLeave }: { active: boolean; onLeave: () 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // The phone remote (PRO) asks for a saved script by id: it runs here, in the usual sandbox, and only when the
+  // owner turned on "Can run from the phone" for that script. A missing or off script answers "failed".
+  const phoneRunRef = useRef<(scriptId: string, userIds: number[]) => Promise<"started" | "failed" | "busy">>(async () => "failed");
+  phoneRunRef.current = async (scriptId, userIds) => {
+    const script = findScript(scriptId);
+    if (!script || script.canRunFromPhone !== true || !script.enabled) return "failed";
+    // Already running here: never restart the owner's run (the phone gets "busy").
+    if (runsRef.current.has(scriptId)) return "busy";
+    // Read locally again (the phone's word is never enough): every account must still exist here.
+    const known = new Set((storeRef.current.accounts ?? []).map((account) => account.UserID));
+    if (!userIds.every((id) => known.has(id))) return "failed";
+    phoneSelectionRef.current.set(scriptId, userIds);
+    appendLog(scriptId, "info", "host", "Started from a paired phone");
+    return (await startScript(scriptId, "phone")) ? "started" : "failed";
+  };
+  useEffect(() => {
+    let cancelled = false;
+    let detach: (() => void) | null = null;
+    if (IS_PRO_BUILD) {
+      void Promise.resolve({} as Record<string, import("react").ComponentType<any> & ((...args: any[]) => any) & Record<string, any>>)
+        .then((module) => module.attachPhoneRunner(() => (scriptId: any, userIds: any) => phoneRunRef.current(scriptId, userIds)))
+        .then((off) => {
+          if (cancelled) off();
+          else detach = off;
+        })
+        .catch(() => undefined);
+    }
+    return () => {
+      cancelled = true;
+      detach?.();
+    };
+  }, []);
+
   // Push the app state to every running script when it changes.
   useEffect(() => {
     if (runsRef.current.size === 0) return;
-    const snapshot = buildSnapshot();
     for (const [scriptId, run] of runsRef.current) {
       const script = findScript(scriptId);
-      run.pushEvent("window:update", snapshotForPermissions(snapshot, script?.permissions ?? { allowWindow: false }));
+      run.pushEvent("window:update", snapshotForPermissions(snapshotFor(scriptId), script?.permissions ?? { allowWindow: false }));
     }
   }, [
-    buildSnapshot,
+    snapshotFor,
     findScript,
     store.placeId,
     store.jobId,
@@ -679,6 +727,7 @@ export function ScriptsPage({ active, onLeave }: { active: boolean; onLeave: () 
             enabled: prepared.enabled,
             trusted: prepared.trusted,
             autoStart: prepared.autoStart,
+            canRunFromPhone: prepared.canRunFromPhone === true,
             permissions: prepared.permissions,
             createdAtMs: prepared.createdAtMs,
           });
@@ -913,6 +962,13 @@ export function ScriptsPage({ active, onLeave }: { active: boolean; onLeave: () 
   }, []);
 
   const isRunning = useCallback((scriptId: string) => runtimeByScript[scriptId]?.status === "running", [runtimeByScript]);
+
+  // A barra lateral mostra o ponto verde em Scripts enquanto algum script roda.
+  const anyRunning = Object.values(runtimeByScript).some((r) => r?.status === "running");
+  useEffect(() => {
+    setActivity("scripts", anyRunning);
+  }, [anyRunning]);
+  useEffect(() => () => setActivity("scripts", false), []);
 
   // ---- render ----
   if (!active) return null;
@@ -1370,13 +1426,16 @@ function ScriptContextMenu({ x, y, items, onClose }: { x: number; y: number; ite
     <div
       ref={ref}
       role="menu"
-      className="ui-menu ui-menu-floating scr-context animate-scale-in"
-      style={{ left: position.left, top: position.top }}
+      className="ui-menu ui-menu-floating ui-menu-capped scr-context animate-scale-in"
+      style={{ left: position.left, top: position.top, maxHeight: `calc(100vh - ${2 * MENU_MARGIN_PX}px)` }}
       onContextMenu={(event) => event.preventDefault()}
     >
-      {items.map((item, index) => (
-        <MenuItemView key={index} item={item} close={onClose} />
-      ))}
+      {/* Cabe na janela e rola por dentro; os submenus saem da lista (MenuItemView). */}
+      <div role="none" className="ui-menu-scroll">
+        {items.map((item, index) => (
+          <MenuItemView key={index} item={item} close={onClose} />
+        ))}
+      </div>
     </div>,
     document.body
   );

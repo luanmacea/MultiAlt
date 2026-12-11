@@ -14,6 +14,8 @@ pub struct AvatarBatchSnapshot {
     pub done: usize,
     pub current_user_id: Option<i64>,
     pub accounts: Vec<AvatarAccountResult>,
+    /// Na pausa entre duas contas: quando (Unix ms) a próxima começa.
+    pub next_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, PartialEq)]

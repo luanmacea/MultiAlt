@@ -104,9 +104,9 @@ describe("Toggle", () => {
   });
 
   it("proFeature shows the PRO badge without changing the switch's name", () => {
-    render(<Toggle checked={false} onChange={() => {}} label="Auto reconnect" proFeature="auto_reconnect" />);
+    render(<Toggle checked={false} onChange={() => {}} label="Auto reconnect" proFeature="session_history" />);
     const sw = screen.getByRole("switch", { name: "Auto reconnect" });
-    expect(within(sw).getByTestId("pro-badge")).toHaveAttribute("data-pro-feature", "auto_reconnect");
+    expect(within(sw).getByTestId("pro-badge")).toHaveAttribute("data-pro-feature", "session_history");
   });
 
   it("inline layout: label in .ui-label, hint in .ui-hint", () => {
@@ -317,8 +317,8 @@ describe("NumberField", () => {
   });
 
   it("proFeature shows the PRO badge next to the label", () => {
-    render(<NumberField value={3} onChange={() => {}} label="Memory limit" proFeature="memory_limit" />);
-    expect(screen.getByTestId("pro-badge")).toHaveAttribute("data-pro-feature", "memory_limit");
+    render(<NumberField value={3} onChange={() => {}} label="Memory limit" proFeature="background_windows" />);
+    expect(screen.getByTestId("pro-badge")).toHaveAttribute("data-pro-feature", "background_windows");
     expect(screen.getByRole("textbox", { name: "Memory limit" })).toBeInTheDocument();
   });
 

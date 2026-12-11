@@ -49,7 +49,7 @@ pub(crate) fn start_external_client_scanner(app: tauri::AppHandle) {
                 }
             }
 
-            for (pid, user_id) in adopted {
+            for (pid, user_id) in adopted.adopted {
                 emit_launch_log(
                     &app,
                     user_id,
@@ -58,6 +58,28 @@ pub(crate) fn start_external_client_scanner(app: tauri::AppHandle) {
                     log_msg!("Client opened outside the app recognized from the Roblox log (PID {{pid}})", pid = pid),
                 );
             }
+            // Era do app o tempo todo (reaberto, ou reaberto pelo instalador do
+            // Roblox): fica do app, e a reconexão cuida dele.
+            for (pid, user_id, claim) in adopted.reclaimed {
+                let line = match claim {
+                    platform::windows::OwnClaim::OpenedBeforeRestart => log_msg!(
+                        "Client opened by MultiAlt before it was reopened: still handled by MultiAlt (PID {{pid}})",
+                        pid = pid
+                    ),
+                    platform::windows::OwnClaim::ReopenedByInstaller => log_msg!(
+                        "Client reopened by the Roblox installer after MultiAlt's launch: still handled by MultiAlt (PID {{pid}})",
+                        pid = pid
+                    ),
+                };
+                emit_launch_log(&app, user_id, "info", "external", line);
+                // O instalador abriu um processo novo: sem isto ele roda sem o
+                // teto de CPU e a prioridade que a conta tinha no launch.
+                if claim == platform::windows::OwnClaim::ReopenedByInstaller {
+                    let settings = app.state::<SettingsStore>();
+                    apply_profile_to_reclaimed_client(Some(&app), settings.inner(), user_id, pid).await;
+                }
+            }
+            platform::windows::persist_owned_clients();
             tokio::time::sleep(EXTERNAL_CLIENT_SCAN_INTERVAL).await;
         }
     });

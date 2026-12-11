@@ -5,9 +5,7 @@ import { collectGroupNames } from "../../types";
 import type { UseSettingsReturn } from "../../hooks/useSettings.ts";
 import { useTr } from "../../i18n/text";
 import { Button } from "../ui/Button";
-import { Divider } from "../ui/Divider";
 import { NumberField } from "../ui/NumberField";
-import { SectionLabel } from "../ui/SectionLabel.tsx";
 import { Select } from "../ui/Select";
 import { TextField } from "../ui/TextField";
 import { ResultText, SettingRow, SettingsCallout, SettingsPane, StatusLabel } from "./settingsLayout";
@@ -24,6 +22,7 @@ import {
   GENERATOR_PROVIDERS,
   useKeyTest,
 } from "../dialogs/generatorOptions";
+import { SettingsGroup } from "./SettingsGroup";
 
 /**
  * A text setting stored trimmed while its field keeps what is being typed
@@ -127,7 +126,7 @@ export function GeneratorTab({ s }: { s: UseSettingsReturn }) {
         </p>
       </SettingsCallout>
 
-      <SectionLabel>Account Generator</SectionLabel>
+      <SettingsGroup id="generator-account-generator" title={t("Service")}>
       <SettingRow
         label={<StatusLabel on={running}>{stateLine}</StatusLabel>}
         description={status?.lastError ? <ResultText ok={false}>{status.lastError}</ResultText> : undefined}
@@ -157,8 +156,8 @@ export function GeneratorTab({ s }: { s: UseSettingsReturn }) {
         }
       />
 
-      <Divider />
-      <SectionLabel>Provider</SectionLabel>
+      </SettingsGroup>
+      <SettingsGroup id="generator-provider" title={t("Provider")}>
       <SettingRow
         label={t("Account Generator")}
         description={t("Gets new Roblox accounts from the provider and adds them for you")}
@@ -172,8 +171,8 @@ export function GeneratorTab({ s }: { s: UseSettingsReturn }) {
         }
       />
 
-      <Divider />
-      <SectionLabel>BloxGen</SectionLabel>
+      </SettingsGroup>
+      <SettingsGroup id="generator-bloxgen" title={t("BloxGen")}>
       <TextField
         label="Endpoint"
         value={endpointField}
@@ -235,8 +234,8 @@ export function GeneratorTab({ s }: { s: UseSettingsReturn }) {
         }
       />
 
-      <Divider />
-      <SectionLabel>Generation</SectionLabel>
+      </SettingsGroup>
+      <SettingsGroup id="generator-generation" title={t("Generation")}>
       <NumberField
         label="Extra wait after the cooldown"
         value={s.getNumber("Generator", "ExtraDelaySeconds", 1)}
@@ -275,6 +274,7 @@ export function GeneratorTab({ s }: { s: UseSettingsReturn }) {
         suffix="accounts"
         onChange={(value) => s.setNumber("Generator", "MaxAccounts", value)}
       />
+      </SettingsGroup>
     </SettingsPane>
   );
   return view;

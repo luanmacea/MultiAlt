@@ -21,6 +21,16 @@ const SAVE_DELAY_MS = 160;
 /** Retry delay when an edit arrives while a batch is still being written. */
 const BUSY_RETRY_MS = 120;
 
+/**
+ * A barra lateral lê as settings da store, e esta tela grava por uma instância própria do hook: sem avisar, a store
+ * ficaria com o valor velho (o ponto verde do Discord alerts seguia aceso depois de desligar). A store ouve este
+ * evento e aplica os valores que o backend aceitou.
+ */
+function announceWritten(writes: PendingWrite[]) {
+  if (writes.length === 0) return;
+  window.dispatchEvent(new CustomEvent("ram-settings-written", { detail: { writes } }));
+}
+
 function announceSaved() {
   window.dispatchEvent(
     new CustomEvent("ram-action-status", {
@@ -54,6 +64,7 @@ export function useSettings() {
         )
       );
       if (results.some(Boolean)) anyWritten = true;
+      announceWritten(round.filter((_, i) => results[i]));
     }
     return anyWritten;
   }, []);

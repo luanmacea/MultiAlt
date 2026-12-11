@@ -216,14 +216,15 @@ describe("Nexus page: frame and server state", () => {
 
   it("shows Offline and Start while stopped, port and clients while running", async () => {
     renderPage();
+    // O liga/desliga é o cartão padrão (ModeStatusBar; revisão do dono, 07/12/2026).
     expect(await screen.findByText("Offline")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Start" })).toBeInTheDocument();
+    expect(within(screen.getByTestId("nexus-status")).getByRole("button", { name: "Turn on Nexus" })).toBeInTheDocument();
 
     cleanup();
     backend.status = { running: true, port: 5300, connected_count: 2 };
     renderPage();
     expect(await screen.findByText("Port 5300: 2 connected")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
+    expect(within(screen.getByTestId("nexus-status")).getByRole("button", { name: "Turn off Nexus" })).toBeInTheDocument();
   });
 
   it("starts and stops the server with a toast", async () => {
@@ -236,10 +237,10 @@ describe("Nexus page: frame and server state", () => {
       return undefined;
     };
     const { store } = renderPage();
-    await userEvent.click(screen.getByRole("button", { name: "Start" }));
+    await userEvent.click(within(screen.getByTestId("nexus-status")).getByRole("button", { name: "Turn on Nexus" }));
     await waitFor(() => expect(store.addToast).toHaveBeenCalledWith("Nexus started on port 5242"));
 
-    await userEvent.click(await screen.findByRole("button", { name: "Stop" }));
+    await userEvent.click(await within(screen.getByTestId("nexus-status")).findByRole("button", { name: "Turn off Nexus" }));
     await waitFor(() => expect(store.addToast).toHaveBeenCalledWith("Nexus is off"));
     expect(calls("stop_nexus_server")).toHaveLength(1);
   });
@@ -249,7 +250,7 @@ describe("Nexus page: frame and server state", () => {
       throw "Failed to bind port 5242: in use";
     };
     const { store } = renderPage();
-    await userEvent.click(screen.getByRole("button", { name: "Start" }));
+    await userEvent.click(within(screen.getByTestId("nexus-status")).getByRole("button", { name: "Turn on Nexus" }));
     await waitFor(() =>
       expect(store.addToast).toHaveBeenCalledWith("Error: Failed to bind port 5242: in use")
     );
@@ -393,6 +394,63 @@ describe("Nexus page: control panel", () => {
     await userEvent.click(await screen.findByText("carol"));
     await waitFor(() => expect(calls("set_nexus_ticked")).toEqual([{ usernames: ["carol"] }]));
     expect(await screen.findByRole("region", { name: "carol" })).toBeInTheDocument();
+  });
+
+  // Dono, 06/12/2026: o clique simples continua trocando a seleção por só aquela linha, mas avisa e deixa desfazer.
+  it("a single click shows 'Only X selected' with Undo, and Undo restores the previous set saved and on screen", async () => {
+    backend.accounts = [acc("alice", { is_checked: true }), acc("bob", { is_checked: true }), acc("carol")];
+    await renderControl();
+    await userEvent.click(await screen.findByText("carol"));
+    const notice = await screen.findByTestId("nx-undo");
+    expect(notice).toHaveTextContent("Only carol selected");
+    await waitFor(() => expect(calls("set_nexus_ticked")).toEqual([{ usernames: ["carol"] }]));
+    await userEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(calls("set_nexus_ticked")).toHaveLength(2));
+    expect(calls("set_nexus_ticked")[1]).toEqual({ usernames: ["alice", "bob"] });
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: "alice" })).toBeChecked());
+    expect(screen.getByRole("checkbox", { name: "bob" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "carol" })).not.toBeChecked();
+    expect(screen.queryByTestId("nx-undo")).toBeNull();
+  });
+
+  it("a multi-select (Ctrl+click, Shift+click, a box) does not show the notice", async () => {
+    const user = userEvent.setup();
+    backend.accounts = [acc("alice"), acc("bob", { is_checked: true }), acc("carol"), acc("dave")];
+    await renderControl();
+    await user.click(await screen.findByRole("checkbox", { name: "carol" }));
+    await waitFor(() => expect(calls("set_nexus_ticked")).toHaveLength(1));
+    expect(screen.queryByTestId("nx-undo")).toBeNull();
+    await user.keyboard("{Control>}");
+    await user.click(screen.getByText("alice"));
+    await user.keyboard("{/Control}");
+    await waitFor(() => expect(calls("set_nexus_ticked")).toHaveLength(2));
+    expect(screen.queryByTestId("nx-undo")).toBeNull();
+    await user.keyboard("{Shift>}");
+    await user.click(screen.getByText("dave"));
+    await user.keyboard("{/Shift}");
+    await waitFor(() => expect(calls("set_nexus_ticked")).toHaveLength(3));
+    expect(screen.queryByTestId("nx-undo")).toBeNull();
+  });
+
+  it("the notice goes away on the next selection change and after a few seconds", async () => {
+    backend.accounts = [acc("alice", { is_checked: true }), acc("bob"), acc("carol")];
+    await renderControl();
+    await userEvent.click(await screen.findByText("bob"));
+    expect(await screen.findByTestId("nx-undo")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("checkbox", { name: "carol" }));
+    await waitFor(() => expect(screen.queryByTestId("nx-undo")).toBeNull());
+  });
+
+  it("the notice disappears by itself after a few seconds", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    backend.accounts = [acc("alice", { is_checked: true }), acc("bob")];
+    await renderControl();
+    fireEvent.click(await screen.findByText("bob"));
+    expect(await screen.findByTestId("nx-undo")).toBeInTheDocument();
+    act(() => {
+      vi.advanceTimersByTime(7000);
+    });
+    await waitFor(() => expect(screen.queryByTestId("nx-undo")).toBeNull());
   });
 
   it("Ctrl+click adds or removes one account and leaves the others", async () => {

@@ -24,6 +24,7 @@ import type {
   ClientHealth,
   ClientMemory,
   ClientCpu,
+  ProcessUsage,
   AutoReconnectEntry,
   AutoReconnectPayload,
   ClosedClient,
@@ -34,6 +35,7 @@ import type {
   UnsavedAccount,
 } from "./types";
 import i18n, { normalizeLanguage } from "./i18n";
+import { applyFirstOpenLanguage } from "./i18n/firstOpenLanguage";
 import { tr } from "./i18n/text";
 import { DEFAULT_THEME, applyThemeCssVariables, normalizeTheme } from "./theme";
 import { playAfkBeep, playAfkWarningBeep } from "./utils/afkBeep";
@@ -43,6 +45,7 @@ import { newAccountsBlockedText } from "./utils/unsavedAccounts";
 import { IS_PRO_BUILD } from "./pro/edition";
 import { openUpgradeDialog } from "./pro/upgradeDialogState";
 import { proRequiredFeature } from "./pro/catalog";
+type captureHiddenNow = any; const captureHiddenNow: any = undefined; type setCaptureHidden = any; const setCaptureHidden: any = undefined;
 import { publishShowProTagsFrom } from "./pro/proTags";
 import type { TabId as SettingsTabId } from "./components/settings/tabs";
 import type { AfkMode } from "./afkClickPoint";
@@ -80,7 +83,7 @@ export function normalizeServerScanPages(value: number | undefined): number {
 export type GeneratorDialogTab = "provider" | "signup";
 
 /** Abas do Modo AFK: cliques AFK (tecla/clique), Gravações e Auto Rejoin (ciclo de rejoin). */
-export type AfkModeTab = "rejoin" | "clicks" | "recordings";
+export type AfkModeTab = "rejoin" | "clicks" | "recordings" | "autoClicker";
 
 /**
  * O que está aberto no Modo AFK — `null` com a janela fechada.
@@ -124,10 +127,16 @@ export type AppPage =
   | "afk"
   | "discord"
   | "live"
+  /** Acesso remoto pelo celular/navegador (PRO, docs/features/phone-remote.md). */
+  | "remote"
   | "avatars"
   | "groups"
   | "scripts"
+  /** Bloco de notas com abas e PIN de tela (docs/features/notes.md). */
+  | "notes"
   | "theme"
+  /** Mods de aparência: pacotes de texturas, sons e fontes (docs/features/mods.md). */
+  | "mods"
   | "nexus"
   /** API HTTP local para scripts (docs/features/webserver.md); página própria desde 01/12/2026. */
   | "webserver"
@@ -147,6 +156,10 @@ export function normalizeServerPreference(value: string | undefined): ServerPref
       return "emptiest";
     case "fullest":
       return "fullest";
+    case "lowestping":
+      return "lowestping";
+    case "pingemptiest":
+      return "pingemptiest";
     // Desconhecido e o nome antigo ("default") caem no padrão novo.
     default:
       return "bestfit";
@@ -160,6 +173,9 @@ import {
   launchErrorText,
   moderatedHintText,
   moderatedNoticeText,
+  movedToModeratedIsLock,
+  lockedHintText,
+  lockedNoticeText,
 } from "./utils/robloxErrors";
 import { toneFromMessage, type ToastTone } from "./utils/toastTone";
 import { recordRecentGame, addRecentJob } from "./components/server-list/types";
@@ -198,6 +214,13 @@ type UpdateCheckOutcome = "opened" | "none" | "skipped" | "failed" | "license";
 
 /** Respiro entre duas contas no "Re-check signed-out accounts". */
 export const RECHECK_GAP_MS = 600;
+
+/**
+ * Pausa entre um login e o próximo no "Sign in again" em lote (investigação
+ * das contas trancadas, 06/12/2026): um login atrás do outro, sem respiro, é
+ * sinal de automação. Objeto para os testes encurtarem a espera.
+ */
+export const reloginPacing = { gapMs: 30_000 };
 import {
   type AppEdition,
   normalizeAppEdition,
@@ -213,6 +236,15 @@ import { presetAccountIds } from "./utils/presets";
 import { placeAccountsOrder } from "./utils/accountPlacement";
 import { rememberClientMemory } from "./utils/measuredClientMemory";
 import { randomMaxFor } from "./utils/randomTiming";
+import {
+  parseLockedGroups,
+  parsePinnedAccounts,
+  parseStreamerBefore,
+  pinnedFirst,
+  serializeLockedGroups,
+  serializePinnedAccounts,
+  streamerModeStep,
+} from "./utils/accountListPrefs";
 
 /**
  * A atualização achada instala a build grátis por cima de uma PRO? Só no modo
@@ -240,6 +272,8 @@ interface RunningInstanceRow {
   memory?: ClientMemory | null;
   /** Controle de CPU (`commands/cpu_control.rs`, PRO); só cliente do app. */
   cpu?: ClientCpu | null;
+  /** CPU %, memória e tempo aberto (`commands/process_usage.rs`, só leitura, as duas builds). */
+  usage?: ProcessUsage | null;
 }
 
 /**
@@ -262,7 +296,7 @@ interface LaunchProgressState {
   userId: number | null;
 }
 
-export type LaunchLogLevel = "info" | "success" | "warn" | "error";
+export type LaunchLogLevel = "info" | "success" | "warn" | "error" | "debug";
 
 export interface LaunchLogEntry {
   id: number;
@@ -407,12 +441,14 @@ export interface AfkAccountStatus {
   userId: number;
   /** Último envio, ou a entrada no modo enquanto não houve envio. */
   lastSendAtMs: number;
+  /** Próxima visita. Depois de uma recusa, a nova tentativa (30 s). */
   nextSendAtMs: number;
   sends: number;
   lastError: string | null;
   /**
-   * `noWindow`, `focusDenied`, `keyRefused`, `clickRefused` ou `internal`. A
-   * tela escolhe a frase traduzida por aqui, em vez de casar o texto em inglês
+   * `noWindow`, `focusDenied`, `keyRefused`, `clickRefused`, `pointCovered`
+   * (outra janela cobre o ponto do clique) ou `internal`; no modo gravação,
+   * também `noRecording`, `focusLost` e `stopped`. A tela escolhe a frase traduzida por aqui, em vez de casar o texto em inglês
    * do backend.
    */
   lastErrorCode: string | null;
@@ -422,6 +458,11 @@ export interface AfkAccountStatus {
 export type AfkStatus = {
   active: boolean;
   startedAtMs: number | null;
+  /**
+   * Quando o primeiro aperto de tecla deve acontecer (ms), ou `null`/ausente
+   * quando não há um agendado. Só o tipo: quem preenche é o backend (D2).
+   */
+  initialPressAt?: number | null;
   /** Segundos entre dois envios da mesma conta, contados do fim do ciclo. */
   intervalSeconds: number;
   /**
@@ -564,6 +605,27 @@ export interface LaunchTarget {
    * server. `placeId` stays the user's game. Only `launchMultiple` sends it.
    */
   followUserId?: number;
+  /**
+   * The Job ID was picked by the screen (server preference), not by the user:
+   * the launch queue re-checks the free seats before each account and moves the
+   * remaining accounts to another server when it fills up. Never set for a Job
+   * ID the user typed, pasted or chose on the Servers tab. Only `launchMultiple`
+   * sends it.
+   */
+  autoServer?: AutoServerPick;
+  /**
+   * Origem do launch (item 17): `true` só no Play da Choose Game e no Play da
+   * linha da conta, onde a pessoa clicou e pode responder "Atualizar o Roblox?".
+   * Preset, bandeja, webview e scripts nunca mandam. Ausente = `false`.
+   */
+  askRobloxUpdate?: boolean;
+}
+
+/** O servidor que a tela escolheu sozinha para um lote (`LaunchTarget.autoServer`). */
+export interface AutoServerPick {
+  preference: string;
+  playing: number;
+  maxPlayers: number;
 }
 
 /** `report`: a ação abre a janela de resultados conta a conta (menus "Actions" e clique direito). */
@@ -601,6 +663,17 @@ interface AccountListPart {
   avatarUrls: Map<number, string>;
   /** Tipo de presença do Roblox por conta (com `General.ShowPresence`). */
   presenceByUserId: Map<number, number>;
+  /**
+   * Marca (ou desmarca, com `null`) a conta principal: no máximo uma
+   * (`set_main_account`). Relê as contas para a coroa sair da anterior.
+   */
+  setMainAccount: (userId: number | null) => Promise<void>;
+  /** Contas fixadas no topo do grupo (`General.PinnedAccounts`). Só visual: o launch não muda de ordem. */
+  pinnedAccounts: Set<number>;
+  setAccountPinned: (userId: number, pinned: boolean) => void;
+  /** Grupos trancados (`General.LockedGroups`): a lista não arrasta, renomeia nem remove. Nunca trava launch. */
+  lockedGroups: Set<string>;
+  setGroupLocked: (groupKey: string, locked: boolean) => void;
 }
 
 /** Busca, seleção, grupos recolhidos e nomes escondidos. */
@@ -632,6 +705,12 @@ interface SelectionPart {
   setHideUsernames: (hide: boolean) => void;
   hiddenNameLetters: number;
   showAvatarsWhenHidden: boolean;
+  /**
+   * Modo streamer (`General.StreamerMode`): esconde os nomes e, onde a função
+   * PRO vale, tira o MultiAlt das gravações. Desligar devolve o que estava antes.
+   */
+  streamerMode: boolean;
+  setStreamerMode: (on: boolean) => Promise<void>;
 }
 
 /** Janela: menus, diálogos simples, rodapé, faixa de erro e modal. */
@@ -758,7 +837,7 @@ export interface StoreValue
    * `password` só quando a linha colada trazia `usuario:senha` antes do cookie
    * (o formato do import): vai separado para o `add_account`, nunca no cookie.
    */
-  addAccountByCookie: (cookie: string, password?: string) => Promise<void>;
+  addAccountByCookie: (cookie: string, password?: string, typedName?: string) => Promise<void>;
   removeAccounts: (userIds: number[], options?: ActionReportOptions) => Promise<void>;
   /**
    * Devolve o lote removido de `batchId` (o "Undo" do toast). Só em memória.
@@ -848,6 +927,8 @@ export interface StoreValue
    * recusado). Só PRO; atualizado no mesmo polling de 2,5 s.
    */
   clientCpu: Map<number, ClientCpu>;
+  /** CPU %, memória e tempo aberto de cada cliente aberto, no mesmo polling de 2,5 s. */
+  clientUsage: Map<number, ProcessUsage>;
   /** Diz ao app de quem é um cliente não identificado (não fecha nada). */
   identifyExternalClient: (pid: number, userId: number) => Promise<boolean>;
   /** Traz para a frente a janela de um cliente pelo PID. */
@@ -1226,7 +1307,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   /** Última conta clicada: ponto de partida do Shift-clique e das setas. */
   const [selectionAnchor, setSelectionAnchor] = useState<number | null>(null);
   const [showGroups, setShowGroups] = useState(true);
-  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set());
   const [avatarUrls, setAvatarUrls] = useState<Map<number, string>>(() => new Map());
   /** Contas com headshot sendo buscado agora (não pede de novo no meio). */
   const avatarLoadingRef = useRef<Set<number>>(new Set());
@@ -1303,7 +1383,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
 
   // ── Janela ────────────────────────────────────────────────────────────────
-  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(true); // aberto por padrão (item 20); não persiste
   const [chooseGameOpen, setChooseGameOpen] = useState(false);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
   const [modal, setModal] = useState<{ title: string; content: string } | null>(null);
@@ -1375,6 +1455,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [clientHealth, setClientHealth] = useState<Map<number, ClientHealth>>(new Map());
   const [clientMemory, setClientMemory] = useState<Map<number, ClientMemory>>(new Map());
   const [clientCpu, setClientCpu] = useState<Map<number, ClientCpu>>(new Map());
+  const [clientUsage, setClientUsage] = useState<Map<number, ProcessUsage>>(new Map());
   // O efeito do polling registra aqui o seu refresh, para identificar um
   // cliente refletir na hora em vez de esperar o próximo tique.
   const refreshRunningRef = useRef<() => Promise<void>>(async () => {});
@@ -1481,10 +1562,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [awayDigest, dispatchAway] = useReducer(awayDigestReducer, EMPTY_AWAY_DIGEST);
   const markAwaySeen = useCallback(() => dispatchAway({ type: "seen" }), []);
   const clearAwayEvents = useCallback(() => dispatchAway({ type: "clear" }), []);
-  // Abrir a página Session é olhar o resumo: o "não lido" zera.
-  useEffect(() => {
-    if (activePage === "session") dispatchAway({ type: "seen" });
-  }, [activePage]);
+  // O "não lido" zera quando a lista aparece: a aba History da página Session
+  // (06/12/2026; antes, abrir a página já bastava, mas a lista saiu da aba Now).
+  // Quem chama é a SessionPage (`markAwaySeen`).
   // Falhas de envio do Modo AFK: anotadas quando começam ou mudam de motivo,
   // não a cada ciclo (a janela fechada falharia de 10 em 10 minutos).
   const afkFailuresRef = useRef<Map<number, string | null>>(new Map());
@@ -1574,7 +1654,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     );
   }, [accounts, searchQuery]);
 
-  const groups = useMemo<ParsedGroup[]>(() => {
+  const groupsUnpinned = useMemo<ParsedGroup[]>(() => {
     if (!showGroups) {
       return [{ key: "__all__", displayName: tr("Accounts"), sortKey: 0, accounts: filteredAccounts }];
     }
@@ -1609,6 +1689,29 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
     return parsed;
   }, [filteredAccounts, settings?.General?.GroupOrder, showGroups]);
+
+  /** Fixadas no topo (só visual): entram primeiro em cada grupo; `accounts` não muda. */
+  const pinnedAccounts = useMemo(() => parsePinnedAccounts(settings?.General?.PinnedAccounts), [settings?.General?.PinnedAccounts]);
+  const lockedGroups = useMemo(() => parseLockedGroups(settings?.General?.LockedGroups), [settings?.General?.LockedGroups]);
+  const groups = useMemo<ParsedGroup[]>(
+    () =>
+      groupsUnpinned.map((group) => {
+        const ordered = pinnedFirst(group.accounts, pinnedAccounts);
+        return ordered === group.accounts ? group : { ...group, accounts: ordered };
+      }),
+    [groupsUnpinned, pinnedAccounts]
+  );
+
+  /**
+   * Grupos recolhidos: vêm de `General.CollapsedGroups` (JSON, mesmo formato de
+   * `GroupOrder`), então sobrevivem a fechar o app. Valor estragado = nenhum.
+   */
+  const collapsedRaw = settings?.General?.CollapsedGroups;
+  const collapsedGroups = useMemo(() => new Set(parseGroupOrder(collapsedRaw)), [collapsedRaw]);
+  // Conjunto mais recente, já com os cliques que ainda não renderizaram: dois
+  // cliques seguidos antes do re-render não se desfazem.
+  const collapsedRef = useRef(collapsedGroups);
+  collapsedRef.current = collapsedGroups;
 
   /** Ids na ordem da tela; conta de grupo recolhido não entra (setas e Shift a pulam). */
   const orderedUserIds = useMemo(() => {
@@ -1687,12 +1790,28 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setSelectionAnchor(target);
   }
 
+  /**
+   * Grava o conjunto de grupos recolhidos (otimista, depois no INI). Só ficam
+   * os grupos que ainda existem (`keepOnly`): entrada de grupo apagado some
+   * na próxima escrita, e antes disso é inofensiva.
+   */
+  function persistCollapsedGroups(next: Set<string>, keepOnly?: Set<string>) {
+    const keys = [...next].filter((k) => !keepOnly || keepOnly.has(k));
+    const value = serializeGroupOrder(keys);
+    collapsedRef.current = new Set(keys);
+    setSettings((prev) => ({
+      ...(prev || {}),
+      General: { ...(prev?.General || {}), CollapsedGroups: value },
+    }));
+    void invoke("update_setting", { section: "General", key: "CollapsedGroups", value }).catch((e) =>
+      setError(String(e))
+    );
+  }
+
   function toggleGroup(group: string) {
-    setCollapsedGroups((prev) => {
-      const next = new Set(prev);
-      if (!next.delete(group)) next.add(group);
-      return next;
-    });
+    const next = new Set(collapsedRef.current);
+    if (!next.delete(group)) next.add(group);
+    persistCollapsedGroups(next, new Set(accounts.map((a) => a.Group || "Default")));
   }
 
   const openContextMenu = useCallback((x: number, y: number) => setContextMenu({ x, y }), []);
@@ -1916,18 +2035,39 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
   }
 
-  async function addAccountByCookie(cookie: string, password?: string) {
+  async function addAccountByCookie(cookie: string, password?: string, typedName?: string) {
     try {
       const info = await invoke<{ user_id: number; name: string }>("validate_cookie", { cookie });
       const alreadyExists = accountsRef.current.some((a) => a.UserID === info.user_id);
+      // Regra 3 das senhas: na linha `NomeA:senhaA:cookieDeB` a senha é de A.
+      // Quando o nome digitado não é o da conta do cookie, a conta entra sem a
+      // senha — gravá-la trocaria a senha de B (nova ou já salva) pela de A.
+      // O mesmo critério do import (`importCookie` no ImportDialog).
+      const typed = (typedName ?? "").trim().toLowerCase();
+      const otherAccount = Boolean(password) && typed !== "" && typed !== info.name.toLowerCase();
       // Sem senha a chamada fica exatamente como sempre foi (o `add_account`
       // recebe `Option<String>` e só troca a senha guardada quando vem uma).
       await invoke("add_account", {
         securityToken: cookie, username: info.name, userId: info.user_id,
-        ...(password ? { password } : {}),
+        ...(password && !otherAccount ? { password } : {}),
       });
       await loadAccounts();
       const { hideUsernames: hidden, hiddenNameLetters: letters } = nameMaskingRef.current;
+      if (otherAccount) {
+        addToast(
+          tr(
+            alreadyExists
+              ? "Updated {{name}} without the password: the cookie in this line belongs to {{name}}, not {{typed}}"
+              : "Added {{name}} without the password: the cookie in this line belongs to {{name}}, not {{typed}}",
+            {
+              name: maskAccountName(info.name, hidden, letters),
+              typed: maskAccountName((typedName ?? "").trim(), hidden, letters),
+            }
+          ),
+          "warn"
+        );
+        return;
+      }
       addToast(
         tr(alreadyExists ? "Updated {{name}}" : "Added {{name}}", {
           name: maskAccountName(info.name, hidden, letters),
@@ -2161,7 +2301,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setReloginRunning(true);
     // Parou (Cancelar ou janela fechada): as que faltavam ficam marcadas.
     let stopped = false;
-    for (const userId of ids) {
+    for (const [index, userId] of ids.entries()) {
+      if (index > 0 && !stopped && !reloginCancelRef.current) {
+        patchActionRow({ userId, outcome: "running", detail: tr("Waiting a moment before the next sign-in.") });
+        const until = Date.now() + reloginPacing.gapMs;
+        while (Date.now() < until && !reloginCancelRef.current) {
+          await new Promise((r) => setTimeout(r, Math.min(250, Math.max(0, until - Date.now()))));
+        }
+      }
       if (stopped || reloginCancelRef.current) {
         patchActionRow({ userId, outcome: "login", detail: tr("Not signed in again: the sign-ins were stopped.") });
         continue;
@@ -2173,7 +2320,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       patchActionRow({
         userId,
         outcome: "running",
-        detail: tr("Sign in to {{name}} in the browser window. You solve the CAPTCHA.", { name }),
+        detail: tr("Press Sign in for {{name}} in the browser window. You solve the CAPTCHA.", { name }),
       });
       try {
         const result = await invoke<{ moderated?: boolean } | null>("relogin_account", { userId });
@@ -2237,10 +2384,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const name = to.trim();
     if (!name || name === from || from === "Default" || from === "__all__") return false;
     try {
-      const result = await invoke<{ renamed: number; groupOrder: string | null; groupColors?: string | null }>(
-        "rename_group",
-        { from, to: name }
-      );
+      const result = await invoke<{
+        renamed: number;
+        groupOrder: string | null;
+        groupColors?: string | null;
+        groupDefaults?: string | null;
+      }>("rename_group", { from, to: name });
+      // Os padrões do grupo vão com ele (group_defaults.rs). Sem pô-los aqui, a
+      // próxima edição dos padrões gravaria o mapa com o nome antigo de volta.
+      const groupDefaults = result?.groupDefaults;
+      if (typeof groupDefaults === "string") {
+        setSettings((prev) => ({
+          ...(prev || {}),
+          General: { ...(prev?.General || {}), GroupDefaults: groupDefaults },
+        }));
+      }
       const groupColors = result?.groupColors;
       if (typeof groupColors === "string") {
         setSettings((prev) => ({
@@ -2255,15 +2413,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           General: { ...(prev?.General || {}), GroupOrder: groupOrder },
         }));
       }
-      // O colapsado é só da tela (não vai para o INI): o grupo renomeado
-      // continua fechado se estava.
-      setCollapsedGroups((prev) => {
-        if (!prev.has(from)) return prev;
-        const next = new Set(prev);
+      // O grupo renomeado continua fechado se estava.
+      if (collapsedRef.current.has(from)) {
+        const next = new Set(collapsedRef.current);
         next.delete(from);
         next.add(name);
-        return next;
-      });
+        persistCollapsedGroups(next);
+      }
       await loadAccounts();
       addToast(tr("Renamed group to {{group}}", { group: groupLabel(name, tr) }), "success");
       return true;
@@ -2337,6 +2493,63 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     } catch (e) {
       setError(String(e));
     }
+  }
+
+  // ── Conta principal, fixar no topo e trancar grupo (lote RAM+, onda 1) ──
+  async function setMainAccount(userId: number | null) {
+    try {
+      const found = await invoke<boolean>("set_main_account", { userId });
+      await loadAccounts();
+      if (found === false) {
+        addToast(tr("That account is no longer in the list"), "error");
+        return;
+      }
+      const account = userId === null ? null : accountsRef.current.find((a) => a.UserID === userId);
+      addToast(
+        account
+          ? tr("Main account: {{name}}", { name: accountLabel(account, nameMaskingRef.current) })
+          : tr("No main account")
+      );
+    } catch (reason) {
+      showError(reason);
+    }
+  }
+
+  function setAccountPinned(userId: number, pinned: boolean) {
+    const next = new Set(pinnedAccounts);
+    if (pinned) next.add(userId);
+    else next.delete(userId);
+    void updateSetting("General", "PinnedAccounts", serializePinnedAccounts(next));
+  }
+
+  function setGroupLocked(groupKey: string, locked: boolean) {
+    if (!groupKey || groupKey === "__all__") return;
+    const next = new Set(lockedGroups);
+    if (locked) next.add(groupKey);
+    else next.delete(groupKey);
+    void updateSetting("General", "LockedGroups", serializeLockedGroups(next));
+  }
+
+  // ── Modo streamer ────────────────────────────────────────────────────────
+  const streamerMode = settings?.General?.StreamerMode === "true";
+  async function setStreamerMode(on: boolean) {
+    const general = settingsRef.current?.General ?? {};
+    if ((general.StreamerMode === "true") === on) return;
+    const now = { names: nameMaskingRef.current.hideUsernames, capture: IS_PRO_BUILD ? captureHiddenNow(general) : false };
+    // A parte "esconder das gravações" é PRO (`hide_from_capture`): na grátis
+    // nem é chamada; na PRO sem licença o backend recusa e ficam só os nomes.
+    const captureAllowed = IS_PRO_BUILD && general.StreamerHidesCapture !== "false";
+    const step = streamerModeStep(on, now, parseStreamerBefore(general.StreamerModeBefore), captureAllowed);
+    setHideUsernames(step.names);
+    if (IS_PRO_BUILD && captureAllowed && step.capture !== now.capture) {
+      try {
+        await setCaptureHidden(step.capture, applyLocalSetting);
+      } catch (reason) {
+        if (!proRequiredFeature(reason)) showError(reason);
+      }
+    }
+    await updateSetting("General", "StreamerModeBefore", step.before ? JSON.stringify(step.before) : "");
+    await updateSetting("General", "StreamerMode", on ? "true" : "false");
   }
 
   async function placeAccounts(userIds: number[], group: string | null, beforeId: number | null) {
@@ -2559,6 +2772,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         joinVip,
         linkCode,
         shuffleJob: shuffleJobId,
+        askRobloxUpdate: target?.askRobloxUpdate === true,
       });
       await loadAccounts();
       const recentGamesCap = parseInt(settings?.General?.MaxRecentGames || "8") || 8;
@@ -2717,6 +2931,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         // shuffle quando há Job ID, VIP ou "seguir").
         shuffleJob: shuffleJobId,
         followUserId,
+        askRobloxUpdate: target?.askRobloxUpdate === true,
+        // Servidor escolhido pela tela: a fila confere a vaga a cada conta.
+        // Só com o Job ID público que veio dessa escolha (nunca VIP/seguir).
+        ...(target?.autoServer && rawJobId && !vipCode && !followUserId
+          ? { autoServer: target.autoServer }
+          : {}),
       });
       await loadAccounts();
       const recentGamesCap = parseInt(settings?.General?.MaxRecentGames || "8") || 8;
@@ -3521,6 +3741,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       let general: Record<string, string> = {};
       try {
         const s = await invoke<Record<string, Record<string, string>>>("get_all_settings");
+        // Primeira abertura: o idioma do sistema entra antes de a tela escolher o dela.
+        const firstOpenLanguage = await applyFirstOpenLanguage(s?.General, invoke);
+        if (firstOpenLanguage && s?.General) {
+          s.General = { ...s.General, Language: firstOpenLanguage, LanguageAutoDetect: "done" };
+        }
         setSettings(s);
         publishShowProTagsFrom(s);
         await refreshCapabilities();
@@ -3863,11 +4088,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         // não pode reacender o "Checking…".
         setAccountCheckProgress((prev) => (prev ? { done, total } : prev));
       }),
-      listen<{ userId: number; group?: string }>("account-moderated", (e) => {
+      listen<{ userId: number; group?: string; state?: string }>("account-moderated", (e) => {
         const userId = e.payload.userId;
         // The backend already moved the account into the moderated group and
         // persisted it — reload so the list reflects the new grouping right away.
         void loadAccounts().catch(() => {});
+        // Travada ("confirme que é humano") também vai para o grupo, mas não é
+        // ban: o toast diz o que fazer, sem chamar de banida (07/12/2026).
+        if (movedToModeratedIsLock(e.payload.state)) {
+          const name = accountLabel(accountsRef.current.find((a) => a.UserID === userId), nameMaskingRef.current, userId);
+          addToast(`${lockedNoticeText([name], tr)} ${lockedHintText(1, tr)}`, "warn", {
+            action: { label: tr("Open in browser"), run: () => void openAccountRestriction(userId) },
+          });
+          return;
+        }
         reportAccountsModerated([userId]);
       }),
       listen<{ userId: number; index: number; total: number }>("launch-progress", (e) => {
@@ -4014,6 +4248,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       listen<GeneratorStatus>("generator-status", (e) => setGeneratorStatus(e.payload)),
       listen("generator-account-added", () => {
         void loadAccounts();
+      }),
+      // Criador de contas: o Roblox pediu algo que só a pessoa responde
+      // (termos, idade, verificação). O painel mostra em destaque; o toast
+      // avisa quem fechou o diálogo. O backend só manda quando o pedido muda.
+      listen("signup-attention", () => {
+        addToast(tr("Roblox needs you in the browser"), "warn");
       }),
       // F-08: conta criada que a gravação recusou. O backend já a pôs no arquivo
       // de resgate; o aviso guarda usuário e senha na tela até a pessoa fechar.
@@ -4190,6 +4430,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const health = new Map<number, ClientHealth>();
         const memory = new Map<number, ClientMemory>();
         const cpu = new Map<number, ClientCpu>();
+        const usage = new Map<number, ProcessUsage>();
           for (const row of Array.isArray(rows) ? rows : []) {
             const userId = row.userId ?? row.user_id;
             if (typeof userId !== "number") continue;
@@ -4198,6 +4439,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             if (row.health) health.set(userId, row.health);
             if (row.memory) memory.set(userId, row.memory);
             if (row.cpu) cpu.set(userId, row.cpu);
+            if (row.usage) usage.set(userId, row.usage);
           }
           setLaunchedByProgram(running);
           setAdoptedClients(adopted);
@@ -4206,6 +4448,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           // Easy setup: a média real das janelas neste PC (no máximo 1×/min).
           rememberClientMemory(memory);
           setClientCpu(cpu);
+          setClientUsage(usage);
         }
       } catch {
         // Leitura que falhou: fica o que a tela já mostrava.
@@ -4395,6 +4638,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     window.addEventListener("ram-action-status", onActionStatus);
     return () => window.removeEventListener("ram-action-status", onActionStatus);
   }, [setActionStatusMessage]);
+
+  // Valor que uma tela gravou pelo próprio `useSettings` (o backend já aceitou): a store acompanha, porque a barra lateral
+  // (ponto verde do Discord alerts) e outras telas leem daqui.
+  useEffect(() => {
+    const onSettingsWritten = (event: Event) => {
+      const writes = (event as CustomEvent<{ writes?: { section: string; key: string; value: string }[] }>).detail?.writes;
+      for (const w of writes ?? []) applyLocalSetting(w.section, w.key, w.value);
+    };
+    window.addEventListener("ram-settings-written", onSettingsWritten);
+    return () => window.removeEventListener("ram-settings-written", onSettingsWritten);
+  }, [applyLocalSetting]);
 
   // Desmontar não deixa timer nenhum vivo.
   useEffect(
@@ -4601,6 +4855,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     browserDownload,
     avatarUrls,
     presenceByUserId,
+    setMainAccount,
+    pinnedAccounts,
+    setAccountPinned,
+    lockedGroups,
+    setGroupLocked,
   };
   const selectionPart: SelectionPart = {
     searchQuery,
@@ -4624,6 +4883,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setHideUsernames,
     hiddenNameLetters,
     showAvatarsWhenHidden,
+    streamerMode,
+    setStreamerMode,
   };
   const screenPart: ScreenPart = {
     sidebarOpen,
@@ -4782,6 +5043,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     clientHealth,
     clientMemory,
     clientCpu,
+    clientUsage,
     identifyExternalClient,
     focusClientWindow,
     presetsDialog,

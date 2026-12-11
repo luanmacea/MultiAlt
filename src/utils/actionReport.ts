@@ -20,7 +20,8 @@ export type ActionKind =
   | "close-all"
   | "remove-accounts"
   | "relogin"
-  | "recheck-invalid";
+  | "recheck-invalid"
+  | "check-emails";
 
 export interface ActionReportRow {
   userId: number;

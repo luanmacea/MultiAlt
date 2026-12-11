@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 
 import { TITLE_TOOLTIP_DELAY_MS, TitleTooltipHost, placeTitleTooltip } from "./TitleTooltip";
 import { Tooltip } from "./Tooltip";
+import { HOVER_CLOSE_DELAY_MS } from "./hoverClose";
 
 /**
  * Dica do atributo `title` desenhada pelo app.
@@ -80,9 +81,63 @@ describe("TitleTooltipHost", () => {
     expect(button).not.toHaveAttribute("title");
 
     leave(button);
-    expect(tooltip()).toBeNull();
+    // O `title` volta na hora; a dica some depois do respiro (abaixo).
     expect(button).toHaveAttribute("title", "Move to another group");
     expect(button).not.toHaveAttribute("data-title");
+    rest(HOVER_CLOSE_DELAY_MS);
+    expect(tooltip()).toBeNull();
+  });
+
+  // Dono, 07/12/2026: nenhuma dica some na hora em que o mouse sai.
+  it("lingers for the close delay after the pointer leaves, then hides", () => {
+    render(
+      <>
+        <TitleTooltipHost />
+        <button title="Move to another group">›</button>
+        <span>blank</span>
+      </>,
+    );
+    const button = screen.getByRole("button");
+    hover(button);
+    rest();
+    leave(button);
+    hover(screen.getByText("blank"));
+    rest(HOVER_CLOSE_DELAY_MS - 50);
+    expect(tooltip()).toHaveTextContent("Move to another group");
+    rest(100);
+    expect(tooltip()).toBeNull();
+  });
+
+  it("moving to another titled element swaps the tip at once", () => {
+    render(
+      <>
+        <TitleTooltipHost />
+        <button title="First">a</button>
+        <button title="Second">b</button>
+      </>,
+    );
+    const [a, b] = screen.getAllByRole("button");
+    hover(a);
+    rest();
+    leave(a);
+    hover(b);
+    expect(screen.getAllByRole("tooltip")).toHaveLength(1);
+    expect(tooltip()).toHaveTextContent("Second");
+  });
+
+  it("Escape still hides at once", () => {
+    render(
+      <>
+        <TitleTooltipHost />
+        <button title="Tip">a</button>
+      </>,
+    );
+    hover(screen.getByRole("button"));
+    rest();
+    act(() => {
+      fireEvent.keyDown(document, { key: "Escape" });
+    });
+    expect(tooltip()).toBeNull();
   });
 
   it("keeps the accessible name and description while the title is moved", () => {

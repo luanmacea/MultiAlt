@@ -185,7 +185,17 @@ pub async fn launch_url(url: &str) -> Result<(), String> {
         .arg(url)
         .creation_flags(CREATE_NO_WINDOW).spawn()
         .map_err(|e| format!("Failed to launch: {}", e))?;
+    PROTOCOL_FALLBACKS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     Ok(())
+}
+
+/// Quantas vezes o launch caiu no último recurso `roblox-player:`. Quem abre o
+/// cliente compara antes e depois de `launch_url` e avisa a conta quando muda
+/// (os launches da fila são em série; o aviso é só informativo).
+static PROTOCOL_FALLBACKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn protocol_fallback_count() -> u64 {
+    PROTOCOL_FALLBACKS.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// Pasta usada pelo *old join* (`RobloxPlayerBeta.exe --app -t -j`), que não
@@ -590,6 +600,269 @@ fn plan_production_build(
     }
 }
 
+// ── Item 17: BEGIN — "atualizar o Roblox?" e a checagem de suporte ─────────
+//
+// Dono, 06/12 (docs/features/launch.md, "Atualizar o Roblox?"). Quando sai uma
+// build nova, o clique em Play pode perguntar se atualiza. "No" abre a build já
+// instalada (a mesma que `plan_production_build(None, …)` escolheria), sem
+// baixar nada. Antes de abrir a velha, um veredito de suporte:
+// - `Supported`: é a atual, ou um cliente nela chegou ao jogo nas últimas 6 h;
+// - `Retired`: só com 401/403/404 do CDN de builds (resposta autoritativa,
+//   a mesma regra do `fetch_channel_build`);
+// - `Unknown`: todo o resto — timeout, 429, 5xx, erro de conexão, corpo
+//   ilegível ou um 200 de build velha (ainda servida não é ainda aceita).
+// Nada aqui grava o canal, roda o instalador do Roblox, fecha cliente ou mexe
+// no memo da build de produção: outro pedido em paralelo segue o fluxo de hoje.
+
+/// Quanto o launch espera a pessoa responder uma das duas perguntas. Sem
+/// resposta vale o fluxo de hoje (a atualização silenciosa), nunca a build velha.
+pub const ROBLOX_UPDATE_WAIT: Duration = Duration::from_secs(30);
+
+/// Teto da checagem no CDN (e da leitura da build atual). Estourou = `Unknown`.
+pub const BUILD_SUPPORT_CHECK_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Quanto vale "um cliente nesta build chegou ao jogo".
+pub const OLD_BUILD_SEEN_TTL: Duration = Duration::from_secs(6 * 3600);
+
+/// O veredito de suporte de uma build instalada.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuildSupport {
+    Supported,
+    Retired,
+    Unknown,
+}
+
+/// A regra do status do CDN para `<version>-rbxPkgManifest.txt`.
+pub fn classify_manifest_answer(status: Option<u16>, body_ok: bool, is_current: bool) -> BuildSupport {
+    if is_current {
+        return BuildSupport::Supported;
+    }
+    match status {
+        Some(401 | 403 | 404) => BuildSupport::Retired,
+        // Um 200 (com ou sem corpo legível), 429, 5xx, timeout: não dá para
+        // afirmar nada.
+        _ => {
+            let _ = body_ok;
+            BuildSupport::Unknown
+        }
+    }
+}
+
+/// Builds velhas que chegaram ao jogo há pouco (`version -> quando`).
+static OLD_BUILD_SEEN_IN_GAME: LazyLock<Mutex<std::collections::HashMap<String, std::time::Instant>>> =
+    LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+/// Builds velhas cujo cliente fechou antes de chegar ao jogo: a próxima
+/// abertura atualiza em vez de tentar a velha de novo.
+static OLD_BUILD_FAILED_TO_START: LazyLock<Mutex<std::collections::HashMap<String, std::time::Instant>>> =
+    LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+
+fn seen_within(
+    map: &std::collections::HashMap<String, std::time::Instant>,
+    version: &str,
+    now: std::time::Instant,
+    ttl: Duration,
+) -> bool {
+    map.get(version).is_some_and(|at| now.saturating_duration_since(*at) < ttl)
+}
+
+fn marked(map: &LazyLock<Mutex<std::collections::HashMap<String, std::time::Instant>>>, version: &str) -> bool {
+    map.lock()
+        .map(|m| seen_within(&m, version, std::time::Instant::now(), OLD_BUILD_SEEN_TTL))
+        .unwrap_or(false)
+}
+
+/// Um cliente aberto em `version` chegou ao jogo.
+pub fn mark_build_seen_in_game(version: &str) {
+    if let Ok(mut failed) = OLD_BUILD_FAILED_TO_START.lock() {
+        failed.remove(version);
+    }
+    if let Ok(mut seen) = OLD_BUILD_SEEN_IN_GAME.lock() {
+        seen.insert(version.to_string(), std::time::Instant::now());
+    }
+}
+
+/// O cliente aberto em `version` fechou antes de chegar ao jogo.
+pub fn mark_build_failed_to_start(version: &str) {
+    if let Ok(mut seen) = OLD_BUILD_SEEN_IN_GAME.lock() {
+        seen.remove(version);
+    }
+    if let Ok(mut failed) = OLD_BUILD_FAILED_TO_START.lock() {
+        failed.insert(version.to_string(), std::time::Instant::now());
+    }
+}
+
+pub fn build_seen_in_game(version: &str) -> bool {
+    marked(&OLD_BUILD_SEEN_IN_GAME, version)
+}
+
+pub fn build_failed_to_start(version: &str) -> bool {
+    marked(&OLD_BUILD_FAILED_TO_START, version)
+}
+
+/// O veredito, com o cliente, o endereço base do CDN e o teto como parâmetros
+/// (os testes passam um servidor local). `seen` = a build chegou ao jogo há pouco.
+async fn build_support_verdict_with(
+    client: &reqwest::Client,
+    base_url: &str,
+    version: &str,
+    current: Option<&str>,
+    limit: Duration,
+    seen: bool,
+) -> BuildSupport {
+    let is_current = current.is_some_and(|c| c.eq_ignore_ascii_case(version));
+    if is_current || seen {
+        return BuildSupport::Supported;
+    }
+    let url = format!("{base_url}{version}-rbxPkgManifest.txt");
+    let answer = tokio::time::timeout(limit, async {
+        match crate::api::http_client::send(client.get(&url)).await {
+            Err(_) => (None, false),
+            Ok(response) => {
+                let status = response.status().as_u16();
+                let body_ok = response.text().await.is_ok_and(|body| !body.trim().is_empty());
+                (Some(status), body_ok)
+            }
+        }
+    })
+    .await
+    .unwrap_or((None, false));
+    classify_manifest_answer(answer.0, answer.1, false)
+}
+
+/// O veredito da build de produção `version` contra o CDN de verdade (o mesmo
+/// host e o mesmo cliente do download das builds).
+pub async fn production_build_support(version: &str, current: Option<&str>) -> BuildSupport {
+    let client = http_client_versioned().await;
+    build_support_verdict_with(
+        &client,
+        &channel_base_url("LIVE"),
+        version,
+        current,
+        BUILD_SUPPORT_CHECK_TIMEOUT,
+        build_seen_in_game(version),
+    )
+    .await
+}
+
+/// A build de produção atual (com o cache da consulta do launch), com teto.
+pub async fn current_production_build() -> Option<String> {
+    tokio::time::timeout(BUILD_SUPPORT_CHECK_TIMEOUT, build_version_for_channel(PRODUCTION_CHANNEL))
+        .await
+        .ok()
+        .flatten()
+}
+
+/// O que fazer com a build velha depois do "No".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OldBuildStep {
+    /// Abrir a build velha.
+    OpenOld,
+    /// Abrir e vigiar: se o cliente fechar antes do jogo, perguntar.
+    OpenOldAndWatch,
+    /// Perguntar antes de abrir qualquer coisa.
+    AskBeforeLaunch,
+}
+
+/// Sem cliente aberto não há conta para derrubar: abre e vigia. Com cliente
+/// aberto, a velha só abre quando se sabe que ainda funciona.
+pub fn old_build_step(support: BuildSupport, clients_open: bool) -> OldBuildStep {
+    match (support, clients_open) {
+        (BuildSupport::Supported, _) => OldBuildStep::OpenOld,
+        (_, false) => OldBuildStep::OpenOldAndWatch,
+        (_, true) => OldBuildStep::AskBeforeLaunch,
+    }
+}
+
+/// A primeira pergunta: atualizar, perguntar ou manter a instalada.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateStep {
+    Update,
+    Ask,
+    KeepOld,
+}
+
+pub fn roblox_update_step(
+    update_available: bool,
+    has_installed: bool,
+    auto_update: bool,
+    ask_setting_on: bool,
+    keep_installed: bool,
+    may_ask: bool,
+) -> UpdateStep {
+    if !update_available || !has_installed || auto_update {
+        return UpdateStep::Update;
+    }
+    if keep_installed {
+        return UpdateStep::KeepOld;
+    }
+    if may_ask && ask_setting_on {
+        return UpdateStep::Ask;
+    }
+    UpdateStep::Update
+}
+
+/// O que a resposta da primeira pergunta muda.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AnswerEffect {
+    pub use_old: bool,
+    pub set_auto: bool,
+    pub set_keep_installed: bool,
+}
+
+pub fn roblox_update_answer_effect(yes: bool, dont_ask: bool) -> AnswerEffect {
+    AnswerEffect {
+        use_old: !yes,
+        set_auto: yes && dont_ask,
+        set_keep_installed: !yes && dont_ask,
+    }
+}
+
+/// A pergunta só vale para o caminho do protocolo (build de produção). Versão
+/// do catálogo e old join seguem como hoje.
+pub fn build_question_applies(source: ClientSource) -> bool {
+    source == ClientSource::Production
+}
+
+/// A build instalada que o "No" abre.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptBuild {
+    pub version: String,
+    pub exe: PathBuf,
+}
+
+/// A mesma escolha do `plan_production_build` sem resposta de versão: a última
+/// de produção conhecida se ainda está instalada, senão a mais nova da pasta.
+fn plan_kept_build(persisted: Option<&str>, installed: &[String]) -> Option<String> {
+    match plan_production_build(None, persisted, installed) {
+        ProductionBuildPlan::Use(version) => Some(version),
+        _ => None,
+    }
+}
+
+/// A build instalada para o "No", sem baixar nada. `None` = nada instalado.
+pub fn keep_installed_player_exe() -> Option<KeptBuild> {
+    let installed = roblox_versions_dir()
+        .map(|dir| installed_builds_newest_first(&dir))
+        .unwrap_or_default();
+    let persisted = persisted_build_file().and_then(|file| read_persisted_build(&file));
+    let version = plan_kept_build(persisted.as_deref(), &installed)?;
+    let exe = installed_player_exe(&version)?;
+    Some(KeptBuild { version, exe })
+}
+
+/// Abre `url` com um exe já escolhido (a build mantida pelo "No"). O
+/// `launch_url` de sempre continua sendo o caminho de todo o resto.
+pub fn launch_url_from(url: &str, player_exe: &std::path::Path) -> Result<(), String> {
+    std::process::Command::new(player_exe)
+        .arg(url)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("Failed to launch {}: {}", player_exe.display(), e))?;
+    Ok(())
+}
+
+// ── Item 17: END ────────────────────────────────────────────────────────────
+
 /// Builds instaladas em `versions_dir` (`version-<hex>` com o
 /// `RobloxPlayerBeta.exe`), da pasta modificada por último para a mais antiga.
 /// Pastas de staging/backup do instalador do app (`.staging-…`, `.old-…`)
@@ -826,8 +1099,15 @@ fn pick_bootstrapper_build(
     if !is_valid_version_hash(version) {
         return None;
     }
-    bootstrapper_build_candidates(dir, version)
+    // A pasta escolhida pode ser a própria build (ideia 7): só se o nome dela
+    // for a build atual — uma build velha chamaria o instalador do Roblox.
+    let itself = dir
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case(version))
+        .then(|| dir.to_path_buf());
+    itself
         .into_iter()
+        .chain(bootstrapper_build_candidates(dir, version))
         .find(|folder| ready(folder))
         .map(|folder| folder.join("RobloxPlayerBeta.exe"))
 }
@@ -858,6 +1138,11 @@ pub fn bootstrapper_use(client_dir: &str) -> BootstrapperUse {
 
 fn bootstrapper_use_for(name: &str, dir: &std::path::Path, client_dir: &str) -> BootstrapperUse {
     let client = std::path::Path::new(client_dir.trim_end_matches(['\\', '/']));
+    // A pasta escolhida é a própria build (ideia 7).
+    let chosen = dir.to_string_lossy().trim_end_matches(['\\', '/']).to_ascii_lowercase();
+    if client.to_string_lossy().to_ascii_lowercase() == chosen {
+        return BootstrapperUse::InUse(name.to_string());
+    }
     let inside = client.parent().is_some_and(|parent| {
         let parent = parent.to_string_lossy().to_ascii_lowercase();
         [dir.to_path_buf(), dir.join("Versions")]
@@ -931,15 +1216,19 @@ enum ChannelBuild {
 /// serve não prova aposentadoria: gravar `production` aí faria o launch pelo
 /// site divergir. Nesse caso o 4xx cai para `read_build`, que devolve `None`, e
 /// o registro fica intocado.
+/// O gêmeo rustls do cliente da consulta de canal (mesmos tetos, montado uma
+/// vez e reaproveitado), para a reserva de TLS (`api/http_client.rs`).
+fn channel_lookup_twin() -> Option<reqwest::Client> {
+    crate::api::http_client::shared_twin_with(CHANNEL_LOOKUP_TIMEOUT, CHANNEL_LOOKUP_TIMEOUT)
+}
+
 async fn fetch_channel_build(
     client: &reqwest::Client,
     production_url: &str,
     channel: &str,
     cdn: bool,
 ) -> Option<ChannelBuild> {
-    let resp = client
-        .get(channel_version_url(production_url, channel))
-        .send()
+    let resp = crate::api::http_client::send_with_twin(client.get(channel_version_url(production_url, channel)), channel_lookup_twin)
         .await
         .ok()?;
     let retired = matches!(
@@ -947,7 +1236,7 @@ async fn fetch_channel_build(
         reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::NOT_FOUND
     );
     if retired && cdn && !channel_is_production(channel) {
-        let production = client.get(production_url).send().await.ok()?;
+        let production = crate::api::http_client::send_with_twin(client.get(production_url), channel_lookup_twin).await.ok()?;
         return read_build(production)
             .await
             .map(ChannelBuild::RetiredUseProduction);
@@ -2159,6 +2448,22 @@ mod bootstrapper_build_tests {
         );
     }
 
+    /// Ideia 7 (05/12/2026): a "pasta personalizada" pode ser a pasta da build
+    /// em si (a que tem o RobloxPlayerBeta.exe), como a pessoa enxerga a
+    /// "pasta do Roblox". Só vale enquanto ela for a build atual.
+    #[test]
+    fn the_build_folder_itself_can_be_the_custom_folder() {
+        let dir = PathBuf::from("D").join("Games").join(CURRENT);
+        let exe = pick_bootstrapper_build(&dir, CURRENT, |folder| folder == dir.as_path());
+        assert_eq!(exe, Some(dir.join("RobloxPlayerBeta.exe")));
+        let old = PathBuf::from("D").join("Games").join("version-ffffffffffffffff");
+        assert_eq!(pick_bootstrapper_build(&old, CURRENT, |_| true).filter(|e| e.starts_with(&old) && e.parent() == Some(old.as_path())), None, "an old build folder is never opened");
+        assert_eq!(
+            bootstrapper_use_for("Custom folder", Path::new(&format!(r"D:\Games\{CURRENT}")), &format!(r"D:\Games\{CURRENT}")),
+            BootstrapperUse::InUse("Custom folder".into())
+        );
+    }
+
     #[test]
     fn changing_the_bootstrapper_forgets_the_resolved_build() {
         if let Ok(mut memo) = PRODUCTION_EXE_MEMO.lock() {
@@ -2167,6 +2472,289 @@ mod bootstrapper_build_tests {
         set_bootstrapper_source(Some(("Voidstrap".into(), PathBuf::from("bootstrapper-test-dir"))));
         assert!(PRODUCTION_EXE_MEMO.lock().unwrap().is_none());
         set_bootstrapper_source(None);
+    }
+}
+
+// Item 17 (dono, 06/12): a pergunta "atualizar o Roblox?" e a checagem de
+// suporte da build instalada (docs/features/launch.md).
+#[cfg(test)]
+mod roblox_update_question_tests {
+    use super::*;
+
+    fn builds(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn only_an_explicit_user_click_may_ask() {
+        // Toda a tabela com may_ask = false: nunca Ask.
+        for update in [false, true] {
+            for installed in [false, true] {
+                for auto in [false, true] {
+                    for ask_on in [false, true] {
+                        for keep in [false, true] {
+                            assert_ne!(
+                                roblox_update_step(update, installed, auto, ask_on, keep, false),
+                                UpdateStep::Ask,
+                                "update={update} installed={installed} auto={auto} ask_on={ask_on} keep={keep}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(roblox_update_step(true, true, false, true, false, true), UpdateStep::Ask);
+    }
+
+    #[test]
+    fn auto_update_on_never_asks_and_updates() {
+        for keep in [false, true] {
+            assert_eq!(roblox_update_step(true, true, true, true, keep, true), UpdateStep::Update);
+        }
+    }
+
+    #[test]
+    fn ask_setting_off_updates_as_today() {
+        assert_eq!(roblox_update_step(true, true, false, false, false, true), UpdateStep::Update);
+    }
+
+    #[test]
+    fn nothing_installed_always_updates() {
+        assert_eq!(roblox_update_step(true, false, false, true, true, true), UpdateStep::Update);
+        assert_eq!(roblox_update_step(false, true, false, true, true, true), UpdateStep::Update, "no update out");
+    }
+
+    #[test]
+    fn remembered_no_keeps_the_old_build_without_a_click() {
+        assert_eq!(roblox_update_step(true, true, false, true, true, false), UpdateStep::KeepOld);
+        assert_eq!(roblox_update_step(true, true, false, false, true, true), UpdateStep::KeepOld);
+    }
+
+    #[test]
+    fn yes_and_dont_ask_turns_auto_on() {
+        assert_eq!(
+            roblox_update_answer_effect(true, true),
+            AnswerEffect { use_old: false, set_auto: true, set_keep_installed: false }
+        );
+        assert_eq!(
+            roblox_update_answer_effect(true, false),
+            AnswerEffect { use_old: false, set_auto: false, set_keep_installed: false }
+        );
+        assert_eq!(
+            roblox_update_answer_effect(false, true),
+            AnswerEffect { use_old: true, set_auto: false, set_keep_installed: true }
+        );
+        assert_eq!(
+            roblox_update_answer_effect(false, false),
+            AnswerEffect { use_old: true, set_auto: false, set_keep_installed: false }
+        );
+    }
+
+    #[test]
+    fn no_opens_the_installed_build_without_downloading() {
+        // A mesma escolha do `plan_production_build(None, …)` de hoje.
+        let installed = builds(&["version-b", "version-a"]);
+        assert_eq!(plan_kept_build(Some("version-a"), &installed).as_deref(), Some("version-a"));
+        assert_eq!(plan_kept_build(None, &installed).as_deref(), Some("version-b"));
+        assert_eq!(plan_kept_build(Some("version-gone"), &installed).as_deref(), Some("version-b"));
+        // Nada instalado: nada a manter (o launch atualiza como hoje).
+        assert_eq!(plan_kept_build(Some("version-a"), &[]), None);
+        assert_eq!(plan_kept_build(None, &[]), None);
+        // E o caminho do "No" nunca baixa nada.
+        let source = include_str!("launch.rs");
+        let body = source
+            .split("pub fn keep_installed_player_exe(")
+            .nth(1)
+            .and_then(|rest| rest.split("\n}\n").next())
+            .expect("keep_installed_player_exe");
+        for forbidden in ["install_player_build", "install_build_to_dir", "ensure_production_player_exe", "PRODUCTION_EXE_MEMO"] {
+            assert!(!body.contains(forbidden), "{forbidden}");
+        }
+    }
+
+    #[test]
+    fn the_question_wait_is_capped() {
+        assert!(ROBLOX_UPDATE_WAIT <= Duration::from_secs(30));
+        assert_eq!(BUILD_SUPPORT_CHECK_TIMEOUT, Duration::from_secs(3));
+    }
+
+    #[test]
+    fn catalog_versions_never_get_the_question() {
+        assert!(build_question_applies(ClientSource::Production));
+        assert!(!build_question_applies(ClientSource::Catalog));
+        assert!(!build_question_applies(ClientSource::RegistryChannel));
+    }
+}
+
+#[cfg(test)]
+mod build_support_tests {
+    use super::*;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const OLD: &str = "version-0ld0ld0ld0ld0ld0";
+
+    fn client() -> reqwest::Client {
+        crate::api::http_client::builder_with(Duration::from_secs(5), Duration::from_secs(5))
+            .build()
+            .unwrap()
+    }
+
+    async fn serve(answer: ResponseTemplate) -> (MockServer, String) {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path(format!("/{OLD}-rbxPkgManifest.txt")))
+            .respond_with(answer)
+            .mount(&server)
+            .await;
+        let base = format!("{}/", server.uri());
+        (server, base)
+    }
+
+    async fn verdict(base: &str) -> BuildSupport {
+        build_support_verdict_with(&client(), base, OLD, Some("version-new"), Duration::from_secs(2), false).await
+    }
+
+    #[test]
+    fn classify_every_status() {
+        assert_eq!(classify_manifest_answer(Some(200), true, true), BuildSupport::Supported);
+        for status in [401, 403, 404] {
+            assert_eq!(classify_manifest_answer(Some(status), false, false), BuildSupport::Retired, "{status}");
+        }
+        for status in [200, 408, 429, 500, 502, 503] {
+            assert_eq!(classify_manifest_answer(Some(status), status == 200, false), BuildSupport::Unknown, "{status}");
+        }
+        assert_eq!(classify_manifest_answer(None, false, false), BuildSupport::Unknown);
+    }
+
+    #[tokio::test]
+    async fn current_build_is_supported() {
+        // Nem pergunta ao CDN: a build é a atual.
+        let got = build_support_verdict_with(&client(), "http://127.0.0.1:9/", OLD, Some(OLD), Duration::from_secs(1), false).await;
+        assert_eq!(got, BuildSupport::Supported);
+    }
+
+    #[test]
+    fn a_build_seen_in_game_is_supported_until_the_ttl() {
+        let now = std::time::Instant::now();
+        let mut map = std::collections::HashMap::new();
+        map.insert(OLD.to_string(), now);
+        assert!(seen_within(&map, OLD, now + Duration::from_secs(5 * 3600), OLD_BUILD_SEEN_TTL));
+        assert!(!seen_within(&map, OLD, now + OLD_BUILD_SEEN_TTL, OLD_BUILD_SEEN_TTL));
+        assert!(!seen_within(&map, "version-other", now, OLD_BUILD_SEEN_TTL));
+        assert_eq!(OLD_BUILD_SEEN_TTL, Duration::from_secs(6 * 3600));
+    }
+
+    #[tokio::test]
+    async fn the_seen_flag_makes_the_verdict_supported() {
+        let got = build_support_verdict_with(&client(), "http://127.0.0.1:9/", OLD, Some("version-new"), Duration::from_secs(1), true).await;
+        assert_eq!(got, BuildSupport::Supported);
+    }
+
+    #[test]
+    fn early_exit_clears_the_seen_mark_and_reaching_the_game_restores_it() {
+        let version = "version-5ee5ee5ee5ee5ee0";
+        mark_build_seen_in_game(version);
+        assert!(build_seen_in_game(version));
+        assert!(!build_failed_to_start(version));
+        mark_build_failed_to_start(version);
+        assert!(!build_seen_in_game(version));
+        assert!(build_failed_to_start(version));
+        mark_build_seen_in_game(version);
+        assert!(build_seen_in_game(version));
+        assert!(!build_failed_to_start(version));
+    }
+
+    #[tokio::test]
+    async fn cdn_401_403_404_mean_retired() {
+        for status in [401, 403, 404] {
+            let (_server, base) = serve(ResponseTemplate::new(status)).await;
+            assert_eq!(verdict(&base).await, BuildSupport::Retired, "HTTP {status}");
+        }
+    }
+
+    #[tokio::test]
+    async fn timeout_429_5xx_and_garbage_are_unknown_never_retired() {
+        for status in [429, 500, 502, 503, 504] {
+            let (_server, base) = serve(ResponseTemplate::new(status)).await;
+            assert_eq!(verdict(&base).await, BuildSupport::Unknown, "HTTP {status}");
+        }
+        let (_server, base) = serve(ResponseTemplate::new(200).set_body_string("<html>maintenance</html>")).await;
+        assert_eq!(verdict(&base).await, BuildSupport::Unknown, "garbage body");
+        // Conexão recusada (porta fechada).
+        assert_eq!(verdict("http://127.0.0.1:9/").await, BuildSupport::Unknown, "refused");
+        // Lento demais: o teto vence e dá Unknown.
+        let (_server, base) = serve(ResponseTemplate::new(404).set_delay(Duration::from_secs(3))).await;
+        let slow = build_support_verdict_with(&client(), &base, OLD, Some("version-new"), Duration::from_millis(200), false).await;
+        assert_eq!(slow, BuildSupport::Unknown, "timeout");
+    }
+
+    #[tokio::test]
+    async fn a_200_for_an_older_build_is_unknown_not_supported() {
+        let (_server, base) = serve(ResponseTemplate::new(200).set_body_string("v0\nRobloxApp.zip\nabc\n1\n2\n")).await;
+        assert_eq!(verdict(&base).await, BuildSupport::Unknown);
+    }
+
+    #[tokio::test]
+    async fn the_check_gives_up_after_three_seconds_as_unknown() {
+        assert_eq!(BUILD_SUPPORT_CHECK_TIMEOUT, Duration::from_secs(3));
+        let (_server, base) = serve(ResponseTemplate::new(403).set_delay(Duration::from_millis(800))).await;
+        let started = std::time::Instant::now();
+        let got = build_support_verdict_with(&client(), &base, OLD, Some("version-new"), Duration::from_millis(150), false).await;
+        assert_eq!(got, BuildSupport::Unknown);
+        assert!(started.elapsed() < Duration::from_millis(700));
+    }
+
+    #[test]
+    fn supported_opens_old_with_or_without_clients() {
+        assert_eq!(old_build_step(BuildSupport::Supported, false), OldBuildStep::OpenOld);
+        assert_eq!(old_build_step(BuildSupport::Supported, true), OldBuildStep::OpenOld);
+    }
+
+    #[test]
+    fn unknown_without_clients_opens_and_watches() {
+        assert_eq!(old_build_step(BuildSupport::Unknown, false), OldBuildStep::OpenOldAndWatch);
+    }
+
+    #[test]
+    fn unknown_with_clients_asks_before_launch() {
+        assert_eq!(old_build_step(BuildSupport::Unknown, true), OldBuildStep::AskBeforeLaunch);
+    }
+
+    /// Versão final do dono (06/12): sem cliente aberto, o "No" abre a build
+    /// configurada e vigia, seja qual for o veredito; com cliente aberto, só
+    /// a Supported abre sem perguntar antes.
+    #[test]
+    fn retired_asks_before_launch_only_with_clients_open() {
+        assert_eq!(old_build_step(BuildSupport::Retired, true), OldBuildStep::AskBeforeLaunch);
+        assert_eq!(old_build_step(BuildSupport::Retired, false), OldBuildStep::OpenOldAndWatch);
+    }
+
+    #[test]
+    fn the_update_paths_never_close_a_client_or_touch_the_channel() {
+        let source = include_str!("launch.rs");
+        let start = source.find("// ── Item 17: BEGIN").expect("item 17 block");
+        let end = source.find("// ── Item 17: END").expect("item 17 block end");
+        let code: String = source[start..end]
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        for forbidden in [
+            "set_player_channel",
+            "RobloxPlayerInstaller",
+            "roblox-player:",
+            "resume_installer",
+            "stop_installer",
+            "kill",
+            "TerminateProcess",
+            "refresh_account_session",
+            "run_with_session_retry",
+            "PRODUCTION_EXE_MEMO",
+            "install_player_build",
+        ] {
+            assert!(!code.contains(forbidden), "{forbidden}");
+        }
     }
 }
 

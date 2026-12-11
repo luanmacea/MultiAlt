@@ -90,3 +90,66 @@ describe("Settings › Launch › Clear the last Roblox sign-in", () => {
     );
   });
 });
+
+/** Onda 3 do lote RAM+ (D4): limite das tentativas automáticas, grátis. */
+describe("Settings › Launch › Retry limit", () => {
+  it("defaults to no limit and saves a number", async () => {
+    render(<Harness />);
+    const field = await screen.findByLabelText("Automatic retries before giving up");
+    expect(field).toHaveValue("0");
+    await userEvent.clear(field);
+    await userEvent.type(field, "3{Enter}");
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("update_setting", { section: "General", key: "LaunchRetryLimit", value: "3" })
+    );
+  });
+});
+
+/**
+ * Item 14 (dono, 06/12): o atraso segue o valor salvo, com piso técnico de
+ * 1 s; abaixo de 6 s a tela avisa, sem nunca recusar.
+ */
+describe("Settings › Launch › Delay between accounts", () => {
+  const WARNING = "Under 6 seconds between accounts: expect more captchas or refused logins. The launch still goes on.";
+
+  async function typeDelay(value: string) {
+    const delay = await screen.findByRole("textbox", { name: "Delay between accounts" });
+    await userEvent.clear(delay);
+    await userEvent.type(delay, value);
+    await userEvent.tab();
+  }
+
+  function savedDelays() {
+    return invokeMock.mock.calls
+      .filter(([cmd, args]) => cmd === "update_setting" && (args as { key?: string })?.key === "AccountJoinDelay")
+      .map(([, args]) => (args as { value: string }).value);
+  }
+
+  it("a_delay_of_three_is_saved_as_three", async () => {
+    stored = { General: { AccountJoinDelay: "20" } };
+    render(<Harness />);
+    await typeDelay("3");
+    await waitFor(() => expect(savedDelays()).toContain("3"));
+  });
+
+  it("warning_shows_below_six_including_a_saved_value", async () => {
+    stored = { General: { AccountJoinDelay: "4" } };
+    render(<Harness />);
+    expect(await screen.findByText(WARNING)).toBeInTheDocument();
+  });
+
+  it("no_warning_at_six_or_more", async () => {
+    stored = { General: { AccountJoinDelay: "6" } };
+    render(<Harness />);
+    await screen.findByRole("textbox", { name: "Delay between accounts" });
+    expect(screen.queryByText(WARNING)).not.toBeInTheDocument();
+  });
+
+  it("the_field_accepts_one_as_minimum", async () => {
+    stored = { General: { AccountJoinDelay: "20" } };
+    render(<Harness />);
+    await typeDelay("0");
+    await waitFor(() => expect(savedDelays()).toContain("1"));
+    expect(await screen.findByText(WARNING)).toBeInTheDocument();
+  });
+});

@@ -177,11 +177,11 @@ pub fn cache_is_fresh(cached: &CachedAllowlist, now: u64) -> bool {
     now >= cached.fetched_at && now - cached.fetched_at < CACHE_MAX_AGE_SECS
 }
 
-/// Consulta a lista em `url`, com teto de tempo e de tamanho.
+/// Consulta a lista em `url`, com teto de tempo e de tamanho. Pedido ao
+/// Roblox: vai com a reserva de TLS (gêmeo rustls com os mesmos tetos).
 pub async fn fetch_allowlist_from(client: &reqwest::Client, url: &str) -> Result<Vec<String>, String> {
-    let mut resp = client
-        .get(url)
-        .send()
+    let twin = || crate::api::http_client::shared_twin_with(FETCH_CONNECT_TIMEOUT, FETCH_TOTAL_TIMEOUT);
+    let mut resp = crate::api::http_client::send_with_twin(client.get(url), twin)
         .await
         .map_err(|e| crate::api::http_client::describe_error(&e))?;
     if !resp.status().is_success() {
@@ -456,5 +456,29 @@ mod fastflag_allowlist_tests {
         let down = mount("/ffallow/down2", 500, String::new()).await;
         assert!(resolve(&path, &down, 100, false).await.is_none());
         assert!(!path.exists());
+    }
+
+    /// Auditoria T1-c (08/12/2026): a lista de FastFlags também é pedido ao
+    /// Roblox, então com a reserva ligada vai pelo gêmeo rustls. O caminho
+    /// normal aponta para uma porta fechada; só o gêmeo, levado ao servidor
+    /// local, responde. Nada sai do PC.
+    #[cfg(feature = "rustls-pq")]
+    #[tokio::test]
+    async fn with_the_fallback_on_the_fastflag_list_goes_through_rustls() {
+        let server = wiremock::MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v2/settings/application/PCDesktopClient"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(payload(&["FFlagDebugSkyGray"])))
+            .mount(&server)
+            .await;
+        let _on = crate::api::http_client::fallback_test_support::fallback_on_via(&server.uri());
+        let normal = crate::api::http_client::builder_with(FETCH_CONNECT_TIMEOUT, FETCH_TOTAL_TIMEOUT)
+            .proxy(reqwest::Proxy::all("http://127.0.0.1:1").unwrap())
+            .build()
+            .unwrap();
+        let flags = fetch_allowlist_from(&normal, "http://clientsettingscdn.roblox.com/v2/settings/application/PCDesktopClient")
+            .await
+            .expect("the rustls twin carries the FastFlag list");
+        assert_eq!(flags, vec!["FFlagDebugSkyGray"]);
     }
 }

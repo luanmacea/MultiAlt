@@ -2,14 +2,16 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { ChevronRight, Copy, Plus, Power, Send, Trash2, UsersRound } from "lucide-react";
+import { ChevronRight, Copy, Plus, Send, Trash2, UsersRound } from "lucide-react";
 import { useStore } from "../../store.tsx";
 import { useTr as useText } from "../../i18n/text.ts";
 import { useAccountLabel } from "../../hooks/useAccountLabel";
 import { useListSelection } from "../../hooks/useListSelection";
 import { applyToSet, selectWithModifiers } from "../../utils/listSelection";
 import { useGameIdentity } from "../../hooks/useGameIdentity";
+import { setActivity } from "../layout/activeNow";
 import { PageShell } from "./PageShell";
+import { ModeStatusBar, BAR_DANGER_ACTION, TURN_ON_ACTION } from "../afk-mode/ModeStatusBar";
 import { Button } from "../ui/Button";
 import { Toggle } from "../ui/Toggle.tsx";
 import { NumberField } from "../ui/NumberField.tsx";
@@ -67,6 +69,8 @@ interface NexusElement {
 }
 
 const POLL_MS = 2000;
+/** Quanto tempo o aviso "Only X selected · Undo" fica na lista. */
+const UNDO_NOTICE_MS = 6000;
 /** Lines of Output the page keeps, the same cap as the backend (`LOG_LINES`, ideia 71). */
 export const NEXUS_LOG_LINES = 2000;
 const STOPPED: NexusStatus = { running: false, port: null, connected_count: 0 };
@@ -139,6 +143,8 @@ function NexusPageBody({ onLeave }: { onLeave: () => void }) {
         invoke<string[]>("get_nexus_log"),
       ]);
       setStatus(nextStatus ?? STOPPED);
+      // O ponto verde da barra lateral acompanha a hora em que liga ou desliga, sem esperar a leitura do menu.
+      setActivity("nexus", nextStatus?.running === true);
       const list = Array.isArray(nextAccounts) ? nextAccounts : [];
       setAccounts(list);
       // Lista com conta = o Nexus já está em uso: abre no Control (quem já usava o Nexus não pode cair num setup com
@@ -264,25 +270,32 @@ function NexusPageBody({ onLeave }: { onLeave: () => void }) {
       dataTour="nexus-page"
       onLeave={onLeave}
       bodyClassName={tab === "control" ? "flex overflow-hidden" : "nx-pane"}
-      actions={
-        <>
-          <span role="status" className="nx-status" data-on={status.running ? "true" : "false"}>
-            <span
-              aria-hidden="true"
-              className={`h-2 w-2 rounded-full ${status.running ? "bg-emerald-400" : "bg-zinc-500"}`}
-            />
-            {status.running
-              ? t("Port {{port}}: {{count}} connected", { port: status.port ?? livePort, count: status.connected_count })
-              : t("Offline")}
-          </span>
-          <Button variant={status.running ? "danger" : "success"} onClick={() => void toggleServer()}>
-            <Power size={15} aria-hidden="true" />
-            {status.running ? t("Stop") : t("Start")}
-          </Button>
-        </>
-      }
       toolbar={
         <div className="nx-tabs">
+          {/* O liga/desliga é o cartão padrão (o do Discord alerts e do Modo AFK; revisão do dono, 07/12/2026). */}
+          <div className="nx-bar">
+            <ModeStatusBar
+              testId="nexus-status"
+              running={status.running}
+              title={status.running ? t("Nexus is on") : t("Nexus is off")}
+              facts={[
+                status.running
+                  ? t("Port {{port}}: {{count}} connected", { port: status.port ?? livePort, count: status.connected_count })
+                  : t("Offline"),
+              ]}
+              actions={
+                status.running ? (
+                  <button type="button" onClick={() => void toggleServer()} className={BAR_DANGER_ACTION}>
+                    {t("Turn off Nexus")}
+                  </button>
+                ) : (
+                  <button type="button" onClick={() => void toggleServer()} className={TURN_ON_ACTION}>
+                    {t("Turn on Nexus")}
+                  </button>
+                )
+              }
+            />
+          </div>
           <div className="ui-seg">
             {tabs.map(([id, label]) => (
               <button
@@ -511,6 +524,14 @@ function ControlPanel({
     () => new Set(accounts.filter((a) => a.is_checked).map((a) => a.username))
   );
   const tickedRef = useRef(ticked);
+  // Aviso do clique simples na linha, que troca a seleção salva por só ela (dono, 06/12/2026): guarda a seleção
+  // anterior para o Undo e some sozinho depois de uns segundos ou na próxima mudança de seleção.
+  const [undoNotice, setUndoNotice] = useState<{ name: string; previous: string[] } | null>(null);
+  useEffect(() => {
+    if (!undoNotice) return;
+    const timer = setTimeout(() => setUndoNotice(null), UNDO_NOTICE_MS);
+    return () => clearTimeout(timer);
+  }, [undoNotice]);
   const pendingWrites = useRef(0);
   const lastWriteDone = useRef(0);
   const writeChain = useRef<Promise<void>>(Promise.resolve());
@@ -524,6 +545,8 @@ function ControlPanel({
 
   const setTicked = useCallback(
     (usernames: string[]) => {
+      // Qualquer mudança de seleção encerra o aviso "Only X selected · Undo".
+      setUndoNotice(null);
       const next = new Set(usernames);
       tickedRef.current = next;
       setTickedState(next);
@@ -570,13 +593,22 @@ function ControlPanel({
    * a borda em volta) vale como ela, para um clique que erra a caixinha por pouco não virar clique na linha.
    */
   function clickAccount(username: string, event: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }, box = false) {
-    const result = selectWithModifiers(order, tickedNow(), anchor.current, username, {
+    const previous = tickedNow();
+    const plain = !box && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+    const result = selectWithModifiers(order, previous, anchor.current, username, {
       ctrl: box || event.ctrlKey || event.metaKey,
       shift: event.shiftKey,
     });
     anchor.current = result.anchor;
     if (event.shiftKey) window.getSelection?.()?.removeAllRanges();
     void setTicked(result.selected);
+    const changed = previous.length !== result.selected.length || previous.some((name, i) => name !== result.selected[i]);
+    if (plain && changed) setUndoNotice({ name: nameOf(username), previous });
+  }
+  function undoSelection() {
+    if (!undoNotice) return;
+    anchor.current = null;
+    void setTicked(undoNotice.previous);
   }
   const selection = useListSelection<string>({
     order,
@@ -782,6 +814,16 @@ function ControlPanel({
             })
           )}
         </div>
+
+        {undoNotice ? (
+          <div role="status" data-testid="nx-undo" className="nx-undo">
+            <span>{t("Only {{name}} selected", { name: undoNotice.name })}</span>
+            <span aria-hidden="true">·</span>
+            <button type="button" className="nx-undo-button" onClick={undoSelection}>
+              {t("Undo")}
+            </button>
+          </div>
+        ) : null}
 
         <div className="nx-add">
           <input

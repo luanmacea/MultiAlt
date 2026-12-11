@@ -32,6 +32,13 @@ describe("credential errors", () => {
     expect(credentialErrorText("password-saved-failed:C:\\x: denied", t)).toContain("(C:\\x: denied)");
   });
 
+  it("a random password that changed on Roblox but did not reach the disk is shown (audit, 05/12/2026)", () => {
+    const text = credentialErrorText("random-password-saved-failed:Abc23xyz:Failed to write account file: C:\\x: denied", t);
+    expect(text).toContain("Abc23xyz");
+    expect(text).toContain("(Failed to write account file: C:\\x: denied)");
+    expect(text).toMatch(/Write it down now/);
+  });
+
   it("an error that is not about credentials stays as it came", () => {
     expect(credentialErrorText("Account 9 not found", t)).toBe("Account 9 not found");
   });

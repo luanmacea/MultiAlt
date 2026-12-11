@@ -205,7 +205,8 @@ fn b04_unlisted_flags_are_dropped_and_reported_sorted() {
         split_allowlisted_fast_flags_json("  ").unwrap_err(),
         "The allowed FastFlags JSON is turned on but empty"
     );
-    assert!(split_allowlisted_fast_flags_json("{x").unwrap_err().starts_with("The allowed FastFlags JSON is not valid: "));
+    // Entrada quebrada cai sozinha (09/12/2026): o texto todo só falha vazio ou sem ser objeto.
+    assert!(split_allowlisted_fast_flags_json("{x").unwrap().0.is_empty());
     assert_eq!(
         split_allowlisted_fast_flags_json("[1]").unwrap_err(),
         "The allowed FastFlags JSON has to be an object"

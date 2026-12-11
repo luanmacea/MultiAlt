@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { cargoLockPackages, generate, INVENTORY_FILE, inventoryJson, NOTICES_FILE, npmPackages, ROOT, type Inventory } from "./notices";
+import { existsSync } from "node:fs";
+import { cargoLockPackages, generate, INVENTORY_FILE, inventoryJson, NOTICES_FILE, npmPackages, PRO_NOTICES_FILE, ROOT, type Inventory } from "./notices";
 
 /**
  * Avisos de licença de terceiros (jurídico, 02/12/2026). MIT, Apache, BSD, ISC, MPL etc. pedem o aviso em toda cópia
@@ -70,9 +71,15 @@ describe("third-party notices", () => {
     "the committed files are exactly what the generator produces",
     () => {
       expect(cargoOffline, "the cargo registry cache is missing: run `cargo fetch --locked` in src-tauri before the tests").toBe(true);
-      const { markdown, inventory: fresh } = generate();
+      const { markdown, inventory: fresh, pro } = generate();
       expect(inventoryJson(fresh) === read(INVENTORY_FILE), `inventory.json is stale, ${RUN}`).toBe(true);
       expect(markdown === notices, `THIRD-PARTY-NOTICES.md is stale, ${RUN}`).toBe(true);
+      // A PRO: o anexo com o que só ela compila (src-tauri/notices/pro.md), que só o exe PRO leva.
+      if (pro) {
+        expect(existsSync(PRO_NOTICES_FILE), `src-tauri/notices/pro.md is missing, ${RUN}`).toBe(true);
+        expect(pro.markdown === read(PRO_NOTICES_FILE), `src-tauri/notices/pro.md is stale, ${RUN}`).toBe(true);
+        for (const p of pro.included) expect(fresh.rust.included, `${p} is PRO-only and must stay out of the public file`).not.toContain(p);
+      }
     },
     180_000,
   );

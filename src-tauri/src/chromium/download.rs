@@ -368,6 +368,7 @@ fn archive_client(idle: Duration) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .connect_timeout(http_client::CONNECT_TIMEOUT)
         .read_timeout(idle)
+        .dns_resolver(std::sync::Arc::new(crate::api::secure_dns::app_resolver()))
         .redirect(pinned_redirects(archive_url_refusal))
         .build()
         .map_err(|e| format!("Browser download failed: {e}"))

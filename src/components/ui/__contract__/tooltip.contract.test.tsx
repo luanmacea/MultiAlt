@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 import { Tooltip } from "../Tooltip";
+import { HOVER_CLOSE_DELAY_MS } from "../hoverClose";
 import { TITLE_TOOLTIP_DELAY_MS, TitleTooltipHost, placeTitleTooltip } from "../TitleTooltip";
 
 /**
@@ -75,7 +76,7 @@ describe("Tooltip", () => {
     expect(document.body).toContainElement(t);
   });
 
-  it("leaving before the delay cancels it; leaving after hides it", () => {
+  it("leaving before the delay cancels it; leaving after hides it a moment later", () => {
     render(
       <Tooltip content="X" delayMs={200}>
         <span>anchor</span>
@@ -92,7 +93,56 @@ describe("Tooltip", () => {
     advance(200);
     expect(tip()).not.toBeNull();
     fireEvent.mouseLeave(anchor);
+    advance(HOVER_CLOSE_DELAY_MS - 50);
+    expect(tip()).not.toBeNull();
+    advance(100);
     expect(tip()).toBeNull();
+  });
+
+  // Dono, 07/12/2026: nada fecha na hora em que o mouse sai.
+  it("coming back to the anchor within the close delay keeps it open", () => {
+    render(
+      <Tooltip content="X" delayMs={0}>
+        <span>anchor</span>
+      </Tooltip>,
+    );
+    const anchor = screen.getByText("anchor").parentElement as HTMLElement;
+    fireEvent.mouseEnter(anchor);
+    fireEvent.mouseLeave(anchor);
+    advance(100);
+    fireEvent.mouseEnter(anchor);
+    advance(HOVER_CLOSE_DELAY_MS * 3);
+    expect(tip()).not.toBeNull();
+  });
+
+  it("interactive: stays open while the pointer is on the tooltip, closes a moment after it leaves", () => {
+    render(
+      <Tooltip content="Read me" delayMs={0} interactive>
+        <span>anchor</span>
+      </Tooltip>,
+    );
+    const anchor = screen.getByText("anchor").parentElement as HTMLElement;
+    fireEvent.mouseEnter(anchor);
+    const box = tip()!.parentElement as HTMLElement;
+    expect(box).not.toHaveClass("pointer-events-none");
+    fireEvent.mouseLeave(anchor);
+    advance(100);
+    fireEvent.mouseEnter(box);
+    advance(HOVER_CLOSE_DELAY_MS * 3);
+    expect(tip()).not.toBeNull();
+    fireEvent.mouseLeave(box);
+    advance(HOVER_CLOSE_DELAY_MS + 10);
+    expect(tip()).toBeNull();
+  });
+
+  it("not interactive: clicks pass through the tooltip", () => {
+    render(
+      <Tooltip content="Plain" delayMs={0}>
+        <span>anchor</span>
+      </Tooltip>,
+    );
+    fireEvent.mouseEnter(screen.getByText("anchor").parentElement as HTMLElement);
+    expect(tip()!.parentElement).toHaveClass("pointer-events-none");
   });
 
   it("delayMs 0 opens at once", () => {
@@ -137,6 +187,8 @@ describe("Tooltip", () => {
     fireEvent.mouseLeave(a);
     advance(100);
     fireEvent.mouseEnter(b);
+    // Uma dica por vez: a primeira, ainda no respiro de fechamento, sai na hora.
+    expect(screen.getAllByRole("tooltip")).toHaveLength(1);
     expect(tip()).toHaveTextContent("Second");
   });
 
@@ -156,6 +208,7 @@ describe("Tooltip", () => {
     fireEvent.mouseEnter(a);
     advance(400);
     fireEvent.mouseLeave(a);
+    advance(HOVER_CLOSE_DELAY_MS); // fecha aqui
     advance(1000);
     fireEvent.mouseEnter(b);
     expect(tip()).toBeNull();

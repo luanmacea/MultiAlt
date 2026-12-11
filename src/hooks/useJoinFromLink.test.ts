@@ -136,6 +136,86 @@ describe("pasting a link anywhere in the app", () => {
   });
 });
 
+/** Um arraste de fora (navegador): `text/uri-list` e `text/plain`. */
+function dragEvent(type: "dragover" | "drop", data: Record<string, string>, target: EventTarget = document.body) {
+  const event = new Event(type, { bubbles: true, cancelable: true }) as DragEvent;
+  const dataTransfer = {
+    types: Object.keys(data),
+    getData: (format: string) => data[format] ?? "",
+    dropEffect: "none",
+  };
+  Object.defineProperty(event, "dataTransfer", { value: dataTransfer });
+  target.dispatchEvent(event);
+  return event;
+}
+
+describe("dragging a game link onto the window (onda 3 do lote RAM+)", () => {
+  it("asks and joins with the selected accounts, the same as pasting", async () => {
+    const store = setStore({ accounts: ACCOUNTS, selectedAccounts: ACCOUNTS });
+    renderHook(() => useJoinLinkPaste());
+    const over = dragEvent("dragover", { "text/uri-list": VIP });
+    // Sem isto o WebView2 não deixa soltar (e, solto, navegaria para o link).
+    expect(over.defaultPrevented).toBe(true);
+    let drop: Event | undefined;
+    await act(async () => {
+      drop = dragEvent("drop", { "text/uri-list": `# comentario\r\n${VIP}\r\n`, "text/plain": VIP });
+    });
+    expect(drop?.defaultPrevented).toBe(true);
+    await waitFor(() => expect(store.launchMultiple).toHaveBeenCalledWith([11, 22], expect.objectContaining({ placeId: "606849621" })));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("2"), false, expect.anything());
+    expect(invokeMock).toHaveBeenCalledWith("resolve_join_link", { userId: 11, link: VIP });
+  });
+
+  it("never lets a dropped link navigate the window, even when it is not a join link", async () => {
+    const store = setStore({ accounts: ACCOUNTS, selectedAccounts: ACCOUNTS });
+    renderHook(() => useJoinLinkPaste());
+    let drop: Event | undefined;
+    await act(async () => {
+      drop = dragEvent("drop", { "text/uri-list": "https://example.com/" });
+    });
+    expect(drop?.defaultPrevented).toBe(true);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(store.launchMultiple).not.toHaveBeenCalled();
+  });
+
+  it("leaves drops that the screen already handled alone (account list, import)", async () => {
+    const store = setStore({ accounts: ACCOUNTS, selectedAccounts: ACCOUNTS });
+    renderHook(() => useJoinLinkPaste());
+    const zone = document.createElement("div");
+    zone.addEventListener("drop", (e) => e.preventDefault());
+    document.body.appendChild(zone);
+    await act(async () => {
+      dragEvent("drop", { "text/plain": VIP }, zone);
+    });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(store.launchMultiple).not.toHaveBeenCalled();
+    zone.remove();
+  });
+
+  it("leaves a drop into a text field alone", async () => {
+    setStore({ accounts: ACCOUNTS, selectedAccounts: ACCOUNTS });
+    renderHook(() => useJoinLinkPaste());
+    const input = document.createElement("input");
+    document.body.appendChild(input);
+    let drop: Event | undefined;
+    await act(async () => {
+      drop = dragEvent("drop", { "text/plain": VIP }, input);
+    });
+    expect(drop?.defaultPrevented).toBe(false);
+    expect(confirm).not.toHaveBeenCalled();
+    input.remove();
+  });
+
+  it("says what to do with no account selected", async () => {
+    const store = setStore({ accounts: ACCOUNTS, selectedAccounts: [] });
+    renderHook(() => useJoinLinkPaste());
+    await act(async () => {
+      dragEvent("drop", { "text/uri-list": VIP });
+    });
+    expect(store.addToast).toHaveBeenCalledWith(expect.stringContaining("Select the accounts first"), "warn");
+  });
+});
+
 describe("--join <link> from the command line", () => {
   it("joins with the named account, or with the selected ones", async () => {
     const store = setStore({ accounts: ACCOUNTS, selectedAccounts: [ACCOUNTS[1]] });

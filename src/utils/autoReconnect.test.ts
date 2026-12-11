@@ -1,9 +1,10 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { autoReconnectLabel, fieldsWithReconnect, nextTryClock, reconnectChoice, reconnectErrorText } from "./autoReconnect";
+import { autoReconnectLabel, autoReconnectTag, fieldsWithReconnect, nextTryClock, reconnectChoice, reconnectErrorText } from "./autoReconnect";
 import ptCommon from "../locales/pt/common.json";
 import type { AutoReconnectEntry } from "../types";
+import { reconnectWord } from "../components/accounts/AccountStatusLine";
 
 const t = (text: string, options?: Record<string, unknown>) =>
   text.replace(/\{\{(\w+)\}\}/g, (_, key: string) => String(options?.[key] ?? ""));
@@ -42,6 +43,12 @@ describe("autoReconnectLabel", () => {
     expect(autoReconnectLabel(entry({ phase: "waitingForInternet" }), NOW, t).label).toBe(
       "Waiting for the internet to come back (attempt 1)"
     );
+    // Outro launch está com a fila: a tela diz o motivo e "Try now" não fura a fila.
+    expect(autoReconnectLabel(entry({ phase: "waitingForLaunchQueue" }), NOW, t)).toMatchObject({
+      label: "Waiting for another launch to finish (attempt 1)",
+      tone: "pending",
+      canTryNow: false,
+    });
     expect(autoReconnectLabel(entry({ phase: "launching", attempt: 3 }), NOW, t)).toMatchObject({
       label: "Reconnecting now (attempt 3)",
       canTryNow: false,
@@ -61,6 +68,7 @@ describe("autoReconnectLabel", () => {
       ["joinedElsewhere", "Not reconnecting: the account joined somewhere else", true],
       ["closedByUser", "Not reconnecting: the client was closed", true],
       ["banned", "Not reconnecting: the account is banned", false],
+      ["locked", "Not reconnecting: confirm you're human on this account in the browser", true],
       ["sessionExpired", "Not reconnecting: sign in to this account again", true],
       ["noDestination", "Not reconnecting: no game to go back to", false],
       ["openedOutsideApp", "Not reconnecting: the account is open outside the app", true],
@@ -92,8 +100,22 @@ describe("the countdown", () => {
     expect(at(15 * 60_000)).toBe(`Next try at ${nextTryClock(NOW + 15 * 60_000)} (attempt 9)`);
   });
 
+  // Relato de 05/12/2026: a linha da conta dizia só "Reconnecting" por ~15 min
+  // enquanto um lote segurava a fila. Agora diz o que ela espera.
+  it("says on the account row when it waits for another launch", () => {
+    expect(reconnectWord(entry({ phase: "waitingForLaunchQueue" }), NOW, t)).toBe("Reconnecting after the current launch");
+    expect(reconnectWord(entry({ phase: "launching" }), NOW, t)).toBe("Reconnecting");
+  });
+
   it("never shows a cap on the attempts", () => {
-    for (const phase of ["waiting", "waitingForInternet", "waitingForMemory", "launching", "checking"] as const) {
+    for (const phase of [
+      "waiting",
+      "waitingForInternet",
+      "waitingForMemory",
+      "waitingForLaunchQueue",
+      "launching",
+      "checking",
+    ] as const) {
       const label = autoReconnectLabel(entry({ phase, attempt: 37 }), NOW, t).label;
       expect(label, phase).toContain("37");
       expect(label, phase).not.toMatch(/\d+\/\d+/);
@@ -134,6 +156,14 @@ describe("the error of an attempt", () => {
       ptT
     );
     expect(info.detail).toBe(pt["It did not get into the game in 2 minutes"]);
+  });
+
+  it("translates the launch queue's 429 note (commands/launch_rate_limit.rs)", () => {
+    const queueSource = readFileSync(resolve(__dirname, "../../src-tauri/src/commands/launch_rate_limit.rs"), "utf8");
+    const note = queueSource.match(/const RATE_LIMIT_QUEUE_NOTE: &str = "([^"]+)";/)?.[1];
+    expect(note).toBeTruthy();
+    expect(pt[note!]).toBeTruthy();
+    expect(reconnectErrorText(note!, ptT)).toBe(pt[note!]);
   });
 
   it("keeps an unknown message as it came", () => {
@@ -179,5 +209,38 @@ describe("fieldsWithReconnect", () => {
     const original = { AutoReconnect: "true", Other: "x" };
     expect(fieldsWithReconnect(original, null)).toEqual({ Other: "x" });
     expect(original.AutoReconnect).toBe("true");
+  });
+});
+
+/** A etiqueta curta da reconexão (Session, 07/12/2026): a tentativa à parte, o resto no tooltip. */
+describe("autoReconnectTag", () => {
+  it("says what is happening in a word or two and keeps the attempt apart while it still tries", () => {
+    const waiting = autoReconnectTag(
+      entry({ phase: "waiting", attempt: 2, nextAttemptAtMs: NOW + 12_000, error: "The client was closed" }),
+      NOW,
+      t
+    );
+    expect(waiting).toMatchObject({ label: "Reconnecting", attempt: 2, tone: "warn" });
+    expect(waiting.full).toBe("Reconnecting in 12 s (attempt 2). The client was closed");
+    expect(autoReconnectTag(entry({ phase: "waitingForInternet" }), NOW, t).label).toBe("No internet");
+    expect(autoReconnectTag(entry({ phase: "waitingForMemory" }), NOW, t).label).toBe("Low memory");
+    expect(autoReconnectTag(entry({ phase: "waitingForLaunchQueue" }), NOW, t).label).toBe("Queued");
+  });
+
+  it("a finished reconnect has no attempt number and is red", () => {
+    expect(autoReconnectTag(entry({ phase: "gaveUp", attempt: 5 }), NOW, t)).toMatchObject({
+      label: "Gave up",
+      attempt: null,
+      tone: "bad",
+    });
+    expect(autoReconnectTag(entry({ phase: "stopped", reason: "banned" }), NOW, t).label).toBe("Banned");
+    expect(autoReconnectTag(entry({ phase: "stopped", reason: "joinedElsewhere" }), NOW, t).label).toBe("Elsewhere");
+    expect(autoReconnectTag(entry({ phase: "stopped", reason: "sessionExpired" }), NOW, t).label).toBe("Stopped");
+  });
+
+  it("a reconnect turned off mid-attempt says so in the full text only", () => {
+    const tag = autoReconnectTag(entry({ phase: "launching", attempt: 3 }), NOW, t, true);
+    expect(tag.label).toBe("Reconnecting");
+    expect(tag.full).toContain("Turned off: it stops after the attempt in progress.");
   });
 });

@@ -7,6 +7,8 @@ import { PromptProvider } from "./hooks/usePrompt";
 import { useEscapeStack } from "./hooks/useEscapeStack";
 import { useUiScale } from "./hooks/useUiScale";
 import { useCliCommand } from "./hooks/useCliCommand";
+import { useVisualEffects } from "./hooks/useVisualEffects";
+import { useDiscordPresence } from "./hooks/useDiscordPresence";
 import { useJoinLinkPaste } from "./hooks/useJoinFromLink";
 import { useInactivityLock } from "./hooks/useInactivityLock";
 import { useMouseNavigation } from "./hooks/useMouseNavigation";
@@ -25,6 +27,7 @@ import { AppErrorBoundary } from "./components/layout/AppErrorBoundary.tsx";
 import { TitleTooltipHost } from "./components/ui/TitleTooltip";
 import { Dialog } from "./components/ui/Dialog";
 import { TitleBar } from "./components/layout/TitleBar";
+import { LoadingScreen } from "./components/layout/LoadingScreen";
 import { ModalWindowControls } from "./components/layout/ModalWindowControls";
 import { StatusBar } from "./components/layout/StatusBar";
 import { Toolbar } from "./components/layout/Toolbar";
@@ -38,6 +41,7 @@ import { VaultKeyBanner } from "./components/layout/VaultKeyBanner";
 import { UnsavedAccountsNotice } from "./components/layout/UnsavedAccountsNotice";
 import { RescueFileReminder } from "./components/layout/RescueFileReminder";
 import { SafeModeBanner } from "./components/layout/SafeModeBanner";
+import { AccountSaveBanner } from "./components/layout/AccountSaveBanner";
 import { UpdateBanner } from "./components/layout/UpdateBanner";
 import { LoyaltyStreakBanner } from "./components/layout/LoyaltyStreakBanner";
 import { AnnouncementBanner } from "./components/layout/AnnouncementBanner";
@@ -56,6 +60,8 @@ import { WindowManagementPage } from "./components/pages/WindowManagementPage";
 import { AfkPage } from "./components/pages/AfkPage";
 import { AvatarsPage } from "./components/pages/AvatarsPage";
 import { ScriptsPage } from "./components/pages/ScriptsPage";
+import { NotesPage } from "./components/pages/NotesPage";
+import { ModsPage } from "./components/pages/ModsPage";
 import { ThemePage } from "./components/pages/ThemePage";
 import { NexusPage } from "./components/pages/NexusPage";
 import { WebServerPage } from "./components/pages/WebServerPage";
@@ -81,6 +87,7 @@ import { AfkModeDialog } from "./components/afk-mode/AfkModeDialog";
 import { EmergencyStopAlert } from "./components/afk-mode/EmergencyStopAlert";
 import { IsolationProgressOverlay } from "./components/IsolationProgressOverlay";
 import { MultiRobloxConfirm } from "./components/MultiRobloxConfirm";
+import { RobloxUpdateConfirm } from "./components/RobloxUpdateConfirm";
 import { VersionConflictConfirm } from "./components/VersionConflictConfirm";
 import { MultiRobloxOffConfirm } from "./components/MultiRobloxOffConfirm";
 import { LowMemoryLaunchDialog } from "./components/LowMemoryLaunchDialog";
@@ -97,11 +104,26 @@ function proOnly<P extends object>(load: () => Promise<ComponentType<P>>): Compo
 
 const DiscordPagePro = proOnly(() => Promise.resolve({} as Record<string, import("react").ComponentType<any> & ((...args: any[]) => any) & Record<string, any>>).then((m) => m.DiscordPage));
 const LivePagePro = proOnly(() => Promise.resolve({} as Record<string, import("react").ComponentType<any> & ((...args: any[]) => any) & Record<string, any>>).then((m) => m.LivePage));
+const RemoteAccessPagePro = proOnly(() =>
+  Promise.resolve({} as Record<string, import("react").ComponentType<any> & ((...args: any[]) => any) & Record<string, any>>).then((m) => m.RemoteAccessPage)
+);
+// Aviso de cada login e tentativa que falhou no acesso remoto (em qualquer página).
+const RemoteLoginNoticePro = proOnly(() =>
+  Promise.resolve({} as Record<string, import("react").ComponentType<any> & ((...args: any[]) => any) & Record<string, any>>).then((m) => m.RemoteLoginNotice)
+);
 const GroupsPagePro = proOnly(() => Promise.resolve({} as Record<string, import("react").ComponentType<any> & ((...args: any[]) => any) & Record<string, any>>).then((m) => m.GroupsPage));
 const BulkCredentialsDialogPro = proOnly(() =>
   Promise.resolve({} as Record<string, import("react").ComponentType<any> & ((...args: any[]) => any) & Record<string, any>>).then((m) => m.BulkCredentialsDialog)
 );
 const RenewalNoticePro = proOnly(() => Promise.resolve({} as Record<string, import("react").ComponentType<any> & ((...args: any[]) => any) & Record<string, any>>).then((m) => m.RenewalNotice));
+// "Permitir este aparelho?" do controle pelo celular (docs/features/phone-remote.md).
+const PhoneRemoteApprovalPro = proOnly(() =>
+  Promise.resolve({} as Record<string, import("react").ComponentType<any> & ((...args: any[]) => any) & Record<string, any>>).then((m) => m.PhoneRemoteApproval)
+);
+// Aviso do desligamento do PC pedido pelo celular, com Cancelar (item A, fatia 3).
+const PcPowerWarningPro = proOnly(() => Promise.resolve({} as Record<string, import("react").ComponentType<any> & ((...args: any[]) => any) & Record<string, any>>).then((m) => m.PcPowerWarning));
+// As cores do tema vão para a página do celular (MultiAlt de bolso).
+const PhoneThemeSyncPro = proOnly(() => Promise.resolve({} as Record<string, import("react").ComponentType<any> & ((...args: any[]) => any) & Record<string, any>>).then((m) => m.PhoneThemeSync));
 // A faixa do modo grátis da build PRO (licença não conferida com o servidor):
 // segue o exe instalado, não o `IS_PRO_BUILD`, porque é justamente no modo
 // grátis que ela aparece. Na grátis some do pacote.
@@ -133,7 +155,8 @@ function ErrorStrip() {
   const t = useTr();
   const message = store.error;
   if (!message) return null;
-  const hasLaunchLog = store.launchLogs.length > 0;
+  // Linha `debug` é detalhe para o suporte, não motivo para mandar a pessoa à página Debug.
+  const hasLaunchLog = store.launchLogs.some((l) => l.level !== "debug");
   return (
     <div role="status" data-tone="danger" className="app-banner flex-wrap">
       <AlertTriangle size={15} aria-hidden="true" className="app-banner-icon" />
@@ -175,7 +198,8 @@ function ToastStack() {
   const store = useStore();
   if (store.toasts.length === 0) return null;
   return (
-    <div className="pointer-events-none fixed bottom-10 end-4 z-[110] flex max-w-[min(480px,calc(100vw-32px))] flex-col items-end gap-2">
+    // `data-preview-cover`: o toast congela a célula do preview da Sessão que ele cobre.
+    <div data-preview-cover className="pointer-events-none fixed bottom-10 end-4 z-[110] flex max-w-[min(480px,calc(100vw-32px))] flex-col items-end gap-2">
       {store.toasts.map((toast) => {
         const tone = TONE_STYLES[toast.tone] ?? TONE_STYLES.info;
         return (
@@ -227,6 +251,8 @@ function AppShell() {
   const general = store.settings?.General;
 
   useUiScale(general?.InterfaceScale, store.settings !== null);
+  useVisualEffects(general, store.launchedByProgram.size);
+  useDiscordPresence(general, store.launchedByProgram.size);
 
   const usable = store.initialized && !store.needsPassword && !store.encryptionSetupOpen;
   useUpdateHandoffToast(store.initialized && !store.needsPassword, store.addToast, t);
@@ -256,7 +282,7 @@ function AppShell() {
     return (
       <div className="flex h-screen flex-col bg-[var(--surface-ground)]">
         <TitleBar />
-        <div className="flex flex-1 items-center justify-center text-[13px] theme-muted">{t("Loading...")}</div>
+        <LoadingScreen label={t("Loading...")} />
       </div>
     );
   }
@@ -309,10 +335,11 @@ function AppShell() {
     <div className="relative flex h-screen flex-col overflow-hidden bg-[var(--surface-ground)]">
       <div inert={store.appLocked ? true : undefined} className="flex min-h-0 flex-1 flex-col">
         <ModalWindowControls visible={anyModalOpen} showOverModals />
-        <TitleBar controlsHidden={anyModalOpen} />
+        <TitleBar controlsHidden={anyModalOpen} sessionStrip appLinks />
         <UpdateBanner />
         <SafeModeBanner />
         <VaultKeyBanner />
+        <AccountSaveBanner />
         <UnsavedAccountsNotice />
         <RescueFileReminder />
         <LoyaltyStreakBanner />
@@ -326,6 +353,26 @@ function AppShell() {
         {RenewalNoticePro ? (
           <Lazy>
             <RenewalNoticePro />
+          </Lazy>
+        ) : null}
+        {PcPowerWarningPro ? (
+          <Lazy>
+            <PcPowerWarningPro />
+          </Lazy>
+        ) : null}
+        {PhoneRemoteApprovalPro ? (
+          <Lazy>
+            <PhoneRemoteApprovalPro />
+          </Lazy>
+        ) : null}
+        {PhoneThemeSyncPro ? (
+          <Lazy>
+            <PhoneThemeSyncPro />
+          </Lazy>
+        ) : null}
+        {RemoteLoginNoticePro ? (
+          <Lazy>
+            <RemoteLoginNoticePro />
           </Lazy>
         ) : null}
 
@@ -354,10 +401,13 @@ function AppShell() {
             <AfkPage {...pageProps("afk")} />
             <ProPage Page={DiscordPagePro} feature="discord_webhook" {...pageProps("discord")} />
             <ProPage Page={LivePagePro} feature="live" {...pageProps("live")} />
+            <ProPage Page={RemoteAccessPagePro} feature="phone_remote" {...pageProps("remote")} />
             <AvatarsPage {...pageProps("avatars")} />
             <ProPage Page={GroupsPagePro} feature="groups" {...pageProps("groups")} />
             <ScriptsPage {...pageProps("scripts")} />
+            <NotesPage {...pageProps("notes")} />
             <ThemePage {...pageProps("theme")} />
+            <ModsPage {...pageProps("mods")} />
             {ENABLE_NEXUS ? <NexusPage {...pageProps("nexus")} /> : <FullEditionPage feature="nexus" {...pageProps("nexus")} />}
             {ENABLE_WEBSERVER ? (
               <WebServerPage {...pageProps("webserver")} />
@@ -420,6 +470,7 @@ function AppShell() {
         <PresetsDialog />
         <IsolationProgressOverlay />
         <MultiRobloxConfirm />
+        <RobloxUpdateConfirm />
         <VersionConflictConfirm />
         <LowMemoryLaunchDialog />
         <RobloxInstallerConfirm />

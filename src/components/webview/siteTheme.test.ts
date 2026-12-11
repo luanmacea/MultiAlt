@@ -325,6 +325,24 @@ describe("roblox.com theme script on a real page (Webview)", () => {
     expect(savedTheme(store)).toEqual({ version: 0, data: [[42, 1]] });
   });
 
+  it("a page change fixes only what changed, without re-scanning the whole document", async () => {
+    const page = openPage(new Map(), "rbx-body", SERVER_DARK, script(7, false, false));
+    await page.settle();
+    expectAllLight(page.doc);
+    const scan = vi.spyOn(page.doc, "querySelectorAll");
+    const card = page.doc.createElement("div");
+    card.innerHTML = '<span class="popover dark-theme"></span>';
+    card.className = "featured-game-container dark-theme";
+    page.doc.body.appendChild(card);
+    page.doc.querySelector(".rbx-left-col")!.className = "rbx-left-col dark-theme";
+    await page.settle();
+    expect(scan).not.toHaveBeenCalled();
+    scan.mockRestore();
+    expectAllLight(page.doc);
+    expect(card.classList.contains("light-theme")).toBe(true);
+    expect(card.querySelector(".popover")?.classList.contains("light-theme")).toBe(true);
+  });
+
   it("never loops: once the page is in the mode, nothing more is written", async () => {
     const page = openPage(new Map(), "rbx-body", SERVER_DARK, script(7, false, false));
     await page.settle();

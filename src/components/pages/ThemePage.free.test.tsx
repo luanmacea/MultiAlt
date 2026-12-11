@@ -44,7 +44,28 @@ describe("Theme page › Background gradient in the free build", () => {
     const commands = invokeMock.mock.calls.map((c) => c[0]);
     expect(commands).not.toContain("get_custom_gradient");
     expect(commands).not.toContain("set_custom_gradient");
+    // Imagem de fundo (onda 8 do lote RAM+): a grátis nunca lê, escolhe nem pinta.
+    expect(commands).not.toContain("get_background_image");
+    expect(commands).not.toContain("pick_background_image");
+    expect(commands).not.toContain("clear_background_image");
+    expect(document.documentElement.dataset.bgImage).toBeUndefined();
     expect(document.documentElement.dataset.customGradient).toBeUndefined();
     expect(screen.queryByTestId("theme-gradient-customize")).not.toBeInTheDocument();
+  });
+});
+
+describe("Theme page > Background image in the free build", () => {
+  it("shows the image option locked with the PRO badge and the upgrade path", async () => {
+    setStore({ theme: null });
+    render(<ThemePage active onLeave={vi.fn()} />);
+    const section = screen.getByTestId("theme-background-section");
+    expect(within(section).getByRole("heading", { name: "Background image" })).toBeInTheDocument();
+    const locked = within(section).getByTestId("theme-background-locked");
+    expect(locked).toHaveAttribute("data-pro-locked", "custom_gradient");
+    expect(within(locked).getByText("PRO")).toBeInTheDocument();
+    expect(within(locked).getByRole("switch", { name: "Background image" })).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(within(locked).getByRole("button", { name: "Unlock with PRO" }));
+    expect(openUpgradeDialog).toHaveBeenCalledWith("custom_gradient");
+    expect(screen.queryByTestId("theme-background-choose")).not.toBeInTheDocument();
   });
 });

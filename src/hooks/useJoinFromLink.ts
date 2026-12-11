@@ -69,9 +69,33 @@ export function useJoinFromLink() {
 }
 
 /**
+ * O link de um arraste vindo de fora (navegador, atalho): a primeira linha do `text/uri-list` que não é comentário,
+ * senão o `text/plain`.
+ */
+export function droppedLink(data: Pick<DataTransfer, "getData"> | null | undefined): string {
+  if (!data) return "";
+  const uriList = data.getData("text/uri-list") ?? "";
+  const first = uriList
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line && !line.startsWith("#"));
+  return (first ?? data.getData("text/plain") ?? "").trim();
+}
+
+/** O arraste traz texto ou link (e não, por exemplo, só arquivos)? */
+function carriesText(data: Pick<DataTransfer, "types"> | null | undefined): boolean {
+  const types = Array.from(data?.types ?? []);
+  return types.includes("text/uri-list") || types.includes("text/plain");
+}
+
+/**
  * Colar um link do Roblox em qualquer lugar do app, fora de um campo de texto (ideia 80, 02/12/2026; um usuário
  * escreveu um AutoHotkey só para isso): pergunta "Entrar com as N contas selecionadas?" e entra. Sem conta
  * selecionada, diz como fazer.
+ *
+ * **Arrastar** o link para a janela faz o mesmo, com a mesma checagem (onda 3 do lote RAM+). Os lugares que já
+ * tratam o seu próprio soltar (lista de contas, Import) vêm antes (`defaultPrevented`) e ficam como estão. Um link
+ * solto na janela nunca a faz navegar para ele (com `dragDropEnabled: false` o WebView2 abriria a página).
  */
 export function useJoinLinkPaste() {
   const store = useStore();
@@ -83,16 +107,14 @@ export function useJoinLinkPaste() {
   const asking = useRef(false);
 
   useEffect(() => {
-    async function onPaste(event: ClipboardEvent) {
-      if (isEditable(event.target) || isEditable(document.activeElement)) return;
-      const text = event.clipboardData?.getData("text") ?? "";
-      if (!looksLikeJoinLink(text)) return;
+    async function askAndJoin(text: string, how: "paste" | "drop") {
       const { store, t, confirm, join } = ref.current;
-      if (store.appLocked || asking.current) return;
-      event.preventDefault();
       const userIds = store.selectedAccounts.map((a) => a.UserID);
       if (userIds.length === 0) {
-        store.addToast(t("Select the accounts first, then paste the link again."), "warn");
+        store.addToast(
+          how === "drop" ? t("Select the accounts first, then drop the link again.") : t("Select the accounts first, then paste the link again."),
+          "warn"
+        );
         return;
       }
       asking.current = true;
@@ -106,7 +128,42 @@ export function useJoinLinkPaste() {
         asking.current = false;
       }
     }
+
+    async function onPaste(event: ClipboardEvent) {
+      if (isEditable(event.target) || isEditable(document.activeElement)) return;
+      const text = event.clipboardData?.getData("text") ?? "";
+      if (!looksLikeJoinLink(text)) return;
+      const { store } = ref.current;
+      if (store.appLocked || asking.current) return;
+      event.preventDefault();
+      await askAndJoin(text, "paste");
+    }
+
+    function onDragOver(event: DragEvent) {
+      if (event.defaultPrevented || isEditable(event.target)) return;
+      if (!Array.from(event.dataTransfer?.types ?? []).includes("text/uri-list")) return;
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+    }
+
+    async function onDrop(event: DragEvent) {
+      if (event.defaultPrevented || isEditable(event.target) || !carriesText(event.dataTransfer)) return;
+      // Qualquer link solto aqui para: a janela nunca navega para ele.
+      event.preventDefault();
+      const text = droppedLink(event.dataTransfer);
+      if (!looksLikeJoinLink(text)) return;
+      const { store } = ref.current;
+      if (store.appLocked || asking.current) return;
+      await askAndJoin(text, "drop");
+    }
+
     document.addEventListener("paste", onPaste);
-    return () => document.removeEventListener("paste", onPaste);
+    window.addEventListener("dragover", onDragOver);
+    window.addEventListener("drop", onDrop);
+    return () => {
+      document.removeEventListener("paste", onPaste);
+      window.removeEventListener("dragover", onDragOver);
+      window.removeEventListener("drop", onDrop);
+    };
   }, []);
 }

@@ -23,6 +23,11 @@ concurrency:
 
 jobs:
   guard:
+    # Só no repositório aberto (público: o runner do GitHub não gasta cota). No privado nada daqui roda: a checagem
+    # completa roda local antes de todo push, e em dezembro de 2026 este CI no windows-latest gastou a cota inteira da
+    # conta (docs/ci-runners.md). Pulado aqui, o `frontend` e o `verify` (que dependem dele) também pulam.
+    # Trava: .github/scripts/hosted-runners.test.mjs.
+    if: github.event.repository.private == false
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ChevronRight, Network, ShieldCheck, Star, Users } from "lucide-react";
+import { ChevronRight, Mail, Network, ShieldCheck, Star, Users } from "lucide-react";
 import { useStore as useAppStore } from "../../store";
 import { useConfirm as useConfirmDialog } from "../../hooks/usePrompt";
 import { accountLabel } from "../../utils/accountName";
 import { tr, useTr as useText } from "../../i18n/text";
 import { failureRow, rowsFromFriendLink } from "../../utils/actionReport";
+import { emailCheckRows, emailCheckSummary, type EmailCheckResult } from "../../utils/emailCheck";
 import type { Account, FriendLinkState } from "../../types";
+import { useSidePopoverFit } from "../ui/fitToViewport";
 
 /**
  * Ações em lote grátis do menu Actions: "Check Accounts" e "Make Friends".
@@ -109,7 +111,13 @@ export function FriendDelayField({ delay }: { delay: ReturnType<typeof useFriend
   );
 }
 
-/** Ideia 9: sessão e banimento de cada conta selecionada, só leitura. */
+/**
+ * Ideia 9: sessão e banimento de cada conta selecionada, só leitura. Logo
+ * abaixo, o "Check emails" (lote RAM+, onda 6): e-mail cadastrado e
+ * verificado, no mesmo ritmo e com a mesma trava (um lote por vez); o
+ * resultado vai para a janela de resultados das ações, com o endereço
+ * mascarado, e nunca para o Console.
+ */
 export function CheckAccountsMenuItem({
   accounts,
   count,
@@ -122,27 +130,71 @@ export function CheckAccountsMenuItem({
   const t = useText();
   const store = useAppStore();
   const checkProgress = store.accountCheckProgress;
+  const [emailBusy, setEmailBusy] = useState(false);
+
+  async function checkEmails() {
+    onClose();
+    const ids = accounts.map((a) => a.UserID);
+    if (ids.length === 0) return;
+    setEmailBusy(true);
+    store.startActionReport("check-emails", t("Check emails"), ids);
+    try {
+      const results = await invoke<EmailCheckResult[]>("check_accounts_email", { userIds: ids });
+      store.finishActionReport({
+        rows: emailCheckRows(results ?? [], loginDetail(), tr),
+        summary: emailCheckSummary(results ?? [], tr),
+      });
+    } catch (e) {
+      store.finishActionReport({
+        rows: ids.map((userId) => failureRow(userId, e, loginDetail())),
+        summary: tr("Email check failed: {{error}}", { error: String(e) }),
+      });
+    } finally {
+      setEmailBusy(false);
+    }
+  }
+
   return (
-    // Fica ao lado do Refresh Cookies, mas é o oposto dele: só lê, e não
-    // desloga ninguém — a segunda linha diz isso.
-    <button
-      onClick={() => {
-        onClose();
-        void store.checkAccounts(accounts.map((a) => a.UserID));
-      }}
-      disabled={!!checkProgress}
-      className="ui-menu-item items-start"
-    >
-      <ShieldCheck size={15} strokeWidth={1.8} className="mt-0.5" />
-      <span className="min-w-0">
-        {checkProgress
-          ? t("Checking {{done}}/{{total}}...", checkProgress)
-          : t("Check Accounts ({{count}})", { count })}
-        <span className="ui-hint block">{t("Session and ban status. Read-only: it doesn't sign anything out.")}</span>
-      </span>
-    </button>
+    <>
+      {/* Fica ao lado do Refresh Cookies, mas é o oposto dele: só lê, e não
+          desloga ninguém — a segunda linha diz isso. */}
+      <button
+        onClick={() => {
+          onClose();
+          void store.checkAccounts(accounts.map((a) => a.UserID));
+        }}
+        disabled={!!checkProgress || emailBusy}
+        className="ui-menu-item items-start"
+      >
+        <ShieldCheck size={15} strokeWidth={1.8} className="mt-0.5" />
+        <span className="min-w-0">
+          {checkProgress
+            ? t("Checking {{done}}/{{total}}...", checkProgress)
+            : t("Check Accounts ({{count}})", { count })}
+          <span className="ui-hint block">{t("Session and ban status. Read-only: it doesn't sign anything out.")}</span>
+        </span>
+      </button>
+      <button
+        onClick={() => void checkEmails()}
+        disabled={!!checkProgress || emailBusy}
+        className="ui-menu-item items-start"
+      >
+        <Mail size={15} strokeWidth={1.8} className="mt-0.5" />
+        <span className="min-w-0">
+          {t("Check Emails ({{count}})", { count })}
+          <span className="ui-hint block">{t("Whether each account has a verified email, shown masked. Read-only.")}</span>
+        </span>
+      </button>
+    </>
   );
 }
+
+/**
+ * Teto da malha (`MAX_MESH_PAIRS` = 45 no backend): 10 contas. Conta nova
+ * mandando dezenas de pedidos tranca (investigação das contas trancadas,
+ * 06/12/2026); a estrela não muda.
+ */
+export const MAX_MESH_ACCOUNTS = 10;
 
 /** Make Friends: todas com todas (mesh) ou todas com uma principal (star). */
 export function MakeFriendsMenu({
@@ -222,21 +274,36 @@ export function MakeFriendsMenu({
     }
   }
 
+  const fit = useSidePopoverFit(open, [count]);
+
   return (
-    <div className="relative">
-      <button onClick={onToggle} disabled={busy} aria-expanded={open} className="ui-menu-item">
+    // Sem `relative`: abre pelo popover das ações e sai da lista que rola dele (fitToViewport.ts).
+    <div>
+      <button ref={fit.anchorRef} onClick={onToggle} disabled={busy} aria-expanded={open} className="ui-menu-item">
         <Users size={15} strokeWidth={1.8} />
         <span className="flex-1 min-w-0 truncate">{busy ? busyLabel : t("Make Friends ({{count}})", { count })}</span>
         <ChevronRight size={14} strokeWidth={2} className={`transition-transform ${open ? "rotate-180" : ""}`} />
       </button>
       {open && (
-        <div className="ui-popover rounded-xl absolute bottom-0 end-full me-1.5 z-40 p-1.5 w-60 animate-scale-in max-h-72 overflow-y-auto">
+        <div ref={fit.boxRef} className="ui-popover rounded-xl absolute bottom-0 end-full z-40 p-1.5 w-60 animate-scale-in max-h-72 overflow-y-auto">
           <FriendDelayField delay={delay} />
           <div className="ui-menu-sep" />
-          <button onClick={() => handleMakeFriends("mesh", null)} className="ui-menu-item">
+          <p className="px-2 py-1 text-[11px] text-amber-300">
+            {t("New accounts that send many friend requests are often locked. Prefer accounts a few days old.")}
+          </p>
+          <button
+            onClick={() => handleMakeFriends("mesh", null)}
+            disabled={count > MAX_MESH_ACCOUNTS}
+            className="ui-menu-item disabled:opacity-50"
+          >
             <Network size={15} strokeWidth={1.8} />
             {t("Mesh - all friend all ({{n}} req)", { n: count * (count - 1) })}
           </button>
+          {count > MAX_MESH_ACCOUNTS && (
+            <p className="px-2 py-1 text-[11px] theme-muted">
+              {t("Mesh works with up to {{max}} accounts. Use Star for more.", { max: MAX_MESH_ACCOUNTS })}
+            </p>
+          )}
           <div className="ui-menu-sep" />
           <div className="ui-menu-heading">{t("Star - pick main")}</div>
           {accounts.map((a) => (

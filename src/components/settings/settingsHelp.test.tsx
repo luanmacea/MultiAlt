@@ -16,7 +16,7 @@ import { AppTab } from "./AppTab";
 import { LaunchTab } from "./LaunchTab";
 import { PrivacyTab } from "./PrivacyTab";
 import { IsolationTab } from "./IsolationTab";
-import { OptimizationTab as OptTab } from "./OptimizationTab";
+import { PerformanceTab } from "./PerformanceTab";
 import { GeneratorTab } from "./GeneratorTab";
 import { useSettings, type UseSettingsReturn } from "../../hooks/useSettings";
 import { setStore } from "../../test-utils/renderWithStore";
@@ -170,7 +170,7 @@ describe("OptTab explains what the fields do", () => {
   function renderOptimization(initial: Record<string, Record<string, string>> = {}) {
     stored = initial;
     setStore({ platformCapabilities: { os: "windows" } as PlatformCapabilities });
-    renderTab((s) => <OptTab s={s} />);
+    renderTab((s) => <PerformanceTab s={s} />);
   }
 
   /**
@@ -271,9 +271,9 @@ describe("OptTab explains what the fields do", () => {
  */
 describe("Settings shows escaped strings the way the user reads them", () => {
   const GUID_DESCRIPTION =
-    "Writes a fresh GUID to HKLM\\SOFTWARE\\Microsoft\\Cryptography\\MachineGuid";
+    "Gives Windows a new MachineGuid (HKLM\\SOFTWARE\\Microsoft\\Cryptography\\MachineGuid) before a launch, so the account does not inherit this PC's previous identity. Risk: each launch can look like a new device to Roblox and raise the chance of a lock.";
   const GUID_DESCRIPTION_PT =
-    "Escreve um GUID novo em HKLM\\SOFTWARE\\Microsoft\\Cryptography\\MachineGuid";
+    "Dá ao Windows um MachineGuid novo (HKLM\\SOFTWARE\\Microsoft\\Cryptography\\MachineGuid) antes de abrir, para a conta não herdar a identidade anterior deste PC. Risco: cada abertura pode parecer um aparelho novo para o Roblox e aumentar a chance de trava.";
   const CUSTOM_CLIENT_SETTINGS_PLACEHOLDER = "D:\\Roblox\\ClientAppSettings.json";
   const FAST_FLAGS_PLACEHOLDER =
     '{\n  "DFFlagTextureQualityOverrideEnabled": true,\n  "DFIntTextureQualityOverride": 0\n}';
@@ -281,7 +281,7 @@ describe("Settings shows escaped strings the way the user reads them", () => {
   function renderOptimizationTab() {
     stored = {};
     setStore({ platformCapabilities: { os: "windows" } as PlatformCapabilities });
-    renderTab((s) => <OptTab s={s} />);
+    renderTab((s) => <PerformanceTab s={s} />);
   }
 
   it("writes the registry path with one backslash per level", async () => {

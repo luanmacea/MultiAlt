@@ -119,6 +119,7 @@ describe("theme.ts surface", () => {
         "THEME_PRESETS",
         "applyThemeCssVariables",
         "normalizeTheme",
+        "phoneThemeColors",
         "themeInkTokens",
       ].sort()
     );

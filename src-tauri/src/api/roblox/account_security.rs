@@ -76,6 +76,62 @@ pub async fn get_email_status(security_token: &str, client: &reqwest::Client) ->
     contact_of(&body, "emailAddress", "verified")
 }
 
+/// O e-mail para o "Check emails" em lote (lote RAM+, onda 6): tem, verificado,
+/// e o endereço **já mascarado** (`a***@x.com`). O endereço inteiro nunca sai
+/// daqui (o Roblox já costuma mandar mascarado; mascarar de novo é a garantia).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmailStatus {
+    pub present: bool,
+    pub verified: bool,
+    pub masked: Option<String>,
+}
+
+/// `alice@example.com` → `a***@example.com`; o que já vem mascarado fica igual;
+/// texto que não parece e-mail vira `***` (nada do original aparece).
+pub fn mask_email(raw: &str) -> String {
+    let raw = raw.trim();
+    let Some((user, domain)) = raw.split_once('@') else {
+        return "***".to_string();
+    };
+    if domain.is_empty() || !domain.contains('.') || domain.contains('@') {
+        return "***".to_string();
+    }
+    let first: String = user.chars().take(1).filter(|c| *c != '*').collect();
+    format!("{first}***@{domain}")
+}
+
+pub async fn get_email_masked(security_token: &str, client: &reqwest::Client) -> Result<EmailStatus, String> {
+    let body = security_get(
+        format!("{}/v1/email", endpoints::host("accountsettings")),
+        security_token,
+        client,
+    )
+    .await?;
+    let contact = contact_of(&body, "emailAddress", "verified")?;
+    let masked = body
+        .get("emailAddress")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(mask_email);
+    Ok(EmailStatus { present: contact.present, verified: contact.verified, masked })
+}
+
+#[cfg(test)]
+mod email_mask_tests {
+    use super::*;
+
+    #[test]
+    fn the_address_never_comes_out_whole() {
+        assert_eq!(mask_email("alice@example.com"), "a***@example.com");
+        assert_eq!(mask_email("a***@x.com"), "a***@x.com");
+        assert_eq!(mask_email("***@x.com"), "***@x.com");
+        assert_eq!(mask_email("not an email"), "***");
+        assert_eq!(mask_email("bob@localhost"), "***");
+        assert!(!mask_email("secretname@mail.com").contains("secretname"));
+    }
+}
+
 /// Telefone: `GET accountinformation.roblox.com/v1/phone` →
 /// `{ "phone": "***1234" | null, "isVerified": bool, ... }`.
 pub async fn get_phone_status(security_token: &str, client: &reqwest::Client) -> Result<ContactStatus, String> {

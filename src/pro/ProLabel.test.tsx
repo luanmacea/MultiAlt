@@ -22,18 +22,18 @@ describe("PRO tag helpers (PRO build)", () => {
   });
 
   it("ProLabel puts the badge next to the name", () => {
-    render(<ProLabel code="cpu_control">CPU control</ProLabel>);
+    render(<ProLabel code="launch_settle">CPU control</ProLabel>);
     expect(screen.getByText("CPU control")).toBeInTheDocument();
-    expect(badgeOf("cpu_control")).toBeInTheDocument();
+    expect(badgeOf("launch_settle")).toBeInTheDocument();
   });
 
   it("Toggle with proFeature shows the badge but keeps it out of the switch name", () => {
     render(
       <SettingsPane>
-        <Toggle checked={false} onChange={() => {}} label="Reconnect accounts" proFeature="auto_reconnect" />
+        <Toggle checked={false} onChange={() => {}} label="Reconnect accounts" proFeature="session_history" />
       </SettingsPane>
     );
-    expect(badgeOf("auto_reconnect")).toBeInTheDocument();
+    expect(badgeOf("session_history")).toBeInTheDocument();
     expect(screen.getByRole("switch", { name: "Reconnect accounts" })).toBeInTheDocument();
   });
 
@@ -46,14 +46,14 @@ describe("PRO tag helpers (PRO build)", () => {
     render(
       <SettingsPane>
         <SectionLabel proFeature="overlay">Overlay</SectionLabel>
-        <NumberField value={0} onChange={() => {}} label="Memory limit per client" proFeature="memory_limit" />
+        <NumberField value={0} onChange={() => {}} label="Memory limit per client" proFeature="background_windows" />
         <SettingRow label="Shortcut" proFeature="hide_from_capture" />
         <DialogSection title="Join groups" proFeature="groups">
           x
         </DialogSection>
       </SettingsPane>
     );
-    for (const code of ["overlay", "memory_limit", "hide_from_capture", "groups"]) {
+    for (const code of ["overlay", "background_windows", "hide_from_capture", "groups"]) {
       expect(badgeOf(code), code).toBeInTheDocument();
     }
   });

@@ -88,11 +88,12 @@ describe("LaunchTab contract", () => {
     await expectSaved("ReserveSingletonEvent", "true");
   });
 
-  it("never saves a join delay below 8 s or above 60 s", async () => {
+  // Item 14 (dono, 06/12): o piso fixo de 8 s virou um piso técnico de 1 s.
+  it("never saves a join delay below 1 s or above 60 s", async () => {
     renderTab({ AccountJoinDelay: "10" });
     const field = await screen.findByRole("textbox", { name: "Delay between accounts" });
-    fireEvent.change(field, { target: { value: "3" } });
-    await expectSaved("AccountJoinDelay", "8");
+    fireEvent.change(field, { target: { value: "0" } });
+    await expectSaved("AccountJoinDelay", "1");
     fireEvent.change(field, { target: { value: "500" } });
     await expectSaved("AccountJoinDelay", "60");
   });

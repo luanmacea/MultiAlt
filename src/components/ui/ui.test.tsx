@@ -1,6 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 
@@ -399,6 +399,8 @@ describe("Tooltip", () => {
     await screen.findByText("Invalid session");
 
     await userEvent.unhover(screen.getByText("anchor"));
-    expect(screen.queryByText("Invalid session")).not.toBeInTheDocument();
+    // Fecha depois do respiro (HOVER_CLOSE_DELAY_MS), não na hora.
+    expect(screen.getByText("Invalid session")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText("Invalid session")).not.toBeInTheDocument());
   });
 });

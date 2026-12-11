@@ -169,10 +169,10 @@ describe("quickAddAccount — the Quick Add decision table", () => {
     expect(invokeMock).not.toHaveBeenCalled();
   });
 
-  it("user:pass:cookie sends ONLY the cookie as cookie, and the password separately", async () => {
+  it("user:pass:cookie sends ONLY the cookie as cookie, and the password separately with the typed name", async () => {
     const store = fakeStore();
     await quickAddAccount(`alt:hunter2:${COOKIE}`, store);
-    expect(store.addAccountByCookie.mock.calls).toEqual([[COOKIE, "hunter2"]]);
+    expect(store.addAccountByCookie.mock.calls).toEqual([[COOKIE, "hunter2", "alt"]]);
     expect(invokeMock).not.toHaveBeenCalled();
   });
 

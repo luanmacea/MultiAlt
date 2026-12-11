@@ -120,6 +120,12 @@ impl InstallerGuard {
     fn take_all_held(&mut self) -> Vec<u32> {
         self.held.drain(..).map(|h| h.pid).collect()
     }
+
+    /// Algum destes instaladores roda solto (não está segurado aqui)? O
+    /// segurado está suspenso: não assume launch nenhum.
+    fn installer_running_free(&self, installers: &[(u32, String)]) -> bool {
+        installers.iter().any(|(pid, _)| !self.held.iter().any(|h| h.pid == *pid))
+    }
 }
 
 static INSTALLER_GUARD: std::sync::LazyLock<std::sync::Mutex<InstallerGuard>> =
@@ -178,6 +184,10 @@ fn start_installer_guard(app: tauri::AppHandle) {
         .name("roblox-installer-guard".into())
         .spawn(move || loop {
             let alive: std::collections::HashSet<u32> = platform::windows::get_roblox_pids().into_iter().collect();
+            // Nenhum cliente aberto: o instalador preso na pasta da versão escolhida (D1) não fecha nada; solta.
+            if alive.is_empty() && platform::windows::has_installer_locks() {
+                platform::windows::release_installer_locks();
+            }
             let tracked = installer_guard_tracked_clients(&alive);
             let installers = platform::windows::find_roblox_installers();
             let now = std::time::Instant::now();
@@ -231,13 +241,46 @@ fn stop_held_installers_on_exit() {
     }
 }
 
+/// O que fazer com a anotação "o instalador assumiu o launch desta conta"
+/// (`note_installer_handoff`, que torna do app o próximo cliente da conta).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InstallerHandoffAction {
+    Note,
+    Clear,
+    Nothing,
+}
+
+/// Auditoria de 05/12/2026: só anota quando o launch **não** achou o PID do
+/// cliente (o instalador ficou com ele). Achou: o cliente do app está
+/// rastreado, e uma anotação velha da conta sai, senão um cliente aberto pelo
+/// site nos 20 min seguintes viraria do app e perderia a proteção de "aberto fora".
+fn installer_handoff_action(installer_running_free: bool, detected_pid: Option<u32>) -> InstallerHandoffAction {
+    match (installer_running_free, detected_pid) {
+        (_, Some(_)) => InstallerHandoffAction::Clear,
+        (true, None) => InstallerHandoffAction::Note,
+        (false, None) => InstallerHandoffAction::Nothing,
+    }
+}
+
 /// Ideia 41 (c): logo depois do spawn, o instalador do Roblox está rodando —
 /// o cliente pediu outra build e passou o launch para ele. Quando ele termina,
 /// o Roblox abre o jogo de novo sozinho, e pode voltar como outra conta. Só
 /// avisa no log da conta; com contas abertas o guarda acima já o segura.
 #[cfg(target_os = "windows")]
-fn warn_if_installer_took_over(app: &tauri::AppHandle, user_id: i64) {
-    if !platform::windows::find_roblox_installers().is_empty() {
+fn warn_if_installer_took_over(app: &tauri::AppHandle, user_id: i64, detected_pid: Option<u32>) {
+    // O segurado pelo guarda (suspenso) não assumiu nada: o modal dele já avisa.
+    let installers = platform::windows::find_roblox_installers();
+    let running_free = with_installer_guard(|guard| guard.installer_running_free(&installers));
+    match installer_handoff_action(running_free, detected_pid) {
+        // O cliente que o instalador reabrir para esta conta continua do app
+        // (a reconexão cuida dele), não "aberto fora do app".
+        InstallerHandoffAction::Note => {
+            platform::windows::note_installer_handoff(user_id, chrono::Utc::now().timestamp_millis())
+        }
+        InstallerHandoffAction::Clear => platform::windows::clear_installer_handoff(user_id),
+        InstallerHandoffAction::Nothing => {}
+    }
+    if running_free {
         emit_launch_log(
             app,
             user_id,
@@ -338,6 +381,36 @@ mod installer_guard_tests {
     fn launches_warn_when_the_installer_took_over() {
         let launch = include_str!("launch.rs");
         assert_eq!(launch.matches("warn_if_installer_took_over(").count(), 2);
+    }
+
+    /// Relato de 05/12/2026: o instalador ficou segurado (suspenso) 10 min e
+    /// cada conta aberta nesse tempo ganhou "o instalador assumiu este launch",
+    /// com o cliente abrindo normal. Segurado não assume nada: o aviso é só
+    /// para instalador rodando solto.
+    #[test]
+    fn a_held_installer_did_not_take_over_the_launch() {
+        let mut guard = InstallerGuard::default();
+        guard.held(HeldInstaller { pid: 10, name: "x".into(), clients: 12 });
+        assert!(!guard.installer_running_free(&[installer(10)]));
+        assert!(guard.installer_running_free(&[installer(10), installer(11)]));
+        assert!(!guard.installer_running_free(&[]));
+    }
+
+    /// Auditoria de 05/12/2026: com o PID do launch achado (o cliente do app
+    /// está rastreado), anotar a passagem para o instalador fazia qualquer
+    /// cliente da conta aberto nos 20 min seguintes (pelo site, por exemplo)
+    /// virar do app e perder a proteção de "aberto fora". Só anota sem PID; e
+    /// o cliente do app achado limpa uma anotação velha.
+    #[test]
+    fn the_installer_handoff_is_noted_only_when_the_launch_found_no_client() {
+        assert_eq!(installer_handoff_action(true, None), InstallerHandoffAction::Note);
+        assert_eq!(installer_handoff_action(true, Some(4242)), InstallerHandoffAction::Clear);
+        assert_eq!(installer_handoff_action(false, Some(4242)), InstallerHandoffAction::Clear);
+        assert_eq!(installer_handoff_action(false, None), InstallerHandoffAction::Nothing);
+        // Os dois launches passam o PID que acharam.
+        let launch = include_str!("launch.rs");
+        assert!(launch.contains("warn_if_installer_took_over(&app, user_id, detected_pid)"));
+        assert!(launch.contains("warn_if_installer_took_over(app, uid, acct_detected_pid)"));
     }
 
     #[test]

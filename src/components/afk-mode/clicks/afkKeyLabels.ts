@@ -5,6 +5,7 @@
  * diz o que fazem. O `Select` traduz o rótulo.
  */
 const AFK_KEY_LABELS: { key: string; label: string }[] = [
+  { key: "F13", label: "F13 (a key the game ignores)" },
   { key: "Right+Left", label: "→ then ← (turns the camera and back)" },
   { key: "Up+Down", label: "↑ then ↓ (a step forward and back)" },
 ];

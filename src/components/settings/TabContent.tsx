@@ -8,11 +8,15 @@ import { BackupsTab } from "./BackupsTab";
 import { ChecksTab } from "./ChecksTab";
 import { DeveloperTab } from "./DeveloperTab";
 import { GeneratorTab } from "./GeneratorTab";
+import { HomeTab } from "./HomeTab";
 import { IsolationTab } from "./IsolationTab";
 import { KeepInGameTab } from "./KeepInGameTab";
 import { LaunchTab } from "./LaunchTab";
 import { OptimizationTab } from "./OptimizationTab";
+import { PerformanceTab } from "./PerformanceTab";
 import { PrivacyTab } from "./PrivacyTab";
+import { ShortcutsTab } from "./ShortcutsTab";
+import { StartupTab } from "./StartupTab";
 import { TAB_ORDER, type TabId } from "./tabs";
 import { UpdatesTab } from "./UpdatesTab";
 import { VersionsTab } from "./VersionsTab";
@@ -28,6 +32,8 @@ type TabContentProps = {
   loaded: boolean;
   /** Privacy › "Set up encryption" opens the app's own setup screen. */
   onRequestEncryptionSetup?: () => void;
+  /** Home › "Reset to default" abre o mesmo diálogo do botão do topo. */
+  onRequestReset?: () => void;
 };
 
 /**
@@ -35,7 +41,7 @@ type TabContentProps = {
  * cell, so switching keeps each one's state (open disclosures, typed text).
  * Only the current one is shown and takes the pointer.
  */
-export function TabContent({ activeTab, s, loaded, onRequestEncryptionSetup }: TabContentProps) {
+export function TabContent({ activeTab, s, loaded, onRequestEncryptionSetup, onRequestReset }: TabContentProps) {
   const t = useTr();
   // Which way the new section slides in: from the right when it is further down the list.
   const [entering, setEntering] = useState<{ tab: TabId; motion: string }>({ tab: activeTab, motion: "" });
@@ -54,6 +60,14 @@ export function TabContent({ activeTab, s, loaded, onRequestEncryptionSetup }: T
 
   const paneFor = (id: TabId): ReactNode => {
     switch (id) {
+      case "home":
+        return <HomeTab s={s} onRequestReset={onRequestReset} />;
+      case "startup":
+        return <StartupTab s={s} />;
+      case "performance":
+        return <PerformanceTab s={s} />;
+      case "shortcuts":
+        return <ShortcutsTab s={s} />;
       case "launch":
         return <LaunchTab s={s} />;
       case "keep-in-game":
@@ -69,7 +83,7 @@ export function TabContent({ activeTab, s, loaded, onRequestEncryptionSetup }: T
       case "backups":
         return <BackupsTab active={activeTab === "backups"} />;
       case "checks":
-        return <ChecksTab />;
+        return <ChecksTab s={s} active={activeTab === "checks"} />;
       case "developer":
         return <DeveloperTab s={s} />;
       case "webserver":

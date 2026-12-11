@@ -20,6 +20,8 @@ export interface AvatarBatchSnapshot {
   done: number;
   currentUserId: number | null;
   accounts: AvatarAccountResult[];
+  /** Na pausa sorteada entre duas contas: quando (Unix ms) a próxima começa. */
+  nextAtMs?: number | null;
 }
 
 export const IDLE_BATCH: AvatarBatchSnapshot = {

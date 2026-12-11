@@ -5,7 +5,7 @@ import type { ToastTone } from "./toastTone";
 
 /** O pedaço da store que o Quick Add usa. */
 export interface QuickAddStore {
-  addAccountByCookie: (cookie: string, password?: string) => Promise<void>;
+  addAccountByCookie: (cookie: string, password?: string, typedName?: string) => Promise<void>;
   loadAccounts: () => Promise<void>;
   addToast: (message: string, tone?: ToastTone) => void;
   /** As contas da lista, quando quem chama as tem (a store tem). */
@@ -36,7 +36,9 @@ export async function quickAddAccount(input: string, store: QuickAddStore): Prom
   try {
     if (parsed.kind === "cookie") {
       if (parsed.password) {
-        await store.addAccountByCookie(parsed.cookie, parsed.password);
+        // O nome digitado vai junto: a store só grava a senha se ele for o da
+        // conta do cookie (regra 3 das senhas).
+        await store.addAccountByCookie(parsed.cookie, parsed.password, parsed.username);
       } else {
         await store.addAccountByCookie(parsed.cookie);
       }

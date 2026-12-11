@@ -7,10 +7,9 @@ import { ENABLE_WEBSERVER } from "../../featureFlags";
 import { useTr } from "../../i18n/text";
 import { Toggle } from "../ui/Toggle";
 import { Button } from "../ui/Button";
-import { Divider } from "../ui/Divider.tsx";
-import { SectionLabel } from "../ui/SectionLabel.tsx";
 import { RestartBadge } from "../ui/RestartBadge";
 import { SettingRow, SettingsOutput, SettingsPane } from "./settingsLayout";
+import { SettingsGroup } from "./SettingsGroup";
 
 /** What `diagnose_mutex_holder` reports about the Roblox singleton mutex. */
 interface MutexDiagnosis {
@@ -69,6 +68,7 @@ export function DeveloperTab({ s }: { s: UseSettingsReturn }) {
 
   return (
     <SettingsPane>
+      <SettingsGroup id="developer-developer-mode" title={t("Developer mode")}>
       <Toggle
         checked={s.getBool("Developer", "DevMode")}
         onChange={(v) => s.setBool("Developer", "DevMode", v)}
@@ -99,8 +99,8 @@ export function DeveloperTab({ s }: { s: UseSettingsReturn }) {
         }
       />
 
-      <Divider />
-      <SectionLabel>Launch Diagnostics</SectionLabel>
+      </SettingsGroup>
+      <SettingsGroup id="developer-launch-diagnostics" title={t("Launch Diagnostics")}>
       <SettingRow
         label={t("Diagnose mutex holder")}
         description={t("Identify what is holding the Roblox singleton mutex if launches are being blocked")}
@@ -137,6 +137,7 @@ export function DeveloperTab({ s }: { s: UseSettingsReturn }) {
           ) : undefined
         }
       />
+      </SettingsGroup>
     </SettingsPane>
   );
 }

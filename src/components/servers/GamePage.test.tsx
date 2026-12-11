@@ -62,6 +62,9 @@ const onPasteLink = vi.fn();
 const onJoinVip = vi.fn();
 const validateLink = vi.fn(async (_link: string): Promise<string | null> => null);
 
+/** Os eventos de varredura atrasados; o fim do teste cancela os que não saíram. */
+const scanTimers: ReturnType<typeof setTimeout>[] = [];
+
 function renderPage(
   options: {
     placeId?: string;
@@ -99,16 +102,18 @@ function renderPage(
     { accounts: [ALPHA], selectedIds: new Set([1001]), selectedAccounts: [ALPHA], settings }
   );
   if (options.rows) {
-    emitTauriEvent("server-scan", {
+    const rows = options.rows;
+    // As linhas chegam depois da tela, como no app (e como com a máquina cheia): quem lê cedo demais falha sempre.
+    scanTimers.push(setTimeout(() => emitTauriEvent("server-scan", {
       scanId: 3,
       placeId: 606849621,
-      servers: options.rows,
-      scanned: options.rows.length,
-      fitting: options.rows.length,
+      servers: rows,
+      scanned: rows.length,
+      fitting: rows.length,
       done: true,
       stoppedAtLimit: false,
       error: null,
-    });
+    }), 150));
   }
   return result;
 }
@@ -124,7 +129,10 @@ beforeEach(() => {
   localStorage.clear();
 });
 
-afterEach(cleanup);
+afterEach(() => {
+  for (const timer of scanTimers.splice(0)) clearTimeout(timer);
+  cleanup();
+});
 
 describe("GamePage — rating", () => {
   it("is the share of up votes, rounded, and nothing without votes", () => {
@@ -191,7 +199,8 @@ describe("GamePage — the game", () => {
       rows: servers(2),
     });
     expect(await screen.findByText(/Could not load this game's details/)).toBeInTheDocument();
-    expect(screen.getAllByRole("button", { name: "Join" })).toHaveLength(2);
+    // As linhas chegam por evento, depois do texto de erro: espera elas, não só a tela.
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Join" })).toHaveLength(2));
 
     await user.click(screen.getByRole("button", { name: "Try again" }));
     await waitFor(() => expect(callsFor("get_game_page").length).toBeGreaterThanOrEqual(2));
@@ -205,7 +214,8 @@ describe("GamePage — servers", () => {
     const user = userEvent.setup();
     renderPage({ rows: servers(3) });
     const section = await screen.findByRole("region", { name: "Servers" });
-    const joins = within(section).getAllByRole("button", { name: "Join" });
+    // A região "Servers" aparece antes das linhas (elas chegam por evento): espera o Join, não a região.
+    const joins = await within(section).findAllByRole("button", { name: "Join" });
     expect(joins).toHaveLength(3);
     await user.click(joins[0]);
     expect(launchAll).toHaveBeenCalledWith([1001], 606849621, "job-0", undefined);
@@ -216,7 +226,7 @@ describe("GamePage — servers", () => {
     const user = userEvent.setup();
     renderPage({ rows: servers(45) });
     await screen.findByRole("heading", { name: "Jailbreak" });
-    expect(screen.getAllByRole("button", { name: "Join" })).toHaveLength(30);
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Join" })).toHaveLength(30));
     await user.click(screen.getByRole("button", { name: "Show more servers (15 left)" }));
     expect(screen.getAllByRole("button", { name: "Join" })).toHaveLength(45);
     expect(screen.queryByRole("button", { name: /Show more servers/ })).toBeNull();

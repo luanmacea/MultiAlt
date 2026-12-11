@@ -34,6 +34,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{INPUT_KEYBOARD, KEYBDINPUT
 // Evento de mouse (a porta do clique).
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{INPUT_MOUSE, MOUSEINPUT, MOUSEEVENTF_MOVE, MOUSEEVENTF_ABSOLUTE};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_VIRTUALDESK};
+// Botão direito: só o auto clicker (commands/auto_clicker.rs) o pede.
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetCursorPos, GetSystemMetrics, IsWindow, SetCursorPos, SM_CXVIRTUALSCREEN,
     SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
@@ -285,7 +287,24 @@ pub fn nudge_for_focus_back() -> bool {
     // Movimento do app: a parada de emergência (commands/shake_stop.rs) não o
     // conta como chacoalhar do usuário.
     let _app_move = crate::app_cursor_move();
-    send_mouse(0, 0, MOUSEEVENTF_MOVE)
+    crate::afk_focus_nudge(|| send_mouse(0, 0, MOUSEEVENTF_MOVE), release_unused_key)
+}
+
+/// Solta a F24 (nenhum teclado a tem): entrada que não aperta nada, para o
+/// caso de o Windows recusar o movimento de zero pixel (`afk_focus_nudge`).
+fn release_unused_key() -> bool {
+    const VK_F24: u16 = 0x87;
+    send_key_flags(VK_F24, 0, true, false)
+}
+
+/// Põe o cursor no ponto de tela (`SetCursorPos`) e confere que ele ficou lá.
+/// Não é entrada injetada: é o caminho quando o Windows recusa o movimento.
+fn place_cursor(x: i32, y: i32) -> bool {
+    // SAFETY: só coordenadas.
+    if unsafe { SetCursorPos(x, y) } == 0 {
+        return false;
+    }
+    cursor_position() == Some((x, y))
 }
 
 /// A área de trabalho virtual (todos os monitores), em pixels de tela.
@@ -311,56 +330,174 @@ fn virtual_desktop() -> Option<crate::AfkClientRect> {
 ///
 /// O "solta" é tentado até três vezes: botão que fica pressionado vira arrastar
 /// dentro do jogo.
-pub fn click_afk_point(hwnd: HWND, point: crate::AfkPoint, hold_ms: u64) -> Result<(), String> {
-    click_point_with_plan(hwnd, point, hold_ms, true)
+/// Por que um clique não saiu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClickFailure {
+    /// Outra janela estava por cima do ponto: o botão **não** desceu ali.
+    /// `by` é a janela de topo que cobre o ponto (para o aviso dizer qual) e
+    /// `pressed`, se um clique anterior da mesma receita já tinha descido no
+    /// jogo (a janela apareceu entre os dois cliques).
+    Covered { by: isize, pressed: bool },
+    /// O Windows recusou o movimento ou o botão, ou a janela não tem área.
+    Refused(String),
+}
+
+impl std::fmt::Display for ClickFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ClickFailure::Covered { .. } => f.write_str("Another window covers the click point, so nothing was clicked"),
+            ClickFailure::Refused(message) => f.write_str(message),
+        }
+    }
+}
+
+pub fn click_afk_point(hwnd: HWND, point: crate::AfkPoint, hold_ms: u64) -> Result<(), ClickFailure> {
+    click_point_with_plan(hwnd, point, hold_ms, MousePlan::Click { focus_click: true })
+}
+
+/// Move o mouse até o ponto `point` da área interna de `hwnd` e treme ali, como
+/// a receita do clique, mas **sem botão** (`crate::afk_move_plan`). O Roblox lê
+/// o movimento pela entrada crua e conta como atividade. É o resgate do ponto
+/// coberto do AFK; o cursor do usuário volta para onde estava.
+pub fn move_afk_pointer(hwnd: HWND, point: crate::AfkPoint) -> Result<(), ClickFailure> {
+    click_point_with_plan(hwnd, point, 0, MousePlan::MoveOnly)
+}
+
+/// Qual receita o executor roda: o clique (com ou sem o clique de foco) ou só
+/// o movimento, sem botão.
+#[derive(Clone, Copy)]
+enum MousePlan {
+    Click { focus_click: bool },
+    MoveOnly,
+    /// O clique rápido do auto clicker (`crate::auto_click_plan`): sem receita
+    /// de foco, botão esquerdo ou direito, e o cursor **fica** no ponto — é
+    /// assim que o auto clicker percebe a pessoa mexendo o mouse.
+    Auto { right: bool, double: bool, hold_ms: u64, move_first: bool },
+}
+
+/// Um clique do auto clicker (onda 10, docs/features/auto-clicker.md) no
+/// ponto relativo `point` da área interna de `hwnd`, que o chamador **já
+/// confirmou** estar em primeiro plano. Botão esquerdo ou direito, simples ou
+/// duplo; `move_first` leva o cursor até o ponto (o primeiro clique e o
+/// primeiro de cada ponto novo) — os outros só apertam. O cursor **não** volta:
+/// fica no ponto, e devolve onde ficou, para o auto clicker parar quando a
+/// pessoa mexer o mouse. O "solta" é tentado até três vezes (botão preso vira
+/// arrastar) e o ponto coberto por outra janela não recebe nada.
+pub fn auto_click_point(
+    hwnd: HWND,
+    point: crate::AfkPoint,
+    right: bool,
+    double: bool,
+    hold_ms: u64,
+    move_first: bool,
+) -> Result<(i32, i32), ClickFailure> {
+    click_point_with_plan(hwnd, point, hold_ms, MousePlan::Auto { right, double, hold_ms, move_first })?;
+    cursor_position().ok_or_else(|| ClickFailure::Refused("Could not read the cursor".into()))
+}
+
+/// O ponto `point` da área interna de `hwnd` está livre — a janela de topo
+/// embaixo dele é a do alvo? Só pergunta ao Windows (`root_window_at`): não
+/// move o cursor nem envia nada. É o filtro dos pontos alternativos do AFK
+/// (`afk_rescue_covered_click`); o executor confere de novo antes de cada clique.
+pub fn afk_point_is_free(hwnd: HWND, point: crate::AfkPoint) -> bool {
+    if hwnd.is_null() {
+        return false;
+    }
+    let Some(rect) = client_rect_on_screen(hwnd) else {
+        return false;
+    };
+    let Some((x, y)) = crate::afk_point_to_pixel(rect, point) else {
+        return false;
+    };
+    let target_root = unsafe { GetAncestor(hwnd, GA_ROOT) };
+    crate::afk_press_lands_on_target(root_window_at(x, y) as isize, target_root as isize)
 }
 
 fn click_point_with_plan(
     hwnd: HWND,
     point: crate::AfkPoint,
     hold_ms: u64,
-    focus_click: bool,
-) -> Result<(), String> {
+    plan: MousePlan,
+) -> Result<(), ClickFailure> {
+    let refused = |message: &str| ClickFailure::Refused(message.to_string());
     // Daqui até o fim da função (inclusive a volta do cursor) o movimento é do
     // app: a parada de emergência por chacoalhar (commands/shake_stop.rs)
     // descarta o que ler neste meio-tempo.
     let _app_move = crate::app_cursor_move();
-    let rect = client_rect_on_screen(hwnd).ok_or("The window has no game area")?;
-    let steps = crate::afk_click_plan_with(rect, point, hold_ms, focus_click)
-        .ok_or("The window has no game area")?;
-    let desktop = virtual_desktop().ok_or("Could not read the screen size")?;
-    let back = cursor_position();
+    let rect = client_rect_on_screen(hwnd).ok_or_else(|| refused("The window has no game area"))?;
+    let steps = match plan {
+        MousePlan::Click { focus_click } => crate::afk_click_plan_with(rect, point, hold_ms, focus_click),
+        MousePlan::MoveOnly => crate::afk_move_plan(rect, point),
+        MousePlan::Auto { double, hold_ms, move_first, .. } => {
+            crate::auto_click_plan(rect, point, double, hold_ms, move_first)
+        }
+    }
+    .ok_or_else(|| refused("The window has no game area"))?;
+    let desktop = virtual_desktop().ok_or_else(|| refused("Could not read the screen size"))?;
+    // Outra janela por cima do ponto? Então o clique cairia nela (outro
+    // programa, um overlay): nada desce. Conferido antes de **cada** vez que o
+    // botão desce — entre os dois cliques da receita passa quase 1 s, e uma
+    // janela pode aparecer nesse meio-tempo. Não antes de mover o cursor: a
+    // janela que acabou de sair de minimizada ainda está assentando (os 500 ms
+    // da receita), e mover o cursor não clica em nada (ele volta no fim).
+    let target_root = if hwnd.is_null() { hwnd } else { unsafe { GetAncestor(hwnd, GA_ROOT) } };
+    // A janela que cobre o ponto, ou `None` quando o botão cai no alvo.
+    let covered_by = |(x, y): (i32, i32)| {
+        let at = root_window_at(x, y) as isize;
+        (!crate::afk_press_lands_on_target(at, target_root as isize)).then_some(at)
+    };
+    let first_point = crate::afk_point_to_pixel(rect, point).ok_or_else(|| refused("The window has no game area"))?;
+    // O auto clicker deixa o cursor no ponto (ver `MousePlan::Auto`).
+    let back = if matches!(plan, MousePlan::Auto { .. }) { None } else { cursor_position() };
+    let (down_flag, up_flag) = match plan {
+        MousePlan::Auto { right: true, .. } => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+        _ => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+    };
 
     let result = (|| {
+        // Onde o botão vai descer: a última posição absoluta da receita (o
+        // `Press` sempre vem logo depois de reafirmar o ponto exato).
+        let mut at = first_point;
+        // Algum botão já desceu no jogo nesta receita?
+        let mut pressed = false;
         for step in steps {
             match step {
                 crate::AfkMouseStep::MoveTo(x, y) => {
+                    at = (x, y);
                     let (nx, ny) = crate::afk_absolute_input(x, y, desktop);
-                    if !send_mouse(
-                        nx,
-                        ny,
-                        MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
-                    ) {
-                        return Err("Windows refused to move the mouse".to_string());
+                    // Movimento injetado recusado (driver de anti-cheat, por
+                    // exemplo): o cursor é posto no ponto (`afk_move_to_point`).
+                    let moved = crate::afk_move_to_point(
+                        || send_mouse(nx, ny, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK),
+                        || place_cursor(x, y),
+                    );
+                    // Só mover (sem botão): o cursor posto no ponto não chega ao
+                    // jogo, então não conta (`afk_move_counts`).
+                    if !crate::afk_move_counts(moved, matches!(plan, MousePlan::MoveOnly)) {
+                        return Err(refused("Windows refused to move the mouse"));
                     }
                 }
                 crate::AfkMouseStep::Nudge(dx, dy) => {
-                    if !send_mouse(dx, dy, MOUSEEVENTF_MOVE) {
-                        return Err("Windows refused to move the mouse".to_string());
-                    }
+                    // O tremor só ajuda o jogo a notar o mouse: recusado, o
+                    // clique segue (o `MoveTo` seguinte reafirma o ponto).
+                    let _ = send_mouse(dx, dy, MOUSEEVENTF_MOVE);
                 }
                 crate::AfkMouseStep::Wait(ms) => {
                     std::thread::sleep(std::time::Duration::from_millis(ms));
                 }
                 crate::AfkMouseStep::Press => {
-                    if !send_mouse(0, 0, MOUSEEVENTF_LEFTDOWN) {
-                        return Err("Windows refused the synthetic click".to_string());
+                    if let Some(by) = covered_by(at) {
+                        return Err(ClickFailure::Covered { by, pressed });
                     }
+                    if !send_mouse(0, 0, down_flag) {
+                        return Err(refused("Windows refused the synthetic click"));
+                    }
+                    pressed = true;
                 }
                 crate::AfkMouseStep::Release => {
                     let mut released = false;
                     for attempt in 0..KEY_UP_ATTEMPTS {
-                        if send_mouse(0, 0, MOUSEEVENTF_LEFTUP) {
+                        if send_mouse(0, 0, up_flag) {
                             released = true;
                             break;
                         }
@@ -369,7 +506,7 @@ fn click_point_with_plan(
                         }
                     }
                     if !released {
-                        return Err("Windows refused to release the click".to_string());
+                        return Err(refused("Windows refused to release the click"));
                     }
                 }
             }

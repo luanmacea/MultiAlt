@@ -1,34 +1,21 @@
 import "@testing-library/jest-dom/vitest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 vi.mock("../../store", async () => (await import("../../test-utils/renderWithStore")).storeModuleMock());
 vi.mock("@tauri-apps/api/core", async () => (await import("../../test-utils/tauriMocks")).tauriCoreMock());
 
 import { FirstRunWalkthrough } from "./FirstRunWalkthrough";
+import { WALKTHROUGH_STEPS } from "./walkthroughSteps";
 import { makeAccount, setStore } from "../../test-utils/renderWithStore";
-import { resetTauriMocks } from "../../test-utils/tauriMocks";
-
-/**
- * Abre o tour em modo "manual" (o passo de idioma ja vem liberado) e anda ate
- * o passo que explica as bolinhas da lista.
- */
-async function openSignalsStep() {
-  setStore({
-    accounts: [makeAccount({ UserID: 1, Username: "ann" })],
-    firstRunWalkthroughOpen: true,
-    firstRunWalkthroughMode: "manual",
-  });
-  render(<FirstRunWalkthrough />);
-  await userEvent.keyboard("{ArrowRight}{ArrowRight}");
-  expect(await screen.findByText("What the account list tells you")).toBeInTheDocument();
-}
+import { invokeMock, resetTauriMocks } from "../../test-utils/tauriMocks";
 
 /** Abre o tour em modo "manual" (o passo de idioma ja vem liberado). */
 function openTour(overrides: Record<string, unknown> = {}) {
   const store = setStore({
     accounts: [makeAccount({ UserID: 1, Username: "ann" })],
+    orderedUserIds: [1],
     firstRunWalkthroughOpen: true,
     firstRunWalkthroughMode: "manual",
     ...overrides,
@@ -37,13 +24,15 @@ function openTour(overrides: Record<string, unknown> = {}) {
   return store;
 }
 
-/** Avanca o tour ate o passo cujo titulo casa com `title`. */
-async function gotoStep(title: RegExp) {
-  for (let i = 0; i < 10; i++) {
-    if (screen.queryAllByText(title).length > 0) return;
+const title = () => screen.getByRole("heading", { level: 2 }).textContent ?? "";
+
+/** Avanca o tour ate o passo cujo titulo casa com `wanted`. */
+async function gotoStep(wanted: RegExp) {
+  for (let i = 0; i < 12; i++) {
+    if (wanted.test(title())) return;
     await userEvent.keyboard("{ArrowRight}");
   }
-  throw new Error(`walkthrough step not reached: ${title}`);
+  throw new Error(`walkthrough step not reached: ${wanted}`);
 }
 
 beforeEach(() => {
@@ -52,97 +41,131 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
+describe("FirstRunWalkthrough — item 22 (06/12/2026)", () => {
+  it("walks_the_steps_in_order", async () => {
+    openTour();
+    const seen: string[] = [];
+    for (let i = 0; i < WALKTHROUGH_STEPS.length; i++) {
+      seen.push(title());
+      await userEvent.keyboard("{ArrowRight}");
+    }
+    expect(WALKTHROUGH_STEPS.map((s) => s.id)).toEqual([
+      "language",
+      "add-account",
+      "join-select",
+      "join-play",
+      "join-pick",
+      "optimize",
+      "arrange-windows",
+      "anti-afk",
+      "session-preview",
+      "ready",
+    ]);
+    expect(seen).toEqual(WALKTHROUGH_STEPS.map((s) => s.title));
+  });
+
+  it("no_step_calls_a_launch_or_apply_command", async () => {
+    const store = openTour({ selectedIds: new Set([1]) });
+    for (let i = 0; i < WALKTHROUGH_STEPS.length; i++) {
+      // Clica a ação de cada passo que tiver uma.
+      for (const button of screen.queryAllByRole("button", { name: /^Open / })) await userEvent.click(button);
+      await userEvent.keyboard("{ArrowRight}");
+    }
+    const forbidden = ["launch_roblox", "launch_multiple", "start_afk_mode", "arrange_windows_grid", "apply_one_click_setup", "easy_setup_apply"];
+    const called = invokeMock.mock.calls.map(([cmd]) => String(cmd));
+    expect(called.filter((cmd) => forbidden.includes(cmd) || /launch|apply|start_afk|arrange/.test(cmd))).toEqual([]);
+    expect(store.startAfkMode).not.toHaveBeenCalled();
+  });
+
+  it("join_pick_opens_choose_game_and_closes_it_when_leaving", async () => {
+    const store = openTour({ selectedIds: new Set([1]) });
+    await gotoStep(/Choose the game, then the server/);
+    await waitFor(() => expect(store.setChooseGameOpen).toHaveBeenCalledWith(true));
+    await userEvent.keyboard("{ArrowRight}");
+    expect(store.setChooseGameOpen).toHaveBeenLastCalledWith(false);
+  });
+
+  it("join_play_hides_its_action_without_a_selection", async () => {
+    openTour({ accounts: [], orderedUserIds: [] });
+    await gotoStep(/Play opens Choose Game/);
+    expect(screen.queryByRole("button", { name: /Open Choose Game/ })).not.toBeInTheDocument();
+  });
+
+  it("every_step_renders_with_zero_accounts", async () => {
+    openTour({ accounts: [], orderedUserIds: [] });
+    for (const step of WALKTHROUGH_STEPS) {
+      expect(title()).toBe(step.title);
+      if (step.id !== "language") {
+        // Nada na tela (teste isolado): cada passo explica onde olhar.
+        expect(screen.getByTestId("walkthrough-hint"), step.id).toBeInTheDocument();
+      }
+      await userEvent.keyboard("{ArrowRight}");
+    }
+  });
+
+  it("join_steps_show_the_demo_sentence_without_accounts", async () => {
+    openTour({ accounts: [], orderedUserIds: [] });
+    await gotoStep(/Pick the accounts to play/);
+    expect(screen.getByTestId("walkthrough-hint")).toHaveTextContent("Once you add an account, select it here, then Play");
+  });
+
+  it("no_longer_says_the_side_panel_is_the_way_to_join", async () => {
+    openTour();
+    for (let i = 0; i < WALKTHROUGH_STEPS.length; i++) {
+      expect(document.body.textContent ?? "").not.toMatch(/Place ID is a must|launch panel/i);
+      await userEvent.keyboard("{ArrowRight}");
+    }
+  });
+});
+
 describe("FirstRunWalkthrough — status dot lesson", () => {
   it("teaches the same colors the status bar legend draws", async () => {
-    await openSignalsStep();
-    const lesson = screen.getByText(/Red means invalid session/);
-    const text = lesson.textContent ?? "";
+    openTour();
+    await gotoStep(/Pick the accounts to play/);
+    const text = screen.getByText(/Red means invalid session/).textContent ?? "";
     // Ambar e "launched", nao "aged" — o tour ensinava o contrario.
     expect(text).toMatch(/amber means launched/i);
     expect(text).toMatch(/orange means idle 20d\+/i);
     expect(text).toMatch(/sky.*green.*violet/i);
   });
-
-  it("no longer calls the aging dot 'aged' without a criterion", async () => {
-    await openSignalsStep();
-    expect(screen.queryByText(/amber means aged/i)).not.toBeInTheDocument();
-  });
 });
 
-describe("FirstRunWalkthrough — Session panel", () => {
-  it("teaches the Session panel somewhere in the tour", async () => {
-    openTour();
-    await gotoStep(/Session panel/i);
-    expect(screen.getByText(/cancel an account that is still joining/i)).toBeInTheDocument();
-    expect(screen.getByText(/close a client that is already running/i)).toBeInTheDocument();
-  });
-
-  it("opens the Session page from the step's action button", async () => {
-    const store = openTour();
-    await gotoStep(/Session panel/i);
-    await userEvent.click(screen.getByRole("button", { name: /Open Session Panel/i }));
-    expect(store.setActivePage).toHaveBeenCalledWith("session");
-  });
-
-  /** A barra de ícones do topo saiu: o tour aponta o item da barra lateral. */
-  it("points at the Session item in the sidebar", async () => {
-    openTour();
-    await gotoStep(/Session panel/i);
-    expect(screen.getAllByText(/sidebar/i).length).toBeGreaterThan(0);
-    expect(screen.queryByText(/top toolbar/i)).not.toBeInTheDocument();
-  });
-});
-
-/**
- * Os passos da lista de contas (Add, bolinhas, painel) só têm alvo na página de
- * contas: aberto de outra página, o tour leva o usuário até lá.
- */
 describe("FirstRunWalkthrough — pages", () => {
   it("brings the account page back for the account steps", async () => {
     const store = openTour({ activePage: "settings" });
-    await gotoStep(/Start with one account/i);
+    await gotoStep(/Start with one account/);
     expect(store.setActivePage).toHaveBeenCalledWith("accounts");
   });
 
-  it("points at the Settings item in the sidebar", async () => {
-    openTour();
-    await gotoStep(/Advanced settings/i);
-    expect(screen.queryByText(/top toolbar/i)).not.toBeInTheDocument();
-  });
-
-  it("opens the Settings page from the safety step", async () => {
+  it("opens AFK Mode and Window management from their steps", async () => {
     const store = openTour();
-    await gotoStep(/Advanced settings/i);
-    await userEvent.click(screen.getByRole("button", { name: /Open Settings/i }));
-    expect(store.openSettingsSection).toHaveBeenCalledWith("launch");
+    await gotoStep(/Put the windows in a grid/);
+    await userEvent.click(screen.getByRole("button", { name: /Open Window management/ }));
+    expect(store.setActivePage).toHaveBeenCalledWith("windows");
+    await gotoStep(/Stay in game/);
+    await userEvent.click(screen.getByRole("button", { name: /Open AFK Mode/ }));
+    expect(store.setActivePage).toHaveBeenCalledWith("afk");
   });
 });
 
 describe("FirstRunWalkthrough — final step", () => {
   it("talks about the status bar it is highlighting", async () => {
     openTour();
-    await gotoStep(/All set/i);
-    expect(screen.getByText(/status bar/i)).toBeInTheDocument();
+    await gotoStep(/All set/);
+    expect(screen.getAllByText(/status bar/i).length).toBeGreaterThan(0);
   });
 
   it("goes back to the account list before finishing", async () => {
     const store = openTour({ activePage: "session" });
-    await gotoStep(/All set/i);
+    await gotoStep(/All set/);
     expect(store.setActivePage).toHaveBeenLastCalledWith("accounts");
   });
 });
 
 describe("FirstRunWalkthrough — passo de idioma", () => {
-  /**
-   * O tour tinha o seu proprio seletor de idioma, com so `en` e `de`. Com
-   * `Language=pt` o controle mostrava o literal "pt" e, em modo primeira
-   * execucao, o botao Avancar fica travado ate a pessoa escolher um idioma da
-   * lista — ou seja, quem estava em portugues nao passava do primeiro passo.
-   */
   it("oferece os mesmos idiomas que o app suporta", async () => {
     openTour({ firstRunWalkthroughMode: "firstRun" });
     await userEvent.click(screen.getByText("English"));
-    // Cada idioma no próprio nome (2026-11), inclusive os da leva nova.
     for (const name of ["Deutsch", "Português (Brasil)", "Español", "Français", "Русский", "Türkçe", "Bahasa Indonesia", "العربية", "简体中文", "日本語", "한국어"]) {
       expect(screen.getByText(name)).toBeInTheDocument();
     }

@@ -32,6 +32,8 @@ fn b02_launch_commands_keep_their_ipc_signatures() {
                 p("join_vip", "bool"),
                 p("link_code", "String"),
                 p("shuffle_job", "Option<bool>"),
+                // Item 17 (06/12): só o clique da pessoa manda `true` (pergunta da atualização).
+                p("ask_roblox_update", "Option<bool>"),
             ],
             "->Result<LaunchOutcome,String>",
             true,
@@ -48,6 +50,10 @@ fn b02_launch_commands_keep_their_ipc_signatures() {
                 p("follow_user_id", "Option<i64>"),
                 // Só o preset agendado manda `true` (versão velha: vale a última resposta); a tela não manda.
                 p("unattended", "Option<bool>"),
+                // Servidor escolhido pela tela: a fila confere a vaga a cada conta (launch_batch_server.rs).
+                p("auto_server", "Option<AutoServerPick>"),
+                // Item 17 (06/12): só o Play da Choose Game manda `true`.
+                p("ask_roblox_update", "Option<bool>"),
             ],
             "->Result<LaunchOutcome,String>",
             true,
@@ -78,6 +84,8 @@ fn b02_launch_commands_keep_their_ipc_signatures() {
         ("commands/launch_shared.rs", "answer_multi_roblox_confirm", vec![p("allow", "bool")], "->bool", false),
         ("commands/launch_shared.rs", "answer_multi_roblox_off", vec![], "->bool", false),
         ("commands/launch_shared.rs", "answer_outdated_version_confirm", vec![p("choice", "String")], "->bool", false),
+        ("commands/launch_shared.rs", "answer_roblox_update_confirm", vec![p("yes", "bool"), p("dont_ask", "bool")], "->bool", false),
+        ("commands/launch_shared.rs", "answer_roblox_build_unsupported", vec![p("yes", "bool")], "->bool", false),
         ("commands/diagnostics.rs", "kill_legacy_ram_processes", vec![], "->Result<u32,String>", false),
         ("commands/diagnostics.rs", "diagnose_mutex_holder", vec![], "->Result<MutexDiagnosis,String>", false),
         ("commands/diagnostics.rs", "run_launch_diagnostics", vec![], "->Result<Vec<DiagnosticCheck>,String>", true),
@@ -105,10 +113,11 @@ fn b02_payloads_keep_the_names_the_screen_reads() {
         health: None,
         memory: None,
         cpu: None,
+        usage: None,
     };
     assert_eq!(
         serde_json::to_value(row).unwrap(),
-        serde_json::json!({ "pid": 10, "user_id": 20, "browser_tracker_id": "30", "adopted": false, "health": null, "memory": null, "cpu": null })
+        serde_json::json!({ "pid": 10, "user_id": 20, "browser_tracker_id": "30", "adopted": false, "health": null, "memory": null, "cpu": null, "usage": null })
     );
     let mut queue = LaunchQueue::default();
     let request = LaunchRequest { place_id: 5, job_id: "vip:SECRET".into(), launch_data: "LD".into(), ..LaunchRequest::default() };
@@ -161,11 +170,13 @@ fn b02_version_guard_today() {
 
 #[test]
 fn b02_spacing_between_accounts() {
-    assert_eq!(MIN_JOIN_GAP_SECS, 8);
+    // Item 14 (dono, 06/12): o atraso segue o valor salvo; o piso fixo de 8 s
+    // virou um piso técnico de 1 s.
+    assert_eq!(MIN_JOIN_GAP_SECS, 1);
     assert_eq!(effective_join_delay_seconds(None), 8);
-    assert_eq!(effective_join_delay_seconds(Some(-5)), 8, "a negative delay never wraps around");
-    assert_eq!(effective_join_delay_seconds(Some(3)), 8, "never below the captcha floor");
-    assert_eq!(effective_join_delay_seconds(Some(20)), 20);
+    assert_eq!(effective_join_delay_seconds(Some("-5")), 8, "a negative delay never wraps around");
+    assert_eq!(effective_join_delay_seconds(Some("3")), 3, "the saved value, no fixed 8 s floor");
+    assert_eq!(effective_join_delay_seconds(Some("20")), 20);
     let secs = std::time::Duration::from_secs;
     assert_eq!(next_account_wait(10, secs(3), 500), std::time::Duration::from_millis(7_500));
     assert_eq!(next_account_wait(10, secs(30), 500), std::time::Duration::from_millis(5_500), "a 5 s residual gap always stays");

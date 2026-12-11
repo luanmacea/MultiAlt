@@ -80,6 +80,36 @@ export function moderatedHintText(count: number, t: (text: string) => string): s
     : t("Open each one in the browser to see the reason and whether it can be fixed or appealed.");
 }
 
+/**
+ * O mesmo 403 "User is moderated" vem da trava "confirme que é humano"
+ * (captcha). Com o estado lido do Roblox dizendo `locked`, o aviso não fala
+ * em ban: diz o que fazer.
+ */
+export function lockedNoticeText(names: readonly string[], t: (text: string, options?: TOptions) => string): string {
+  if (names.length === 1) {
+    return t("Not a ban: Roblox wants you to confirm you're human on {{name}}.", { name: names[0] });
+  }
+  return t("Not a ban: Roblox wants you to confirm you're human on {{count}} accounts: {{names}}", {
+    count: names.length,
+    names: names.join(", "),
+  });
+}
+
+/**
+ * A conta foi para o grupo Moderated por uma trava "confirme que é humano"?
+ * `state` é o estado do Roblox que vem no evento `account-moderated`.
+ */
+export function movedToModeratedIsLock(state: unknown): boolean {
+  return state === "locked";
+}
+
+/** A segunda linha do aviso de trava. */
+export function lockedHintText(count: number, t: (text: string) => string): string {
+  return count === 1
+    ? t("Open it in the browser, finish the check there, then try again.")
+    : t("Open each one in the browser, finish the check there, then try again.");
+}
+
 const EVENT_HELD_ADMIN =
   "Another Roblox window could not be unlocked (it may be running as administrator). Launching now would close it, so this launch was skipped.";
 const EVENT_HELD =

@@ -9,9 +9,11 @@
 //   físicos). Nada da feature `unstable` do Tauri: ela trocaria o jeito de todo
 //   webview do app (a principal perderia o redimensionar pela borda e
 //   `get_webview_window("main")` passaria a falhar com a aba aberta).
-// - Um webview por sessão de conta: InPrivate (o cookie não vai para o disco)
-//   e pasta de dados própria **por conta** (outro processo do navegador, nada
-//   compartilhado). Trocar de conta = destruir e criar de novo.
+// - Um perfil do WebView2 **guardado por conta** (decisão do dono, 06/12/2026,
+//   igual a outros gerenciadores): cache, armazenamento e cookies ficam de uma sessão para a
+//   outra, numa pasta só daquela conta (`RobloxWeb/profiles/<userId>`). A cada
+//   abrir, o cookie guardado da conta vence: todo `.ROBLOSECURITY` do perfil é
+//   apagado e o da conta é plantado. Trocar de conta = destruir e criar de novo.
 // - `roblox-player:`/`roblox:` nunca vão para o Windows: a navegação é
 //   cancelada, o link vira place/job/código e quem abre é o launch normal do
 //   MultiAlt (a tela chama o mesmo `launchAll` da Choose Game).
@@ -404,43 +406,167 @@ mod roblox_web {
 
     // ── Cookie e conta ──────────────────────────────────────────────────────
 
-    pub(crate) const NO_SESSION: &str =
-        "This account has no saved session. Log in again to browse roblox.com with it.";
-
     /// O cookie de sessão do Roblox, plantado direto no WebView2 (`native`):
     /// o `Webview::set_cookie` do Tauri passa pelo crate `cookie`, que tira o
     /// ponto do domínio — e sem o ponto o cookie valeria só para `roblox.com`,
-    /// não para `www.`/`auth.`/`apis.`. Sem validade (cookie de sessão): com o
-    /// webview InPrivate ele vive só na memória e some quando a aba fecha.
+    /// não para `www.`/`auth.`/`apis.`. Sem validade (cookie de sessão): o
+    /// perfil é guardado, mas a cada abrir o cookie guardado da conta é
+    /// plantado de novo, então ele não precisa sobreviver ao navegador.
     pub(crate) const COOKIE_NAME: &str = ".ROBLOSECURITY";
     pub(crate) const COOKIE_DOMAIN: &str = ".roblox.com";
     pub(crate) const COOKIE_PATH: &str = "/";
 
     /// O valor do `.ROBLOSECURITY` guardado da conta, pronto para plantar.
-    /// O erro nunca repete o que entrou.
-    pub(crate) fn session_token(raw_token: &str) -> Result<String, String> {
+    /// `None`: a conta não tem cookie, e o site abre deslogado.
+    pub(crate) fn session_token(raw_token: &str) -> Option<String> {
         let token = crate::chromium::commands::normalize_security_token(raw_token);
-        if token.is_empty() {
-            return Err(NO_SESSION.to_string());
+        (!token.is_empty()).then_some(token)
+    }
+
+    /// O que fazer com os cookies que o perfil guardado já tem, antes da
+    /// primeira página: **todo** `.ROBLOSECURITY` sai (qualquer domínio ou
+    /// caminho: uma cópia só de `www.roblox.com`, velha ou de outra conta,
+    /// iria junto com a nossa em todo pedido) e o da conta entra. Só o nome é
+    /// lido, o valor nunca. Sem cookie guardado, o site abre deslogado.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(crate) struct SignIn {
+        /// Índices, na lista do perfil, dos cookies a apagar.
+        pub delete: Vec<usize>,
+        /// O cookie da conta a plantar (`None` = abre deslogado).
+        pub plant: Option<String>,
+    }
+
+    pub(crate) fn sign_in_plan<'a>(existing_names: impl IntoIterator<Item = &'a str>, token: Option<&str>) -> SignIn {
+        SignIn {
+            delete: existing_names
+                .into_iter()
+                .enumerate()
+                .filter(|(_, name)| *name == COOKIE_NAME)
+                .map(|(index, _)| index)
+                .collect(),
+            plant: token.map(str::to_string),
         }
-        Ok(token)
     }
 
-    /// Pasta de dados do WebView2 da aba: **uma só**, separada da do app.
-    ///
-    /// Até 13/11/2026 era uma por conta, e cada abrir (e cada troca de conta)
-    /// esperava um processo do navegador novo subir — a aba demorava. Agora o
-    /// processo fica aquecido (o webview vigia, [`KEEPER_SUFFIX`]) e as contas
-    /// continuam sem se misturar porque cada sessão é **InPrivate** (nada vai
-    /// para o disco) e começa com os dados do perfil InPrivate **apagados**
-    /// (`ClearBrowsingDataAll` antes de plantar o cookie): o que sobrou de uma
-    /// sessão anterior que ainda não terminou de fechar não chega à próxima.
-    pub(crate) fn data_dir(base: &Path) -> PathBuf {
-        base.join("RobloxWeb").join("shared")
+    /// Onde moram os perfis guardados do site, um por conta, longe da pasta do
+    /// WebView2 do app. Fica dentro de `RobloxWeb/`, que a desinstalação já
+    /// apaga em "Delete my accounts" e em "Delete everything".
+    pub(crate) fn profiles_root(base: &Path) -> PathBuf {
+        base.join("RobloxWeb").join("profiles")
     }
 
-    /// Rótulo do webview vigia (prefixo `rbxweb-`, então o `ipc_guard` vale).
+    /// A pasta de uma conta dentro de `root`: só o número (> 0), então não sai
+    /// de `root` nem cai na pasta de outra conta.
+    fn profile_in(root: &Path, user_id: i64) -> Option<PathBuf> {
+        (user_id > 0).then(|| root.join(user_id.to_string()))
+    }
+
+    /// O perfil guardado de **uma** conta, pelo user id do Roblox. Decisão do
+    /// dono (06/12/2026): a experiência vale mais, e quem entra
+    /// no PC leva as contas de qualquer jeito. Nunca compartilhado.
+    pub(crate) fn profile_dir(base: &Path, user_id: i64) -> Result<PathBuf, String> {
+        profile_in(&profiles_root(base), user_id).ok_or_else(|| "This account has no Roblox user id.".to_string())
+    }
+
+    /// Perfis que não deu para apagar ao remover a conta (o WebView2 ainda
+    /// segurava os arquivos): um user id por linha, apagados no próximo início.
+    pub(crate) const PENDING_DELETE_FILE: &str = "pending-delete.txt";
+
+    /// Só linhas que são um user id (> 0); o resto é ignorado.
+    pub(crate) fn parse_pending(text: &str) -> Vec<i64> {
+        let mut ids = Vec::new();
+        for line in text.lines().map(str::trim) {
+            if line.is_empty() || !line.bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            if let Ok(id) = line.parse::<i64>() {
+                if id > 0 && !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+        }
+        ids
+    }
+
+    fn read_pending(root: &Path) -> Vec<i64> {
+        std::fs::read_to_string(root.join(PENDING_DELETE_FILE))
+            .map(|text| parse_pending(&text))
+            .unwrap_or_default()
+    }
+
+    fn write_pending(root: &Path, ids: &[i64]) {
+        let path = root.join(PENDING_DELETE_FILE);
+        if ids.is_empty() {
+            let _ = std::fs::remove_file(path);
+            return;
+        }
+        let text: String = ids.iter().map(|id| format!("{id}\n")).collect();
+        if std::fs::create_dir_all(root).is_ok() {
+            let _ = std::fs::write(path, text);
+        }
+    }
+
+    /// Apaga o perfil da conta. `true` quando ele não existe mais.
+    fn remove_profile(root: &Path, user_id: i64) -> bool {
+        let Some(dir) = profile_in(root, user_id) else {
+            return true;
+        };
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+            Err(_) => !dir.exists(),
+        }
+    }
+
+    /// Contas removidas do MultiAlt: o perfil de cada uma sai. O que o
+    /// WebView2 ainda segura fica marcado para o próximo início. Nunca falha
+    /// (a remoção da conta não depende disto). Devolve o que ficou marcado.
+    pub(crate) fn discard_profiles(root: &Path, user_ids: &[i64]) -> Vec<i64> {
+        let mut pending = read_pending(root);
+        for &id in user_ids {
+            if !remove_profile(root, id) && !pending.contains(&id) {
+                pending.push(id);
+            }
+        }
+        write_pending(root, &pending);
+        pending
+    }
+
+    /// No início do app, antes de qualquer webview: apaga os perfis marcados.
+    /// Conta que voltou (desfazer, importar de novo) sai da lista com o perfil.
+    pub(crate) fn sweep_pending_profiles(root: &Path, still_saved: impl Fn(i64) -> bool) -> Vec<i64> {
+        let mut pending = read_pending(root);
+        if pending.is_empty() {
+            return pending;
+        }
+        pending.retain(|&id| !still_saved(id) && !remove_profile(root, id));
+        write_pending(root, &pending);
+        pending
+    }
+
+    /// A conta abriu o site de novo: o perfil dela não está mais para apagar.
+    pub(crate) fn unmark_pending(root: &Path, user_id: i64) {
+        let mut pending = read_pending(root);
+        if pending.contains(&user_id) {
+            pending.retain(|&id| id != user_id);
+            write_pending(root, &pending);
+        }
+    }
+
+    /// Rótulo do webview vigia (prefixo `rbxweb-`, então o `ipc_guard` vale),
+    /// com o user id da conta cujo perfil ele mantém aquecido (um perfil = um
+    /// processo do navegador).
     pub(crate) const KEEPER_SUFFIX: &str = "keeper";
+
+    pub(crate) fn keeper_label(user_id: i64) -> String {
+        format!("{}{}-{}", crate::ipc_guard::REMOTE_WEBVIEW_PREFIX, KEEPER_SUFFIX, user_id)
+    }
+
+    pub(crate) fn is_keeper_label(label: &str) -> bool {
+        label
+            .strip_prefix(crate::ipc_guard::REMOTE_WEBVIEW_PREFIX)
+            .is_some_and(|rest| rest.starts_with(KEEPER_SUFFIX))
+    }
 
     /// O vigia só fica no `about:blank`: nunca carrega página nenhuma.
     pub(crate) fn keeper_allows(url: &Url) -> bool {
@@ -824,6 +950,15 @@ mod roblox_web {
 
     // ── Criar, posicionar, fechar ───────────────────────────────────────────
 
+    /// Base dos perfis do site: a pasta local do app, ou a pasta de dados de
+    /// uma cópia de teste (`RAM_DATA_DIR`), que nunca usa o perfil do app do dono.
+    fn webview_base(app: &AppHandle) -> Result<PathBuf, String> {
+        match crate::data::settings::forced_webview_base() {
+            Some(base) => Ok(base),
+            None => app.path().app_local_data_dir().map_err(|e| e.to_string()),
+        }
+    }
+
     fn build_window(app: &AppHandle, user_id: i64) -> Result<WebviewWindow, String> {
         let main = app
             .get_webview_window("main")
@@ -833,7 +968,8 @@ mod roblox_web {
             crate::ipc_guard::REMOTE_WEBVIEW_PREFIX,
             SEQUENCE.fetch_add(1, AtomicOrdering::Relaxed) + 1
         );
-        let base = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
+        // O perfil guardado desta conta (nunca o de outra, nunca o do app).
+        let profile = profile_dir(&webview_base(app)?, user_id)?;
         let blank: Url = "about:blank".parse().map_err(|_| "about:blank".to_string())?;
 
         let nav_app = app.clone();
@@ -853,8 +989,7 @@ mod roblox_web {
             .skip_taskbar(true)
             .focused(false)
             .visible(false)
-            .incognito(true)
-            .data_directory(data_dir(&base))
+            .data_directory(profile)
             .disable_drag_drop_handler()
             // Ctrl+roda / Ctrl+= / Ctrl+- dentro do site (o wry desliga por
             // padrão); a faixa é limitada no `ZoomFactorChanged` (native).
@@ -902,19 +1037,21 @@ mod roblox_web {
         builder.build().map_err(|e| e.to_string())
     }
 
-    /// O webview vigia: sem página, escondido, fora do InPrivate. Só existe
-    /// para o processo do navegador da pasta compartilhada continuar de pé
-    /// entre um abrir e outro (o WebView2 fecha o processo quando o último
-    /// webview fecha). Devolve se ele já estava aquecido.
-    fn ensure_keeper(app: &AppHandle) -> Result<bool, String> {
-        let label = format!("{}{}", crate::ipc_guard::REMOTE_WEBVIEW_PREFIX, KEEPER_SUFFIX);
+    /// O webview vigia: sem página, escondido, no perfil guardado da conta.
+    /// Só existe para o processo do navegador **daquele perfil** continuar de
+    /// pé entre um abrir e outro (o WebView2 fecha o processo quando o último
+    /// webview da pasta fecha; cada perfil é um processo). Um vigia por vez:
+    /// o de outra conta sai. Devolve se ele já estava aquecido.
+    fn ensure_keeper(app: &AppHandle, user_id: i64) -> Result<bool, String> {
+        let label = keeper_label(user_id);
         if app.get_webview_window(&label).is_some() {
             return Ok(true);
         }
+        destroy_keepers(app, |_| true);
         let main = app
             .get_webview_window("main")
             .ok_or_else(|| "The main window is not available.".to_string())?;
-        let base = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
+        let profile = profile_dir(&webview_base(app)?, user_id)?;
         let blank: Url = "about:blank".parse().map_err(|_| "about:blank".to_string())?;
         let builder = tauri::WebviewWindowBuilder::new(app, &label, tauri::WebviewUrl::External(blank))
             .title("roblox.com")
@@ -927,7 +1064,7 @@ mod roblox_web {
             .focused(false)
             .visible(false)
             .inner_size(1.0, 1.0)
-            .data_directory(data_dir(&base))
+            .data_directory(profile)
             .disable_drag_drop_handler()
             .on_navigation(keeper_allows)
             .on_new_window(|_url, _features| NewWindowResponse::Deny)
@@ -940,11 +1077,18 @@ mod roblox_web {
         Ok(false)
     }
 
-    fn destroy_keeper(app: &AppHandle) {
-        let label = format!("{}{}", crate::ipc_guard::REMOTE_WEBVIEW_PREFIX, KEEPER_SUFFIX);
-        if let Some(keeper) = app.get_webview_window(&label) {
-            let _ = keeper.destroy();
+    /// Fecha os vigias cujo user id `which` aceita.
+    fn destroy_keepers(app: &AppHandle, which: impl Fn(i64) -> bool) {
+        for (label, keeper) in app.webview_windows() {
+            let owner = label.rsplit('-').next().and_then(|id| id.parse::<i64>().ok());
+            if is_keeper_label(&label) && owner.is_some_and(&which) {
+                let _ = keeper.destroy();
+            }
         }
+    }
+
+    fn destroy_keeper(app: &AppHandle) {
+        destroy_keepers(app, |_| true);
     }
 
     /// Primeiro conteúdo da página (ou o tempo de espera acabou): a janela do
@@ -1115,14 +1259,14 @@ mod roblox_web {
         generation
     }
 
-    /// Planta o cookie da conta e liga as travas nativas, antes da primeira
-    /// página do Roblox.
+    /// Põe o cookie guardado da conta no perfil (o dela vence; sem cookie,
+    /// deslogado) e liga as travas nativas, antes da primeira página do Roblox.
     #[cfg(all(windows, feature = "roblox-web"))]
     async fn prepare_webview(
         app: &AppHandle,
         window: &WebviewWindow,
         user_id: i64,
-        token: String,
+        token: Option<String>,
     ) -> Result<(), String> {
         let (tx, rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
         let app = app.clone();
@@ -1143,12 +1287,13 @@ mod roblox_web {
         _app: &AppHandle,
         _window: &WebviewWindow,
         _user_id: i64,
-        _token: String,
+        _token: Option<String>,
     ) -> Result<(), String> {
         Err("The Roblox website tab is only available on Windows.".into())
     }
 
-    /// Cria a sessão da conta (webview InPrivate, cookie, primeira página).
+    /// Cria a sessão da conta (webview no perfil guardado dela, o cookie
+    /// guardado por cima do que o perfil tiver, primeira página).
     /// Só com o `OPEN_LOCK` na mão. `generation`: a de quando o pedido
     /// começou; se um fechar subiu outra no meio, o webview novo se desfaz.
     /// `preloaded`: aberto escondido, antes da aba (o tempo vai marcado).
@@ -1159,12 +1304,20 @@ mod roblox_web {
         generation: u64,
         preloaded: bool,
     ) -> Result<(), String> {
-        let token = session_token(&get_cookie(accounts, user_id)?)?;
+        // Conta que não existe: recusa (e nenhuma pasta é criada). Conta sem
+        // cookie: o site abre deslogado.
+        let token = session_token(&get_cookie(accounts, user_id)?);
+        let base = webview_base(app)?;
+        profile_dir(&base, user_id)?;
+        // A conta voltou (desfazer a remoção, importar de novo): o perfil
+        // dela não está mais marcado para apagar.
+        unmark_pending(&profiles_root(&base), user_id);
+        let signed_in = token.is_some();
         let started = Instant::now();
-        // O processo do navegador da pasta compartilhada: já de pé (a Choose
-        // Game aqueceu) ou sobe agora. Sem vigia o abrir ainda funciona, só
+        // O processo do navegador do perfil da conta: já de pé (vigia ou
+        // pré-carregar) ou sobe agora. Sem vigia o abrir ainda funciona, só
         // mais devagar.
-        let warm = ensure_keeper(app).unwrap_or_else(|e| {
+        let warm = ensure_keeper(app, user_id).unwrap_or_else(|e| {
             eprintln!("[roblox-web] keeper: {e}");
             false
         });
@@ -1182,7 +1335,8 @@ mod roblox_web {
             // Aberto pela aba: o que ela espera conta do começo.
             s.tab_opened_at = if preloaded { None } else { Some(started) };
         }
-        // Apaga o perfil InPrivate, planta o cookie e já começa a navegar.
+        // Tira todo `.ROBLOSECURITY` do perfil, planta o da conta e já começa
+        // a navegar.
         if let Err(e) = prepare_webview(app, &window, user_id, token).await {
             let _ = window.destroy();
             return Err(e);
@@ -1220,7 +1374,12 @@ mod roblox_web {
         });
         // Em paralelo, sem atrasar a página: o cookie guardado ainda abre
         // sessão? Sem isso a aba mostrava a tela de login do Roblox dizendo
-        // "Signed in as" (relato do dono, 02/12/2026).
+        // "Signed in as" (relato do dono, 02/12/2026). Conta sem cookie abriu
+        // deslogada de propósito: não há sessão para conferir (sem isso ela
+        // viraria "morta" e o site fecharia na hora).
+        if !signed_in {
+            return Ok(());
+        }
         let check_app = app.clone();
         let check_label = window.label().to_string();
         tauri::async_runtime::spawn(async move {
@@ -1379,7 +1538,7 @@ mod roblox_web {
                 if close_hidden {
                     close_session(&app).await;
                 }
-                ensure_keeper(&app).map(|_| ())
+                ensure_keeper(&app, user_id).map(|_| ())
             }
             PreloadStep::Session(Plan::Create { close_previous }) => {
                 let generation = if close_previous { close_session(&app).await } else { generation };
@@ -1394,21 +1553,13 @@ mod roblox_web {
         }
     }
 
-    /// Só o vigia (o processo do navegador da aba), sem página. Fica para
-    /// quem ainda chama; a Choose Game chama o `roblox_web_preload`.
-    ///
-    /// `async` de propósito: comando síncrono roda na thread principal, e
-    /// criar a janela lá travava o IPC do app inteiro no Windows
-    /// (`commands_that_create_a_window_are_async`). A trava de abrir evita
-    /// dois vigias quando a aba abre junto com o aquecer.
+    /// Não faz mais nada (06/12/2026): com um perfil por conta, o vigia é do
+    /// perfil de uma conta, e este comando não sabe qual. Quem aquece é o
+    /// `roblox_web_preload(userId)`, que a Choose Game chama. Fica registrado
+    /// para quem ainda chama (scripts, harness), sem criar janela.
     #[tauri::command]
-    pub async fn roblox_web_prewarm(app: AppHandle) -> Result<(), String> {
-        // A aba só existe no Windows: fora dele não há o que aquecer.
-        if cfg!(not(windows)) {
-            return Ok(());
-        }
-        let _one_at_a_time = OPEN_LOCK.lock().await;
-        ensure_keeper(&app).map(|_| ())
+    pub async fn roblox_web_prewarm() -> Result<(), String> {
+        Ok(())
     }
 
     /// A Choose Game fechou: o site (pré-carregado ou estacionado) fecha e o
@@ -1430,6 +1581,65 @@ mod roblox_web {
         }
         close_session(app).await;
         destroy_keeper(app);
+    }
+
+    /// Quanto esperar o navegador soltar os arquivos do perfil depois de
+    /// fechar o site da conta removida, antes de tentar apagar.
+    const RELEASE_WAIT: Duration = Duration::from_secs(2);
+
+    /// Contas removidas do MultiAlt: o site e o vigia delas fecham e o perfil
+    /// guardado de cada uma é apagado. O que o WebView2 ainda segurar fica
+    /// marcado e sai no próximo início ([`sweep_on_start`]). Roda à parte e
+    /// nunca falha: a remoção da conta já terminou quando isto começa.
+    pub(crate) fn forget_accounts(app: &AppHandle, user_ids: Vec<i64>) {
+        if user_ids.is_empty() {
+            return;
+        }
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let closed = {
+                let _one_at_a_time = OPEN_LOCK.lock().await;
+                let open_user = state().session.as_ref().map(|s| s.user_id);
+                let had_keeper = app
+                    .webview_windows()
+                    .keys()
+                    .any(|label| user_ids.iter().any(|&id| *label == keeper_label(id)));
+                let mut closed = had_keeper;
+                if open_user.is_some_and(|user| user_ids.contains(&user)) {
+                    close_session(&app).await;
+                    closed = true;
+                }
+                destroy_keepers(&app, |id| user_ids.contains(&id));
+                closed
+            };
+            if closed {
+                tokio::time::sleep(RELEASE_WAIT).await;
+            }
+            match webview_base(&app) {
+                Ok(base) => {
+                    let pending = discard_profiles(&profiles_root(&base), &user_ids);
+                    if !pending.is_empty() {
+                        eprintln!("[roblox-web] {} site profile(s) still in use; deleting on the next start", pending.len());
+                    }
+                }
+                Err(e) => eprintln!("[roblox-web] could not find the site profiles: {e}"),
+            }
+        });
+    }
+
+    /// No início do app, antes de qualquer webview do site: apaga os perfis
+    /// de contas removidas que o WebView2 segurava. Conta que voltou fica.
+    pub(crate) fn sweep_on_start(app: &AppHandle) {
+        let Ok(base) = webview_base(app) else {
+            return;
+        };
+        let accounts: tauri::State<'_, AccountStore> = app.state();
+        let pending = sweep_pending_profiles(&profiles_root(&base), |id| {
+            accounts.account_by_id(id).ok().flatten().is_some()
+        });
+        if !pending.is_empty() {
+            eprintln!("[roblox-web] {} site profile(s) still in use; trying again on the next start", pending.len());
+        }
     }
 
     /// A aba saiu (a pessoa foi para outra aba da Choose Game). Pré-carregar
@@ -1631,20 +1841,21 @@ mod roblox_web {
     #[cfg(all(windows, feature = "roblox-web"))]
     mod native {
         use super::{
-            blocked_request, clamp_zoom, dark_mode_setting, handle_protocol, mark_ready, notify, state, Notice,
-            COOKIE_DOMAIN, COOKIE_NAME, COOKIE_PATH, HOME_URL, SESSION_FILTERS,
+            blocked_request, clamp_zoom, dark_mode_setting, handle_protocol, mark_ready, notify, sign_in_plan, state,
+            Notice, COOKIE_DOMAIN, COOKIE_NAME, COOKIE_PATH, HOME_URL, SESSION_FILTERS,
         };
         use std::cell::RefCell;
         use std::rc::Rc;
         use tauri::AppHandle;
         use webview2_com::Microsoft::Web::WebView2::Win32::{
-            ICoreWebView2, ICoreWebView2Controller, ICoreWebView2Environment, ICoreWebView2Profile2,
-            ICoreWebView2_13, ICoreWebView2_18, ICoreWebView2_2, COREWEBVIEW2_COOKIE_SAME_SITE_KIND_NONE,
+            ICoreWebView2, ICoreWebView2Controller, ICoreWebView2CookieList, ICoreWebView2CookieManager,
+            ICoreWebView2Environment, ICoreWebView2_13, ICoreWebView2_18, ICoreWebView2_2,
+            COREWEBVIEW2_COOKIE_SAME_SITE_KIND_NONE,
             COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK, COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT,
             COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
         };
         use webview2_com::{
-            ClearBrowsingDataCompletedHandler, DOMContentLoadedEventHandler, LaunchingExternalUriSchemeEventHandler,
+            DOMContentLoadedEventHandler, GetCookiesCompletedHandler, LaunchingExternalUriSchemeEventHandler,
             WebResourceRequestedEventHandler, ZoomFactorChangedEventHandler,
         };
         use windows::core::{Interface, HSTRING, PWSTR};
@@ -1675,16 +1886,18 @@ mod roblox_web {
             format!("Could not prepare the roblox.com tab ({what}). Update Microsoft Edge WebView2 and try again.")
         }
 
-        /// Liga as travas e, depois de **apagar** o perfil InPrivate (a pasta
-        /// é compartilhada entre as contas), planta o cookie da conta e já
-        /// começa a navegar. `done` roda uma vez só.
+        /// Liga as travas e, no perfil guardado da conta, faz o cookie
+        /// guardado vencer: lista os cookies do perfil, apaga **todo**
+        /// `.ROBLOSECURITY` (só o nome é lido, nunca o valor), planta o da
+        /// conta (sem cookie: deslogado) e já começa a navegar, tudo dentro do
+        /// retorno da lista. `done` roda uma vez só.
         pub(super) unsafe fn install(
             controller: ICoreWebView2Controller,
             environment: ICoreWebView2Environment,
             app: AppHandle,
             label: String,
             user_id: i64,
-            token: String,
+            token: Option<String>,
             done: Done,
         ) {
             let done = Rc::new(RefCell::new(Some(done)));
@@ -1701,38 +1914,71 @@ mod roblox_web {
                 Ok(webview) => webview,
                 Err(e) => return finish(Err(e)),
             };
-            let profile = match webview
-                .cast::<ICoreWebView2_13>()
-                .and_then(|w| w.Profile())
-                .and_then(|p| p.cast::<ICoreWebView2Profile2>())
-            {
-                Ok(profile) => profile,
-                Err(_) => return finish(Err(fail("private session"))),
+            let cookies = match webview.cast::<ICoreWebView2_2>().and_then(|w| w.CookieManager()) {
+                Ok(cookies) => cookies,
+                Err(_) => return finish(Err(fail("sign-in"))),
             };
-            let on_cleared = {
+            let on_listed = {
                 let finish = finish.clone();
                 let webview = webview.clone();
-                ClearBrowsingDataCompletedHandler::create(Box::new(move |result| {
-                    let outcome = match result {
-                        Ok(()) => plant_and_go(&webview, &token),
-                        Err(_) => Err(fail("private session")),
+                let manager = cookies.clone();
+                GetCookiesCompletedHandler::create(Box::new(move |result, list| {
+                    let outcome = match (result, list) {
+                        (Ok(()), Some(list)) => drop_session_cookies(&manager, &list, token.as_deref())
+                            .and_then(|plant| sign_in_and_go(&webview, &manager, plant.as_deref())),
+                        _ => Err(fail("sign-in")),
                     };
                     finish(outcome);
                     Ok(())
                 }))
             };
-            if profile.ClearBrowsingDataAll(&on_cleared).is_err() {
-                finish(Err(fail("private session")));
+            // Endereço vazio = todos os cookies do perfil.
+            if cookies.GetCookies(&HSTRING::new(), &on_listed).is_err() {
+                finish(Err(fail("sign-in")));
             }
         }
 
+        /// Apaga todo `.ROBLOSECURITY` que o perfil guardado tem (de outra
+        /// conta, velho, só de um host) e devolve o cookie da conta a plantar.
+        unsafe fn drop_session_cookies(
+            manager: &ICoreWebView2CookieManager,
+            list: &ICoreWebView2CookieList,
+            token: Option<&str>,
+        ) -> Result<Option<String>, String> {
+            let mut count = 0u32;
+            list.Count(&mut count).map_err(|_| fail("sign-in"))?;
+            let mut cookies = Vec::with_capacity(count as usize);
+            let mut names = Vec::with_capacity(count as usize);
+            for index in 0..count {
+                let cookie = list.GetValueAtIndex(index).map_err(|_| fail("sign-in"))?;
+                let mut name = PWSTR::null();
+                cookie.Name(&mut name).map_err(|_| fail("sign-in"))?;
+                names.push(webview2_com::take_pwstr(name));
+                cookies.push(cookie);
+            }
+            let plan = sign_in_plan(names.iter().map(String::as_str), token);
+            for index in plan.delete {
+                manager.DeleteCookie(&cookies[index]).map_err(|_| fail("sign-in"))?;
+            }
+            Ok(plan.plant)
+        }
+
         /// A sessão da conta, para todo `*.roblox.com` (com o ponto), e a
-        /// primeira página logo em seguida (sem esperar a volta ao Rust).
-        unsafe fn plant_and_go(webview: &ICoreWebView2, token: &str) -> Result<(), String> {
-            let cookies = webview
-                .cast::<ICoreWebView2_2>()
-                .and_then(|w| w.CookieManager())
-                .map_err(|_| fail("sign-in"))?;
+        /// primeira página logo em seguida (sem esperar a volta ao Rust). Sem
+        /// cookie guardado, só navega (deslogado).
+        unsafe fn sign_in_and_go(
+            webview: &ICoreWebView2,
+            cookies: &ICoreWebView2CookieManager,
+            token: Option<&str>,
+        ) -> Result<(), String> {
+            if let Some(token) = token {
+                plant(cookies, token)?;
+            }
+            webview.Navigate(&HSTRING::from(HOME_URL)).map_err(|_| fail("first page"))?;
+            Ok(())
+        }
+
+        unsafe fn plant(cookies: &ICoreWebView2CookieManager, token: &str) -> Result<(), String> {
             let cookie = cookies
                 .CreateCookie(
                     &HSTRING::from(COOKIE_NAME),
@@ -1747,7 +1993,6 @@ mod roblox_web {
                 .SetSameSite(COREWEBVIEW2_COOKIE_SAME_SITE_KIND_NONE)
                 .map_err(|_| fail("sign-in"))?;
             cookies.AddOrUpdateCookie(&cookie).map_err(|_| fail("sign-in"))?;
-            webview.Navigate(&HSTRING::from(HOME_URL)).map_err(|_| fail("first page"))?;
             Ok(())
         }
 
@@ -2192,41 +2437,215 @@ mod roblox_web {
             assert!(!production.contains(".set_cookie("));
         }
 
+        /// Conta sem cookie guardado abre o site deslogada (decisão do dono,
+        /// 06/12/2026), em vez de recusar.
         #[test]
-        fn an_account_without_a_session_is_refused_without_echoing_input() {
-            assert_eq!(session_token("   ").unwrap_err(), NO_SESSION);
-            assert_eq!(session_token(".ROBLOSECURITY=\"\"").unwrap_err(), NO_SESSION);
+        fn an_account_without_a_cookie_opens_logged_out() {
+            assert_eq!(session_token("   "), None);
+            assert_eq!(session_token(".ROBLOSECURITY=\"\""), None);
+            let plan = sign_in_plan([".ROBLOSECURITY", "RBXEventTrackerV2"], session_token("").as_deref());
+            assert_eq!(plan, SignIn { delete: vec![0], plant: None }, "a leftover session still goes");
+        }
+
+        /// O perfil guardado pode ter o `.ROBLOSECURITY` de outra conta ou um
+        /// velho, inclusive só de um host (`www.roblox.com`): todos saem e o
+        /// guardado da conta entra. Os outros cookies (cache do site) ficam.
+        #[test]
+        fn the_saved_cookie_wins_over_whatever_the_profile_holds() {
+            let existing = [".ROBLOSECURITY", "RBXSessionTracker", ".ROBLOSECURITY", "rbx-ip2", ".ROBLOSECURITY"];
+            let plan = sign_in_plan(existing, Some("FAKE-SAVED-COOKIE"));
+            assert_eq!(plan.delete, vec![0, 2, 4]);
+            assert_eq!(plan.plant.as_deref(), Some("FAKE-SAVED-COOKIE"));
+            // Nome parecido não é o cookie de sessão.
+            let plan = sign_in_plan(["ROBLOSECURITY", ".ROBLOSECURITY2", ".robLOSECURITY"], Some("FAKE"));
+            assert!(plan.delete.is_empty());
+            // Perfil novo: só planta.
+            assert_eq!(sign_in_plan([], Some("FAKE")), SignIn { delete: vec![], plant: Some("FAKE".into()) });
         }
 
         #[test]
-        fn the_site_folder_is_shared_but_never_the_app_folder() {
+        fn every_account_has_its_own_profile_under_the_site_folder() {
             let base = Path::new("C:/data/app");
-            let dir = data_dir(base);
-            assert_ne!(dir, base);
-            assert!(dir.starts_with(base.join("RobloxWeb")));
+            let one = profile_dir(base, 1001).unwrap();
+            let two = profile_dir(base, 1002).unwrap();
+            assert_ne!(one, two, "two accounts never share a profile");
+            for dir in [&one, &two] {
+                assert!(dir.starts_with(profiles_root(base)));
+                assert!(dir.starts_with(base.join("RobloxWeb")));
+                assert_ne!(dir.as_path(), base);
+            }
+            assert_eq!(one, base.join("RobloxWeb").join("profiles").join("1001"));
+            assert_eq!(profile_dir(base, 1001).unwrap(), one, "the same account always gets the same folder");
         }
 
-        /// A pasta é uma só para todas as contas; o que as separa é a sessão
-        /// InPrivate **apagada antes** de o cookie da conta entrar. Trava de
-        /// código: se alguém tirar o InPrivate, o apagar, ou plantar o cookie
-        /// antes de apagar, isto falha.
+        /// O nome da pasta é só o número da conta: nada de `..`, separador,
+        /// zero ou negativo, então ele nunca sai da pasta dos perfis.
         #[test]
-        fn every_session_is_in_private_and_wiped_before_the_cookie() {
+        fn a_profile_folder_name_cannot_escape_the_site_folder() {
+            let base = Path::new("C:/data/app");
+            assert!(profile_dir(base, 0).is_err());
+            assert!(profile_dir(base, -1).is_err());
+            assert!(profile_dir(base, i64::MIN).is_err());
+            let max = profile_dir(base, i64::MAX).unwrap();
+            assert_eq!(max.parent(), Some(profiles_root(base).as_path()));
+            let name = max.file_name().unwrap().to_string_lossy().into_owned();
+            assert!(name.bytes().all(|b| b.is_ascii_digit()), "{name}");
+            // A lista de pendentes só aceita números: o resto é ignorado.
+            assert_eq!(
+                parse_pending("12\n..\\..\\Windows\n-5\n0\n../7\n12\n 34 \nabc\n1e3\n99999999999999999999\n"),
+                vec![12, 34]
+            );
+        }
+
+        /// Trava de código do perfil guardado: nada de InPrivate (nada
+        /// sobreviveria), nada de apagar o perfil inteiro, a pasta é a da
+        /// conta, e o cookie guardado vence — todo `.ROBLOSECURITY` sai antes
+        /// de o da conta entrar, e a página só começa depois, tudo dentro do
+        /// retorno da lista de cookies.
+        #[test]
+        fn every_session_uses_the_account_profile_and_the_saved_cookie_wins() {
             let src = include_str!("roblox_web.rs");
             let production = &src[..src.find(concat!("mod roblox_web", "_tests {")).expect("tests module")];
             let build = &production[production.find("fn build_window(").unwrap()..production.find("fn ensure_keeper(").unwrap()];
-            assert!(build.contains(".incognito(true)"), "the account webview must be InPrivate");
+            assert!(!build.contains("incognito(true)"), "the account profile is kept, not InPrivate");
+            assert!(build.contains("profile_dir(&webview_base(app)?, user_id)?"));
+            assert!(build.contains(".data_directory(profile)"));
+            assert!(!production.contains(".ClearBrowsingDataAll("), "the kept profile is never wiped");
             let install = &production[production.find("pub(super) unsafe fn install(").unwrap()..];
-            let wipe = install.find(".ClearBrowsingDataAll(").expect("the InPrivate profile is wiped");
-            let plant = install.find("plant_and_go(&webview").expect("the cookie is planted");
-            let handler = install.find("ClearBrowsingDataCompletedHandler::create").unwrap();
-            // O plantar mora dentro do retorno do apagar (só roda depois dele).
-            assert!(handler < plant && plant < wipe, "plant only inside the wipe's completion");
-            // O vigia nunca é InPrivate (manteria a sessão InPrivate viva entre
-            // contas) nem carrega página.
+            let listed = install.find("GetCookiesCompletedHandler::create").expect("the profile's cookies are listed");
+            let drop = install.find("drop_session_cookies(&manager").expect("stale sessions are dropped");
+            let go = install.find("sign_in_and_go(&webview").expect("then sign in and go");
+            let ask = install.find(".GetCookies(").unwrap();
+            assert!(listed < drop && drop < go && go < ask, "drop, plant and navigate only inside the list's completion");
+            let dropper = &install[install.find("unsafe fn drop_session_cookies(").unwrap()..install.find("unsafe fn sign_in_and_go(").unwrap()];
+            assert!(dropper.contains("sign_in_plan(") && dropper.contains(".DeleteCookie("));
+            assert!(!dropper.contains(".Value("), "the cookie value is never read");
+            let go_fn = &install[install.find("unsafe fn sign_in_and_go(").unwrap()..install.find("unsafe fn plant(").unwrap()];
+            assert!(go_fn.find("plant(cookies, token)").unwrap() < go_fn.find(".Navigate(").unwrap());
+            // O vigia fica no perfil da conta, nunca InPrivate, e não carrega página.
             let keeper = &production[production.find("fn ensure_keeper(").unwrap()..production.find("fn destroy_keeper(").unwrap()];
             assert!(!keeper.contains("incognito"));
             assert!(keeper.contains(".on_navigation(keeper_allows)"));
+            assert!(keeper.contains("profile_dir(&webview_base(app)?, user_id)?"));
+        }
+
+        /// Conta sem cookie abre deslogada: a conferência da sessão não roda
+        /// (sem isso ela viraria "morta" e o site fecharia na hora).
+        #[test]
+        fn a_logged_out_session_is_never_checked_as_dead() {
+            let src = include_str!("roblox_web.rs");
+            let production = &src[..src.find(concat!("mod roblox_web", "_tests {")).expect("tests module")];
+            let create = &production[production.find("async fn create_session(").unwrap()..production.find("fn open_state(").unwrap()];
+            let skip = create.find("if !signed_in {").expect("logged out skips the check");
+            assert!(skip < create.find("check_site_session(").unwrap());
+            // Conta que não existe continua recusada antes de qualquer pasta.
+            assert!(create.find("get_cookie(accounts, user_id)?").unwrap() < create.find("webview_base(app)?").unwrap());
+        }
+
+        #[test]
+        fn the_keeper_belongs_to_one_account_and_is_guarded_by_the_prefix() {
+            let label = keeper_label(1001);
+            assert!(label.starts_with(crate::ipc_guard::REMOTE_WEBVIEW_PREFIX));
+            assert!(is_keeper_label(&label));
+            assert_ne!(keeper_label(1001), keeper_label(1002));
+            assert!(!is_keeper_label(&format!("{}7", crate::ipc_guard::REMOTE_WEBVIEW_PREFIX)));
+            assert!(!is_keeper_label("main"));
+        }
+
+        fn temp_root(tag: &str) -> PathBuf {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default();
+            let root = std::env::temp_dir()
+                .join(format!("ram-rbxweb-{tag}-{}-{nanos}", std::process::id()))
+                .join("RobloxWeb")
+                .join("profiles");
+            std::fs::create_dir_all(&root).unwrap();
+            root
+        }
+
+        fn fake_profile(root: &Path, user_id: i64) -> PathBuf {
+            let dir = profile_in(root, user_id).unwrap();
+            std::fs::create_dir_all(dir.join("EBWebView").join("Default")).unwrap();
+            std::fs::write(dir.join("EBWebView").join("Default").join("Cookies"), b"FAKE-COOKIE-DB").unwrap();
+            dir
+        }
+
+        fn cleanup(root: &Path) {
+            let _ = std::fs::remove_dir_all(root.parent().and_then(Path::parent).unwrap());
+        }
+
+        #[test]
+        fn removing_an_account_deletes_only_its_profile() {
+            let root = temp_root("discard");
+            let gone = fake_profile(&root, 1001);
+            let kept = fake_profile(&root, 1002);
+            assert!(discard_profiles(&root, &[1001]).is_empty());
+            assert!(!gone.exists());
+            assert!(kept.exists(), "another account's profile stays");
+            // Conta sem perfil (nunca abriu o site): nada a fazer, nada marcado.
+            assert!(discard_profiles(&root, &[3003]).is_empty());
+            assert!(!root.join(PENDING_DELETE_FILE).exists());
+            cleanup(&root);
+        }
+
+        /// O WebView2 ainda segura os arquivos: a remoção não falha, o perfil
+        /// fica marcado e sai no próximo início.
+        #[cfg(windows)]
+        #[test]
+        fn a_profile_still_in_use_is_deleted_on_the_next_start() {
+            use std::os::windows::fs::OpenOptionsExt;
+            let root = temp_root("locked");
+            let dir = fake_profile(&root, 1001);
+            let held = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(dir.join("EBWebView").join("Default").join("Cookies"))
+                .unwrap();
+            assert_eq!(discard_profiles(&root, &[1001]), vec![1001]);
+            assert!(dir.exists());
+            assert_eq!(std::fs::read_to_string(root.join(PENDING_DELETE_FILE)).unwrap(), "1001\n");
+            // Ainda em uso no próximo início: continua marcado.
+            assert_eq!(sweep_pending_profiles(&root, |_| false), vec![1001]);
+            drop(held);
+            assert!(sweep_pending_profiles(&root, |_| false).is_empty());
+            assert!(!dir.exists());
+            assert!(!root.join(PENDING_DELETE_FILE).exists(), "the list goes once it is empty");
+            cleanup(&root);
+        }
+
+        /// Conta que voltou (desfazer a remoção, importar de novo) antes do
+        /// próximo início fica com o perfil.
+        #[test]
+        fn an_account_that_came_back_keeps_its_profile() {
+            let root = temp_root("back");
+            let dir = fake_profile(&root, 1001);
+            std::fs::write(root.join(PENDING_DELETE_FILE), "1001\n2002\n").unwrap();
+            assert!(sweep_pending_profiles(&root, |id| id == 1001).is_empty());
+            assert!(dir.exists());
+            // E abrir o site tira a conta da lista.
+            std::fs::write(root.join(PENDING_DELETE_FILE), "1001\n2002\n").unwrap();
+            unmark_pending(&root, 1001);
+            assert_eq!(std::fs::read_to_string(root.join(PENDING_DELETE_FILE)).unwrap(), "2002\n");
+            cleanup(&root);
+        }
+
+        /// A remoção pela tela e pelos scripts apaga o perfil, mas só depois
+        /// de a conta sair, e nunca transforma isso em erro da remoção.
+        #[test]
+        fn both_removal_commands_forget_the_site_profile() {
+            let src = include_str!("../data/accounts/commands.rs");
+            for (command, store_call) in [("pub fn remove_account(", "state.remove(user_id)?"), ("pub fn remove_accounts(", "state.remove_many(&user_ids)?")] {
+                let body = &src[src.find(command).unwrap()..];
+                let body = &body[..body.find("\n}\n").unwrap()];
+                let removed = body.find(store_call).unwrap_or_else(|| panic!("{command}"));
+                let forget = body.find("crate::roblox_web::forget_accounts(&app,").unwrap_or_else(|| panic!("{command}"));
+                assert!(removed < forget, "{command}");
+                assert!(!body.contains("forget_accounts(&app, user_ids)?"), "{command}");
+            }
+            let lib = include_str!("../lib.rs");
+            assert!(lib.contains("roblox_web::sweep_on_start(app.handle());"));
         }
 
         #[test]
@@ -2608,7 +3027,9 @@ mod roblox_web {
                     );
                 }
             }
-            assert!(checked >= 3, "expected open, preload and prewarm to be checked, got {checked}");
+            // O prewarm não cria mais janela (06/12/2026: o vigia é do perfil de
+            // uma conta e ele não sabe qual); ficam o abrir e o pré-carregar.
+            assert!(checked >= 2, "expected open and preload to be checked, got {checked}");
         }
 
         /// Relato do dono (02/12/2026): três contas antigas abriam o site na

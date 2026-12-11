@@ -13,11 +13,13 @@ use std::sync::Mutex;
 
 include!("accounts/model.rs");
 include!("accounts/store.rs");
+include!("accounts/save_safety.rs");
 include!("accounts/remember.rs");
 include!("accounts/password_import.rs");
 include!("accounts/rescue.rs");
 include!("accounts/start_over.rs");
 include!("accounts/commands.rs");
+include!("accounts/group_defaults.rs");
 
 // Contrato do lote B01 (docs/gpl-rewrite/specs/B01-accounts-crypto-login-backup.md).
 #[cfg(test)]

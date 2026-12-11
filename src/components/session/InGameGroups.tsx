@@ -232,7 +232,7 @@ export function ServerHeader({
           ? t("Public server")
           : t("Server");
   return (
-    <div className="flex items-center gap-2 px-3 pt-1.5 pb-0.5 text-[11.5px] theme-muted">
+    <div data-testid="session-server-header" className="flex items-center gap-2 px-3 pt-1.5 pb-0.5 text-[11.5px] theme-muted">
       {selectable ? (
         <SelectBox
           label={t("Select {{name}}", { name: server.jobId ? `${kind} ${shortJobId(server.jobId)}` : kind })}

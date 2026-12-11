@@ -9,6 +9,7 @@ import { Toggle } from "../ui/Toggle";
 import { EditionRow } from "./EditionRow";
 import { SettingsPane } from "./settingsLayout";
 import { ActionCard } from "./settingsParts";
+import { SettingsGroup } from "./SettingsGroup";
 
 // A linha da licença só existe na build PRO. Na grátis a constante é `false`
 // na compilação e o `import()` some do pacote (o canário confere o exe). Segue
@@ -54,6 +55,7 @@ export function UpdatesTab({ s }: { s: UseSettingsReturn }) {
 
   return (
     <SettingsPane>
+      <SettingsGroup id="updates-version-and-edition" title={t("Version and edition")}>
       {LicenseSettingsRow && (
         <Suspense fallback={null}>
           <LicenseSettingsRow />
@@ -78,6 +80,7 @@ export function UpdatesTab({ s }: { s: UseSettingsReturn }) {
         onAction={() => void checkNow()}
         disabled={checking}
       />
+      </SettingsGroup>
     </SettingsPane>
   );
 }

@@ -35,6 +35,16 @@ function placeholders(text: string): string[] {
  * ("Volume", "Console") não é a mesma que coincide em espanhol.
  */
 const IDENTICAL_BY_DESIGN_PT = new Set<string>([
+  // Sessão com preview (06/12/2026): leitura de uso e nomes de recurso.
+  "CPU {{cpu}}",
+  "RAM {{ram}}",
+  "RAM {{ram}} · CPU {{cpu}}",
+  "CPU {{cpu}} · RAM {{ram}}",
+  "Anti-AFK",
+  "Anti-AFK {{covered}}/{{total}}",
+  "Fast flags",
+  // Página Mods: "mod" é a palavra que a comunidade usa nas duas línguas.
+  "Mods",
   // Gerenciadores alternativos do Roblox (lista de lançadores detectados): nomes próprios.
   "Bloxstrap",
   "Corestrap",
@@ -116,6 +126,11 @@ const IDENTICAL_BY_DESIGN_PT = new Set<string>([
   "cookie",
   "Cookie",
   "FPS",
+  // Lote RAM+ (colunas e atalho do painel): siglas iguais em todo idioma.
+  "CPU",
+  "RAM",
+  "CPU {{value}}",
+  "AFK",
   // Rotulo de campo na sidebar da conta: "Volume" e a mesma palavra em pt-BR.
   "Volume",
   "username:password",
@@ -221,13 +236,30 @@ const IDENTICAL_BY_DESIGN_PT = new Set<string>([
   "ws://localhost:{{port}}/Nexus",
   // Identificador do processo do Windows, igual em qualquer idioma.
   "PID {{pid}}",
+  // Faixa da Live (CPU/RAM/tempo): siglas e números, iguais em quase todo idioma.
+  "CPU {{cpu}} · RAM {{ram}} · {{time}}",
   "Lua (executor)",
   "Script {{count}}",
   "Script {{name}}",
+  // Overlay de execução: a palavra genérica quando o script não tem nome.
+  "Script",
+  // Nome do recurso do Discord (a marca), igual em qualquer idioma.
+  "Discord Rich Presence",
 ]);
 
 /** Mesma regra para o espanhol: marcas, fontes, jargão e exemplos de formato. */
 const IDENTICAL_BY_DESIGN_ES = new Set<string>([
+  "Audio",
+  // Sessão com preview (06/12/2026): leitura de uso e nomes de recurso.
+  "CPU {{cpu}}",
+  "RAM {{ram}}",
+  "RAM {{ram}} · CPU {{cpu}}",
+  "CPU {{cpu}} · RAM {{ram}}",
+  "Anti-AFK",
+  "Anti-AFK {{covered}}/{{total}}",
+  "Fast flags",
+  // Página Mods: "mod" é a palavra que a comunidade usa nas duas línguas.
+  "Mods",
   // Gerenciadores alternativos do Roblox (lista de lançadores detectados): nomes próprios.
   "Bloxstrap",
   "Corestrap",
@@ -306,6 +338,11 @@ const IDENTICAL_BY_DESIGN_ES = new Set<string>([
   "cookie",
   "Cookie",
   "FPS",
+  // Lote RAM+ (colunas e atalho do painel): siglas iguais em todo idioma.
+  "CPU",
+  "RAM",
+  "CPU {{value}}",
+  "AFK",
   "username:password",
   "Job",
   "Job ID",
@@ -395,12 +432,18 @@ const IDENTICAL_BY_DESIGN_ES = new Set<string>([
   "ws://localhost:{{port}}/Nexus",
   // Identificador do processo do Windows, igual em qualquer idioma.
   "PID {{pid}}",
+  // Faixa da Live (CPU/RAM/tempo): siglas e números, iguais em quase todo idioma.
+  "CPU {{cpu}} · RAM {{ram}} · {{time}}",
   "Auto Rejoin ({{count}})",
   "Roblox Account Manager",
   "Lua (executor)",
   "Control",
   "Script {{count}}",
   "Script {{name}}",
+  // Overlay de execução: a palavra genérica quando o script não tem nome.
+  "Script",
+  // Nome do recurso do Discord (a marca), igual em qualquer idioma.
+  "Discord Rich Presence",
 ]);
 
 /** Idiomas completos: cobrem o inglês inteiro, cada um com a sua lista de jargão. */
@@ -636,8 +679,18 @@ const TONE_EXCEPTIONS = new Set<string>([
   "Not saved yet: pick exactly one account to test these steps, or save to play them on several.",
   // Texto de corpo do Report a problem (logs do Roblox): fica na janela, não vai a toast.
   "Saved {{n}} logs to {{file}}. Attach that file in the MultiAlt Discord.",
+  // Resposta do FAQ (diálogo Help): "saved" no inglês não faz dela um aviso de sucesso; nunca vai a toast.
+  "Roblox ended that session. Sign in again from the account panel; the password you saved is kept.",
   // Texto de corpo da página Live: "Saved" não faz dele um aviso de sucesso.
   "Drag the accounts in the Live window to place them, and drag a corner to make one bigger or smaller. Saved for this set of accounts; Reset to auto brings the grid back.",
+  // Settings › Checks and cleanup e Advanced Roblox settings: quantidade na
+  // linha e aviso de campo, nunca vão a toast.
+  "{{count}} saved",
+  "Not saved: use a number from {{range}}.",
+  // Faixa vermelha de gravação que falhou (RAM+ item B): é erro, nunca vai a toast;
+  // o inglês só cai em "success" por conter "saved".
+  "Your accounts were not saved: {{reason}}. MultiAlt keeps trying.",
+  "the saved file did not read back the same",
   "Pick the window you recorded in and don't move or resize it before importing. Record in a window the same size as your accounts' windows (for example after Arrange in grid): clicks are saved as a position relative to the window.",
 ]);
 

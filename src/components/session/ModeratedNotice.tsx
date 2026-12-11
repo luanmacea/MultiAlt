@@ -2,7 +2,13 @@ import { useState } from "react";
 import { Check, ClipboardCopy, ExternalLink, ShieldAlert, X } from "lucide-react";
 import { useTr } from "../../i18n/text";
 import { Button } from "../ui/Button";
-import { moderatedErrorDetail, moderatedHintText, moderatedNoticeText } from "../../utils/robloxErrors";
+import {
+  lockedHintText,
+  lockedNoticeText,
+  moderatedErrorDetail,
+  moderatedHintText,
+  moderatedNoticeText,
+} from "../../utils/robloxErrors";
 
 export interface ModeratedNoticeAccount {
   userId: number;
@@ -17,14 +23,18 @@ export interface ModeratedNoticeAccount {
  * por tentativa: uma frase simples, o botão que abre a conta no navegador em
  * roblox.com/not-approved (onde o Roblox mostra o motivo e o recurso) e os
  * "Detalhes" com o texto original. Banida é uma parada legítima: ninguém
- * tenta de novo sozinho.
+ * tenta de novo sozinho. Com `locked` (a trava "confirme que é humano", que
+ * responde o mesmo 403), o aviso diz que não é ban e o que fazer.
  */
 export function ModeratedNotice({
   accounts,
   onOpenBrowser,
   onDismiss,
+  locked = false,
 }: {
   accounts: ModeratedNoticeAccount[];
+  /** As contas estão travadas pela verificação humana, não banidas. */
+  locked?: boolean;
   onOpenBrowser: (userId: number) => void;
   /** Só com o lote terminado: antes disso o aviso acompanha a fila. */
   onDismiss?: () => void;
@@ -50,12 +60,14 @@ export function ModeratedNotice({
   };
 
   return (
-    <div data-testid="session-moderated-notice" role="status" className="flex flex-col gap-1.5 px-3 py-2.5 text-[12px]">
+    <div data-testid={locked ? "session-locked-notice" : "session-moderated-notice"} role="status" className="flex flex-col gap-1.5 px-3 py-2.5 text-[12px]">
       <div className="flex items-start gap-2">
-        <ShieldAlert size={14} strokeWidth={1.75} aria-hidden="true" className="mt-[1px] shrink-0 text-red-400" />
+        <ShieldAlert size={14} strokeWidth={1.75} aria-hidden="true" className={`mt-[1px] shrink-0 ${locked ? "text-amber-400" : "text-red-400"}`} />
         <div className="min-w-0 flex flex-col gap-0.5">
-          <p className="text-[var(--panel-fg)] break-words">{moderatedNoticeText(names, t)}</p>
-          <p className="theme-muted">{moderatedHintText(accounts.length, t)}</p>
+          <p className="text-[var(--panel-fg)] break-words">
+            {locked ? lockedNoticeText(names, t) : moderatedNoticeText(names, t)}
+          </p>
+          <p className="theme-muted">{locked ? lockedHintText(accounts.length, t) : moderatedHintText(accounts.length, t)}</p>
         </div>
         {onDismiss && (
           <button

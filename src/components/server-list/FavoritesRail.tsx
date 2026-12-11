@@ -5,6 +5,7 @@ import { useTr } from "../../i18n/text";
 import { IS_PRO_BUILD } from "../../pro/edition";
 import { useEscapeStack } from "../../hooks/useEscapeStack";
 import { CardRail } from "../ui/CardRail";
+import { HOVER_CLOSE_DELAY_MS } from "../ui/hoverClose";
 import { GameCard } from "./GameCard";
 import { FavoriteContextMenu } from "./FavoriteContextMenu";
 import { FavoriteVipPanel } from "./FavoriteVipPanel";
@@ -20,8 +21,8 @@ const VipLinkChecker = IS_PRO_BUILD
 
 /** Espera do mouse parado no favorito antes de o balão abrir (a do cartão de amigo). */
 export const FAVORITE_HOVER_OPEN_MS = 380;
-/** Folga para o mouse atravessar o vão entre o card e o balão. */
-const FAVORITE_HOVER_CLOSE_MS = 180;
+/** Folga para o mouse atravessar o vão entre o card e o balão (a de todo o app). */
+const FAVORITE_HOVER_CLOSE_MS = HOVER_CLOSE_DELAY_MS;
 const POPOVER_WIDTH = 288;
 
 export interface FavoritesRailProps {

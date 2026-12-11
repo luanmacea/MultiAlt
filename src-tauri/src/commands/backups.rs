@@ -879,6 +879,7 @@ const RELOADLESS_FILES: &[&str] = &[
     "RAMThemePresets.json",
     "RAMScripts.json",
     "RAMAvatars.json",
+    "RAMNotes.json",
     "RAMVersions.json",
 ];
 

@@ -74,7 +74,7 @@ export function usePlayAccount(userId: number): { action: PlayAction; play: () =
       case "rejoin":
         if (!(await confirmJoinOnline([userId]))) return;
         // Recusa e falha já saem pelo próprio `joinServer` (barra de status, log).
-        await store.joinServer(userId, action.target);
+        await store.joinServer(userId, { ...action.target, askRobloxUpdate: true });
         return;
       case "join": {
         const root = await resolveRootPlace(action.placeId);
@@ -83,7 +83,7 @@ export function usePlayAccount(userId: number): { action: PlayAction; play: () =
           return;
         }
         if (!(await confirmJoinOnline([userId]))) return;
-        await store.joinServer(userId, { ...action.target, placeId: String(root) });
+        await store.joinServer(userId, { ...action.target, placeId: String(root), askRobloxUpdate: true });
         return;
       }
       case "choose":

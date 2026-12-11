@@ -64,6 +64,9 @@ export function reconnectErrorText(error: string, t: Translate): string {
       return t("Roblox refused the join, so the next tries wait longer");
     case "Joining the game failed":
       return t("Joining the game failed");
+    // Fila de launch: 429 do ticket, a conta espera a vez de novo (launch_rate_limit.rs).
+    case "Roblox is limiting logins from this connection, so the queue is slowing down":
+      return t("Roblox is limiting logins from this connection, so the queue is slowing down");
     case "The client stopped responding for 5 minutes":
       return t("The client stopped responding for 5 minutes");
     case "The client closed while loading the game":
@@ -99,6 +102,16 @@ export function autoReconnectLabel(entry: AutoReconnectEntry, nowMs: number, t: 
         detail,
         tone: "pending",
         canTryNow: true,
+        canTryAgain: false,
+      };
+    // Outro launch (um lote, um preset) está com a fila: duas sequências não
+    // rodam juntas, então "Try now" não fura a fila; sai sozinha quando ela soltar.
+    case "waitingForLaunchQueue":
+      return {
+        label: t("Waiting for another launch to finish (attempt {{attempt}})", counts),
+        detail,
+        tone: "pending",
+        canTryNow: false,
         canTryAgain: false,
       };
     case "launching":
@@ -184,6 +197,8 @@ function stopLabel(entry: AutoReconnectEntry, t: Translate): string {
       return t("Not reconnecting: the client was closed");
     case "banned":
       return t("Not reconnecting: the account is banned");
+    case "locked":
+      return t("Not reconnecting: confirm you're human on this account in the browser");
     case "sessionExpired":
       return t("Not reconnecting: sign in to this account again");
     case "noDestination":
@@ -195,4 +210,65 @@ function stopLabel(entry: AutoReconnectEntry, t: Translate): string {
     default:
       return t("Not reconnecting");
   }
+}
+
+/**
+ * A etiqueta curta da reconexão (Session, 07/12/2026): o que acontece em duas
+ * palavras, a tentativa à parte (sem teto desde 14/11/2026, então não há "de
+ * quantas"). A frase inteira — contagem regressiva, a causa e o "desligada,
+ * para depois desta" — vai em `full`, para o tooltip e o leitor de tela.
+ */
+export interface AutoReconnectTag {
+  label: string;
+  /** A tentativa, quando ainda tenta (a etiqueta mostra o número ao lado). */
+  attempt: number | null;
+  full: string;
+  tone: "warn" | "bad";
+}
+
+export function autoReconnectTag(
+  entry: AutoReconnectEntry,
+  nowMs: number,
+  t: Translate,
+  turnedOff = false
+): AutoReconnectTag {
+  const info = autoReconnectLabel(entry, nowMs, t);
+  const full = [
+    info.label,
+    info.detail,
+    info.tone === "pending" && turnedOff ? t("Turned off: it stops after the attempt in progress.") : "",
+  ]
+    .filter(Boolean)
+    .join(". ");
+  const pending = info.tone === "pending";
+  let label: string;
+  switch (entry.phase) {
+    case "waitingForInternet":
+      label = t("No internet");
+      break;
+    case "waitingForMemory":
+      label = t("Low memory");
+      break;
+    case "waitingForLaunchQueue":
+      label = t("Queued");
+      break;
+    case "waiting":
+    case "launching":
+    case "checking":
+      label = t("Reconnecting");
+      break;
+    case "gaveUp":
+      label = t("Gave up");
+      break;
+    default:
+      label =
+        entry.reason === "banned"
+          ? t("Banned")
+          : entry.reason === "joinedElsewhere"
+            ? t("Elsewhere")
+            : entry.reason === "closedByUser"
+              ? t("Closed")
+              : t("Stopped");
+  }
+  return { label, attempt: pending ? entry.attempt : null, full, tone: pending ? "warn" : "bad" };
 }

@@ -18,12 +18,13 @@ import type {
   ThumbnailData,
 } from "../../types";
 import { FriendHoverCard } from "./FriendHoverCard";
+import { HOVER_CLOSE_DELAY_MS } from "../ui/hoverClose";
 import { useEscapeStack } from "../../hooks/useEscapeStack";
 
 /** Espera do mouse parado num amigo antes de abrir o cartão (e de consultar). */
 const HOVER_OPEN_DELAY_MS = 380;
-/** Folga para o mouse ir do card do amigo até o cartão sem ele fechar. */
-const HOVER_CLOSE_DELAY_MS = 180;
+/** Folga para o mouse ir do card do amigo até o cartão sem ele fechar (a de todo o app). */
+const FRIEND_HOVER_CLOSE_MS = HOVER_CLOSE_DELAY_MS;
 
 /** O próximo elemento focável depois de `el`, na ordem do documento. */
 function focusNextAfter(el: HTMLElement) {
@@ -306,7 +307,7 @@ export function FriendsTab({ userIds, launchAll, onLaunchStarted, onOpenProfile,
     closeTimer.current = window.setTimeout((): void => {
       closeTimer.current = null;
       setHover(null);
-    }, HOVER_CLOSE_DELAY_MS);
+    }, FRIEND_HOVER_CLOSE_MS);
   }
 
   function keepHoverOpen() {

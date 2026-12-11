@@ -15,7 +15,7 @@
 
 **⭐ Like MultiAlt? [Star the repo](https://github.com/luanmacea/MultiAlt)** (top right of this page). It's free and made by one person, and every star helps more people find it and keeps the updates coming.
 
-**The multi Roblox account manager built for the best user experience, and a maintained successor to the original Roblox Account Manager (RAM)**, not affiliated with or endorsed by its authors. Keep all your Roblox accounts in one place, open as many Roblox clients as you want at the same time and play on your alts without ever logging out — with Auto Rejoin, anti-AFK, server finder, friends join, encrypted storage and much more.
+**MultiAlt is a free, open-source Roblox account manager and multi-instance launcher for Windows.** Run many Roblox clients at once, send a group of accounts to the best-fitting server, keep them in game with AFK mode, Auto Rejoin and auto-reconnect, tile every window in a grid, and cap FPS, memory and CPU per client. An optional PRO pass adds the MultiAlt Live view, an overlay, Discord alerts, AFK recordings and Python automation. It is a maintained successor to the original Roblox Account Manager (RAM), not affiliated with or endorsed by its authors, and imports its account file.
 
 *MultiAlt began as a fork of [Roblox Account Manager](https://github.com/ic3w0lf22/Roblox-Account-Manager), originally created by ic3w0lf22, and has since been rewritten. Not affiliated with or endorsed by its authors.*
 
@@ -39,56 +39,167 @@ Only download from this repository. The `zz-…sig` files on the [releases page]
 
 # Features
 
-### Accounts
-| Feature | What it does |
-| :--- | :--- |
-| Many ways to add accounts | Browser login, cookie, `user:pass`, `user:pass:cookie`, drag & drop a cookie, or import the old RAM `AccountData.json` |
-| Account creator | Creates free accounts in the built-in browser: the app fills in name, password, birthday and gender, you just solve the CAPTCHA. Name prefix for whole batches |
-| Encrypted storage | Accounts are always encrypted on disk — with your password, or with a device key if you don't set one. Optional "remember password" |
-| Groups & ordering | Drag & drop, groups, manual ordering that survives restarts, aliases up to 240 characters, descriptions, custom fields |
-| Live status | See who is online, in game or in Studio, whose session expired and which accounts have been idle for 20+ days |
-| Account utilities | Display name, privacy, change password/e-mail, PIN, sign out of other sessions, blocks, outfits, avatar JSON, Quick Login code |
-| Account check | One click shows whether an account has a ban or warning, its session and its terms. Check accounts and Check terms run on a whole selection |
-| Make Friends | Friend all your accounts with each other (mesh) or with one account (star), with a configurable delay |
-| Avatars | Build outfits from free official Roblox items and dress many accounts in them. Never spends Robux |
-| Streamer mode | Hide usernames in the list to record or stream |
-| Backups | Create, list and restore backups of accounts, settings, scripts and themes from inside the app |
+Everything below is free, except the items marked **PRO** (an optional pass: [free vs PRO](https://multialt.net/compare/)). Full list on the [features page](https://multialt.net/features/).
 
-### Playing
-| Feature | What it does |
-| :--- | :--- |
-| Multi Roblox | Run as many Roblox clients as you want at the same time |
-| Multi Launch | Launch a whole selection of accounts into the same game or server, one at a time — the next one can start as soon as the previous one is in the game, instead of waiting a fixed time |
-| Server finder | Scans the game's servers and picks the best one for your group: *Best fit* (fullest server where everyone still fits), fullest, emptiest or random. Region filter and "no permission" check |
-| Join links | Paste any link — game, private/VIP server, share link, invite, deep link — and everyone joins |
-| Friends | See each account's online friends and send the whole group to a friend's server. Follow a player by username |
-| Roblox website | Browse roblox.com inside the app, signed in as the selected account |
-| Favorites & recent | Save games with several VIP links each; recent games and servers |
-| Roblox version manager | Install Roblox builds side by side and choose the one to launch. Finds Bloxstrap, Fishstrap and Voidstrap installs |
-| Window grid | Arrange every Roblox window in a grid across the monitors you choose, with the best window size for each monitor |
-| Session panel | Launch queue (cancel anytime), open clients (focus, close), **why an account dropped** (lost connection, kicked — with Roblox's message —, game closed by itself or server shut down) and a live console explaining every launch, rejoin and watcher action |
-| Named windows | Each Roblox window is named after its account ("account - Roblox"), so you can tell them apart in the taskbar |
+## Play with many accounts at once
 
-### Automation
-| Feature | What it does |
-| :--- | :--- |
-| Auto-reconnect | An account that drops goes back to the same game — and the same private server — on its own. Turn it on for every account or per account |
-| Auto Rejoin | Keeps your alts inside a server: every N minutes each alt is closed and relaunched, while your main accounts stay open and are never restarted |
-| AFK mode (anti-AFK) | Sends a key **or a mouse click** to each account's window every few minutes so nobody gets kicked for being idle — no rejoin, no lost progress. Click point set once for all accounts or per account |
-| Watcher | Flags a Roblox window that stops responding, and closes a client that lost connection, ran low on memory or changed title (beta detection) |
-| Keep the PC awake | The PC doesn't go to sleep while AFK mode, Auto Rejoin or auto-reconnect are running |
-| Optimization | FPS cap, graphics, window size, process priority, EcoQoS, CPU/memory limits and FastFlags — one profile for normal play and separate ones for Auto Rejoin mains and alts |
-| Pre-launch isolation | Clears cache, registry traces, MachineGuid and MAC before each launch so one account doesn't inherit another's session (Windows, only when no client is open) |
-| Scripts | JavaScript automation inside the manager (sandboxed, with per-script permissions) using the `ram.*` API |
-| Local Web API / Nexus | Local HTTP API and a WebSocket server for external tools and `Nexus.lua` (not in the standard installer) |
+### Multi Roblox (multi-instance)
+Run as many Roblox clients as you want at the same time.
 
-### App
-| Feature | What it does |
-| :--- | :--- |
-| Auto-update | Checks for new versions and updates itself |
-| Themes | Built-in theme editor: colors, button style and fonts, with exportable presets |
-| Languages | English, Portuguese and Spanish (German partial) |
-| Safe video mode | If the window ever opens blank, the app recovers by itself (or hold **Shift** while opening) |
+### Batch launch (Multi Launch)
+Launch a whole selection of accounts into the same game or server, one at a time. The next one can start as soon as the previous one is in the game, instead of waiting a fixed time.
+
+### Server finder
+Scans the game's servers and picks the best one for your group: *Best fit* (fullest server where everyone still fits), fullest, emptiest or random. Region filter and "no permission" check.
+
+### Join any link, private servers included
+Paste any link (game, private/VIP server, share link, invite, deep link) and everyone joins.
+
+### Join friends and follow players
+See each account's online friends and send the whole group to a friend's server. Follow a player by username.
+
+### Favorite games and recent servers
+Save games with several VIP links each; recent games and servers.
+
+### Named windows
+Each Roblox window is named after its account ("account - Roblox"), so you can tell them apart in the taskbar.
+
+### Roblox website in the app
+Browse roblox.com inside the app, signed in as the selected account.
+
+## Keep accounts in the game
+
+### Anti-AFK (AFK mode)
+Sends a key **or a mouse click** to each account's window every few minutes so nobody gets kicked for being idle: no rejoin, no lost progress. Click point set once for all accounts or per account.
+
+### Auto Rejoin
+Keeps your alts inside a server: every N minutes each alt is closed and relaunched, while your main accounts stay open and are never restarted.
+
+### Session panel
+Launch queue (cancel anytime), open clients (focus, close), why an account dropped and a live console explaining every launch, rejoin and watcher action.
+
+### Watcher
+Flags a Roblox window that stops responding, and closes a client that lost connection, ran low on memory or changed title (beta detection).
+
+### Keep the PC awake
+The PC doesn't go to sleep while AFK mode, Auto Rejoin or auto reconnect are running.
+
+### Auto reconnect when an account drops
+Opens a dropped, kicked or crashed account again in the same game, private servers included.
+
+### Restart clients that leak memory
+Restarts a client whose memory keeps growing and puts it back in the same server.
+
+### AFK recordings `PRO`
+
+### Full session history and drop report `PRO`
+
+## Performance and windows
+
+### FPS cap and graphics profiles
+FPS cap, graphics, window size, process priority and FastFlags: one profile for normal play and separate ones for Auto Rejoin mains and alts.
+
+### Window grid (tiling)
+Arrange every Roblox window in a grid across the monitors you choose, with the best window size for each monitor.
+
+### Roblox version manager
+Install Roblox builds side by side and choose the one to launch. Finds Bloxstrap, Fishstrap and Voidstrap installs.
+
+### Pre-launch isolation
+Clears cache, registry traces, MachineGuid and MAC before each launch so one account doesn't inherit another's session (Windows, only when no client is open).
+
+### One-click optimization
+Easy setup checks your PC and applies a lighter setup to every client in one click, with one click to undo.
+
+### Ready-made graphics profiles
+Add a set of lighter graphics FastFlags in one click.
+
+### Per-account settings
+Give each account its own FPS, volume, graphics quality and screen mode.
+
+### Memory and CPU limits
+Set a memory ceiling and a CPU priority for each client, and a hard CPU cap for AFK alts.
+
+### How many accounts your PC can run `PRO`
+
+### Background windows `PRO`
+
+## Accounts
+
+### Many ways to add accounts
+Browser login, cookie, `user:pass`, `user:pass:cookie`, drag & drop a cookie, or import the old RAM `AccountData.json`.
+
+### Import from Roblox Account Manager (RAM)
+**Add → Import Old Account Data** brings your RAM accounts over.
+
+### Encrypted storage
+Accounts are always encrypted on disk: with your password, or with a device key if you don't set one. Optional "remember password".
+
+### Groups and ordering
+Drag & drop, groups, manual ordering that survives restarts, aliases up to 240 characters, descriptions, custom fields.
+
+### Live status
+See who is online, in game or in Studio, whose session expired and which accounts have been idle for 20+ days.
+
+### Account utilities
+Display name, privacy, change password/e-mail, PIN, sign out of other sessions, blocks, outfits, avatar JSON, Quick Login code.
+
+### Account check
+One click shows whether an account has a ban or warning, its session and its terms.
+
+### Make Friends
+Friend all your accounts with each other (mesh) or with one account (star), with a configurable delay.
+
+### Free avatars
+Build outfits from free official Roblox items and dress many accounts in them. Never spends Robux.
+
+### Streamer mode
+Hide usernames in the list to record or stream.
+
+### Export your accounts
+Save all your accounts to a file, protected by a password or not, and bring them back with Import.
+
+### Backups (create and restore) `PRO`
+
+### Account creator `PRO`
+
+### Batch actions `PRO`
+
+### Roblox groups `PRO`
+
+## Automation
+
+### JavaScript scripts
+JavaScript automation inside the manager (sandboxed, with per-script permissions) using the `ram.*` API.
+
+### Local Web API / Nexus
+Local HTTP API and a WebSocket server for external tools and `Nexus.lua` (in the full installer only).
+
+### Python automation `PRO`
+
+## Streaming and alerts
+
+### MultiAlt Live: live view of every window `PRO`
+
+### Overlay `PRO`
+
+### Discord alerts `PRO`
+
+## App
+
+### Themes
+Built-in theme editor: colors, button style and fonts, with exportable presets.
+
+### 20 languages
+English, Portuguese, Spanish, German, French, Russian, Turkish, Indonesian, Arabic, Chinese, Japanese, Korean and more.
+
+### Auto-update
+Checks for new versions and updates itself.
+
+### Safe video mode
+If the window ever opens blank, the app recovers by itself (or hold **Shift** while opening).
+
+### Gradient finish `PRO`
 
 # FAQ
 
@@ -119,7 +230,6 @@ Not yet — macOS support is partial.
 # Roadmap
 MultiAlt is actively maintained. What is planned next:
 
-- **Groups** — find a Roblox group and put many accounts in it at once (in testing).
 - **FAQ inside the app** — quick answers without leaving MultiAlt.
 - **Your ideas** — suggestions with the most votes in [Discussions › Ideas](https://github.com/luanmacea/MultiAlt/discussions/categories/ideas) are the next candidates.
 
