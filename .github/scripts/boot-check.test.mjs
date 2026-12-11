@@ -13,6 +13,7 @@ import {
   WEBVIEW2_CLIENT_KEY,
   parseArgs,
   pickMainPage,
+  shouldOpenMinimized,
 } from "./boot-check.mjs";
 
 // Release da 3.0.1 (29/11/2026): no runner do GitHub o app abriu e nenhuma página apareceu em 120 s, sem nenhuma pista
@@ -118,5 +119,15 @@ describe("boot-check page and verdict", () => {
     );
     expect(describeCdpEvent({ method: "Runtime.consoleAPICalled", params: { type: "error", args: [{ value: "boom" }] } })).toBe("console.error: boom");
     expect(describeCdpEvent({ method: "Runtime.consoleAPICalled", params: { type: "log", args: [] } })).toBeUndefined();
+  });
+});
+
+// Release da 3.2.0 (11/12/2026): no runner do GitHub (sem ninguém no PC) o exe aberto minimizado nunca mostrou janela
+// com título e o boot-check reprovou; a versão 3.1.0, aberta normal, passava. O runner abre o exe normal.
+describe("boot-check minimized launch", () => {
+  it("opens minimized on a person's PC and normally on a GitHub runner", () => {
+    expect(shouldOpenMinimized({})).toBe(true);
+    expect(shouldOpenMinimized({ GITHUB_ACTIONS: "false" })).toBe(true);
+    expect(shouldOpenMinimized({ GITHUB_ACTIONS: "true" })).toBe(false);
   });
 });
