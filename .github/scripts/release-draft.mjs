@@ -10,6 +10,8 @@
 //
 // Uso (CLI, rodado pelo workflow com `bun`): `bun .github/scripts/release-draft.mjs <comando> [args]`
 //   discard-draft          apaga rascunho(s) com esta tag, deixado(s) por uma execução que falhou
+//   create-draft           cria o rascunho da tag (RELEASE_TITLE, RELEASE_BODY_FILE, GITHUB_SHA)
+//   discard-other-drafts   apaga rascunhos de outras tags
 //   wait-draft             espera o rascunho aparecer na API
 //   upload <arquivo...>    sobe anexos ao rascunho (troca o de mesmo nome)
 //   save-asset <nome> <saida>  grava um anexo (só `latest.json` ou `.sig`) em um arquivo local
@@ -50,6 +52,11 @@ export function requiredAssetNames({ version, publishPortable }) {
   const names = ["MultiAlt-Setup.msi", "MultiAlt-Full-Setup.msi"];
   if (publishPortable) names.push(`MultiAlt_${version}_x64_portable.exe`, `MultiAlt_${version}_x64_portable_full.exe`);
   return names;
+}
+
+/** Os anexos que a release grátis tem de ter, nem mais nem menos (desde a 3.0.1, a completa é um arquivo só). */
+export function expectedAssets(version) {
+  return ["MultiAlt-Setup.msi", "MultiAlt-Full-Setup.msi", `zz-MultiAlt_${version}_x64_en-US.msi.sig`, `zz-MultiAlt_${version}_Full-Setup.msi.sig`];
 }
 
 /** Anexos que o "cleanup" tira do rascunho. */
@@ -103,10 +110,16 @@ export function createClient({ token, repository, fetchImpl = globalThis.fetch, 
     /** Release publicada pela tag (rascunho não aparece aqui, de propósito). */
     getPublishedByTag: (tag) => json("GET", `${repoUrl}/releases/tags/${encodeURIComponent(tag)}`),
     deleteRelease: (id) => call("DELETE", `${repoUrl}/releases/${id}`),
+    /** Troca campos de uma release (o texto do rascunho antes de publicar). */
+    updateRelease: (id, payload) => json("PATCH", `${repoUrl}/releases/${id}`, payload),
     deleteAsset: (assetId) => call("DELETE", `${repoUrl}/releases/assets/${assetId}`),
     renameAsset: (assetId, name) => json("PATCH", `${repoUrl}/releases/assets/${assetId}`, { name }),
-    publish: (id, { sha }) =>
+    /** Cria um rascunho (a tag só nasce ao publicar, no commit dado por `target_commitish`). */
+    createRelease: (payload) => json("POST", `${repoUrl}/releases`, payload),
+    publish: (id, { sha, tag }) =>
       json("PATCH", `${repoUrl}/releases/${id}`, {
+        // Sempre com a tag: sem ela o GitHub pode escolher outra (lição da v3.0.0).
+        ...(tag ? { tag_name: tag } : {}),
         draft: false,
         prerelease: false,
         make_latest: "true",
@@ -178,6 +191,59 @@ export async function discardDraft(client, tag, log = console.log) {
   }
 }
 
+/**
+ * O `discard-draft` do Release (release-v4.yml): apaga a sobra de uma execução anterior dele, mas NUNCA uma prateleira
+ * do Preparar (a marca no texto). Com prateleira na tag, para: lançar (`release:launch`) ou descartar
+ * (`release:discard`) é decisão do dono.
+ */
+export async function discardDraftForRelease(client, tag, log = console.log) {
+  const shelf = draftsWithTag(await client.listReleases(), tag).filter((d) => String(d.body ?? "").includes(SHELF_MARKER));
+  if (shelf.length > 0) {
+    throw new Error(`A prepared shelf exists for ${tag}: launch it or discard it from the Prepare tools; the Release workflow never deletes it.`);
+  }
+  return discardDraft(client, tag, log);
+}
+
+/** Cria o rascunho da tag no commit `sha`, depois de apagar o que uma execução anterior deixou com a mesma tag. */
+export async function createDraft(client, { tag, name, body, sha }, log = console.log) {
+  await discardDraft(client, tag, log);
+  const made = await client.createRelease({
+    tag_name: tag,
+    name,
+    body,
+    draft: true,
+    prerelease: false,
+    ...(sha ? { target_commitish: sha } : {}),
+  });
+  log(`Created draft ${made.id} for ${tag}`);
+  return made;
+}
+
+/** Marca no texto do rascunho que ele é uma prateleira do Preparar (e não de um Release em andamento). */
+export const SHELF_MARKER = "<!-- release-shelf -->";
+
+/** Apaga as prateleiras velhas, de outra tag (sobra de ensaio). Nunca toca release publicada nem rascunho que não seja prateleira. */
+export async function discardDraftsExcept(client, keepTag, log = console.log) {
+  const others = (await client.listReleases()).filter((r) => r.draft === true && r.tag_name !== keepTag && String(r.body ?? "").includes(SHELF_MARKER));
+  if (others.length === 0) return log("No other shelf drafts");
+  for (const draft of others) {
+    if (draft.draft !== true) throw new Error("Refusing to delete a published release");
+    await client.deleteRelease(draft.id);
+    log(`Deleted draft ${draft.id} (${draft.tag_name})`);
+  }
+}
+
+/** SHA-256 de cada anexo, como a API informa (hex sem o prefixo). Nunca baixa o arquivo: o contador de downloads é do dono. */
+export function assetDigests(release) {
+  const digests = {};
+  for (const asset of release.assets ?? []) {
+    const m = /^sha256:([0-9a-f]+)$/i.exec(asset.digest ?? "");
+    if (!m) throw new Error(`Asset ${asset.name} has no sha256 digest in the API answer`);
+    digests[asset.name] = m[1].toLowerCase();
+  }
+  return digests;
+}
+
 export async function waitDraft(client, tag, { attempts = 20, delayMs = 3000, log = console.log } = {}) {
   for (let i = 1; i <= attempts; i++) {
     const releases = await client.listReleases();
@@ -191,8 +257,22 @@ async function currentDraft(client, tag) {
   return pickDraft(await client.listReleases(), tag);
 }
 
-export async function uploadFiles(client, tag, files) {
-  const draft = await currentDraft(client, tag);
+/** O rascunho recém-criado pode demorar a aparecer na listagem: tenta de novo antes de desistir. */
+async function currentDraftWithRetry(client, tag, { attempts = 6, delayMs = 2000 } = {}) {
+  let last;
+  for (let i = 0; i < attempts; i += 1) {
+    try {
+      return await currentDraft(client, tag);
+    } catch (error) {
+      last = error;
+      if (i < attempts - 1) await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+  throw last;
+}
+
+export async function uploadFiles(client, tag, files, retry = {}) {
+  const draft = await currentDraftWithRetry(client, tag, retry);
   for (const file of files) {
     await client.uploadAsset(draft, file);
     console.log(`Uploaded ${path.basename(file)}`);
@@ -236,9 +316,12 @@ export async function cleanup(client, tag) {
 }
 
 /** O único ponto que torna a release pública. Antes dele, nada do que o usuário vê mudou. */
-export async function publishDraft(client, tag, sha) {
+export async function publishDraft(client, tag, sha, expectedId = undefined) {
   const draft = await currentDraft(client, tag);
-  const done = await client.publish(draft.id, { sha });
+  if (expectedId !== undefined && draft.id !== expectedId) {
+    throw new Error(`The newest draft of ${tag} is #${draft.id}, not the draft that was checked (#${expectedId}): nothing was published.`);
+  }
+  const done = await client.publish(draft.id, { sha, tag });
   if (done.draft !== false) throw new Error(`Release ${tag} is still a draft after publishing`);
   console.log(`Published ${tag}: ${done.html_url ?? ""}`);
 }
@@ -268,7 +351,15 @@ async function main(argv) {
   if (!tag) throw new Error("RELEASE_TAG is required");
   const client = createClient({ token: process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN ?? "", repository });
   switch (command) {
-    case "discard-draft": return discardDraft(client, tag);
+    case "discard-draft": return discardDraftForRelease(client, tag);
+    case "create-draft":
+      return createDraft(client, {
+        tag,
+        name: process.env.RELEASE_TITLE,
+        body: readFileSync(process.env.RELEASE_BODY_FILE, "utf8"),
+        sha: process.env.GITHUB_SHA,
+      });
+    case "discard-other-drafts": return discardDraftsExcept(client, tag);
     case "wait-draft": return waitDraft(client, tag);
     case "upload": return uploadFiles(client, tag, args);
     case "save-asset": return saveAsset(client, tag, args[0], args[1]);

@@ -3,15 +3,22 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
+  assetDigests,
   cleanup,
   createClient,
+  createDraft,
   discardDraft,
+  discardDraftsExcept,
+  SHELF_MARKER,
+  discardDraftForRelease,
+  expectedAssets,
   draftsWithTag,
   isCleanupTarget,
   isDownloadAllowed,
   isSignatureToMove,
   pickDraft,
   publishDraft,
+  uploadFiles,
   requiredAssetNames,
   signaturesToBottom,
   verifyPublished,
@@ -22,14 +29,20 @@ const TAG = "v3.0.1";
 
 /** API de mentira: guarda as releases em memória e registra cada chamada. */
 function fakeApi(initial) {
-  const state = { releases: structuredClone(initial), calls: [], nextId: 900 };
+  const state = { releases: structuredClone(initial), calls: [], bodies: [], nextId: 900 };
   const json = (data, status = 200) => ({ ok: status < 400, status, headers: new Map(), json: async () => data, arrayBuffer: async () => Buffer.from(String(data)) });
   const fetchImpl = vi.fn(async (url, init = {}) => {
     const method = init.method ?? "GET";
     const u = new URL(url);
     state.calls.push(`${method} ${u.pathname}`);
+    if (method === "PATCH" && typeof init.body === "string") state.bodies.push(JSON.parse(init.body));
     let m;
     if (method === "GET" && u.pathname.endsWith("/releases")) return json(state.releases);
+    if (method === "POST" && u.pathname.endsWith("/releases")) {
+      const created = { id: state.nextId++, assets: [], created_at: "2026-12-11T10:00:00Z", ...JSON.parse(init.body) };
+      state.releases.push(created);
+      return json(created, 201);
+    }
     if (method === "GET" && (m = /\/releases\/(\d+)$/.exec(u.pathname))) return json(state.releases.find((r) => r.id === Number(m[1])));
     if (method === "GET" && (m = /\/releases\/tags\/(.+)$/.exec(u.pathname))) {
       const hit = state.releases.find((r) => r.tag_name === decodeURIComponent(m[1]) && !r.draft);
@@ -173,6 +186,29 @@ describe("publishing", () => {
     expect(state.releases[0]).toMatchObject({ draft: false, prerelease: false, make_latest: "true", target_commitish: "abc123" });
   });
 
+  it("the upload waits for a draft that the list does not show yet (the list lags right after the creation)", async () => {
+    let calls = 0;
+    const d = draft({ id: 5 });
+    const uploaded = [];
+    const client = {
+      listReleases: async () => (++calls < 3 ? [] : [d]),
+      uploadAsset: async (dr, f) => uploaded.push([dr.id, f]),
+    };
+    await uploadFiles(client, TAG, ["a.msi"], { attempts: 5, delayMs: 0 });
+    expect(calls).toBe(3);
+    expect(uploaded).toEqual([[5, "a.msi"]]);
+    const never = { listReleases: async () => [], uploadAsset: async () => {} };
+    await expect(uploadFiles(never, TAG, ["a.msi"], { attempts: 3, delayMs: 0 })).rejects.toThrow(/No draft/);
+  });
+
+  it("publishes the draft with the given id, and refuses when the newest draft is another one", async () => {
+    const { state, client } = fakeApi([draft({ id: 7, created_at: "2026-12-11T10:00:00Z" }), draft({ id: 9, created_at: "2026-12-11T11:00:00Z" })]);
+    await expect(publishDraft(client, TAG, "abc", 7)).rejects.toThrow(/not the draft that was checked/);
+    expect(state.calls.some((c) => c.startsWith("PATCH"))).toBe(false);
+    await publishDraft(client, TAG, "abc", 9);
+    expect(state.releases.find((r) => r.id === 9).draft).toBe(false);
+  });
+
   it("refuses when there is no draft (a published release is never patched)", async () => {
     const { state, client } = fakeApi([published({ tag_name: TAG })]);
     await expect(publishDraft(client, TAG, "abc")).rejects.toThrow(/No draft/);
@@ -195,5 +231,67 @@ describe("publishing", () => {
     const spy = vi.spyOn(console, "error").mockImplementation(() => {});
     await expect(verifyPublished(dead.client, { repository: "o/r", tag: TAG, version: "3.0.1", publishPortable: false }, { attempts: 2, delayMs: 0 })).rejects.toThrow(/do not answer/);
     spy.mockRestore();
+  });
+});
+
+describe("drafts for the shelf (fast release)", () => {
+  it("expectedAssets lists the four files the free release has, nothing more", () => {
+    expect(expectedAssets("3.2.1")).toEqual([
+      "MultiAlt-Setup.msi",
+      "MultiAlt-Full-Setup.msi",
+      "zz-MultiAlt_3.2.1_x64_en-US.msi.sig",
+      "zz-MultiAlt_3.2.1_Full-Setup.msi.sig",
+    ]);
+  });
+
+  it("createDraft posts a draft pinned to the sha and first discards the old draft of the same tag", async () => {
+    const { state, client } = fakeApi([draft({ id: 5 }), published({ id: 2, tag_name: "v3.0.0" })]);
+    const made = await createDraft(client, { tag: TAG, name: "MultiAlt 3.0.1", body: "text", sha: "abc123" }, () => {});
+    expect(state.calls.indexOf("DELETE /repos/o/r/releases/5")).toBeGreaterThanOrEqual(0);
+    const created = state.releases.find((r) => r.id === made.id);
+    expect(created).toMatchObject({ tag_name: TAG, name: "MultiAlt 3.0.1", body: "text", draft: true, prerelease: false, target_commitish: "abc123" });
+    expect(state.releases.some((r) => r.id === 5)).toBe(false);
+    expect(state.releases.some((r) => r.id === 2)).toBe(true);
+  });
+
+  it("discardDraftsExcept removes only shelf drafts of other tags: it keeps the kept draft, every published release and any draft that is not a shelf", async () => {
+    const { state, client } = fakeApi([
+      draft({ id: 5, tag_name: "v3.2.1", body: `text\n${SHELF_MARKER}` }),
+      draft({ id: 6, tag_name: "v3.2.2", body: `text\n${SHELF_MARKER}` }),
+      draft({ id: 7, tag_name: "v3.2.3", body: "a Release-workflow draft" }),
+      published({ id: 2, tag_name: "v3.2.0", body: SHELF_MARKER }),
+    ]);
+    await discardDraftsExcept(client, "v3.2.2", () => {});
+    expect(state.releases.map((r) => r.id).sort()).toEqual([2, 6, 7]);
+  });
+
+  it("assetDigests returns the sha-256 hex without the prefix and throws when an asset has no digest", () => {
+    expect(assetDigests({ assets: [{ name: "a.msi", digest: "sha256:ab12" }] })).toEqual({ "a.msi": "ab12" });
+    expect(() => assetDigests({ assets: [{ name: "a.msi", digest: "sha256:ab12" }, { name: "b.msi" }] })).toThrow(/b\.msi.*digest/);
+    expect(() => assetDigests({ assets: [{ name: "c.msi", digest: "md5:zz" }] })).toThrow(/c\.msi/);
+  });
+
+  it("the Release workflow never deletes a prepared shelf: it stops and says what to do", async () => {
+    const { state, client } = fakeApi([draft({ id: 5, tag_name: "v3.2.2", body: `text\n${SHELF_MARKER}` })]);
+    await expect(discardDraftForRelease(client, "v3.2.2", () => {})).rejects.toThrow(/shelf/i);
+    expect(state.releases.map((r) => r.id)).toEqual([5]);
+  });
+
+  it("the Release workflow still discards its own leftover draft (no shelf mark)", async () => {
+    const { state, client } = fakeApi([draft({ id: 6, tag_name: "v3.2.2", body: "leftover of a failed Release run" })]);
+    await discardDraftForRelease(client, "v3.2.2", () => {});
+    expect(state.releases).toEqual([]);
+  });
+
+  it("updateRelease patches the body and keeps the draft a draft", async () => {
+    const { state, client } = fakeApi([draft({ id: 9, tag_name: "v3.2.2" })]);
+    await client.updateRelease(9, { body: "new text", tag_name: "v3.2.2" });
+    expect(state.bodies.at(-1)).toEqual({ body: "new text", tag_name: "v3.2.2" });
+  });
+
+  it("publishDraft patches with tag_name, target_commitish and draft:false", async () => {
+    const { state, client } = fakeApi([draft({ tag_name: "v3.2.2" })]);
+    await publishDraft(client, "v3.2.2", "abc");
+    expect(state.bodies.at(-1)).toMatchObject({ tag_name: "v3.2.2", target_commitish: "abc", draft: false, make_latest: "true" });
   });
 });
