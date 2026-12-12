@@ -1,0 +1,477 @@
+# Preparar a release grátis, em blocos pequenos e paralelos (release rápida, 11/12/2026). Roda no repositório
+# aberto, por pull_request do `release/candidate`, e guarda os instaladores prontos num rascunho (a "prateleira").
+# Nada vira público aqui: quem publica é o `release:launch`, depois de abrir e escanear o que está na prateleira.
+#
+# Cada job faz o preparo da máquina e chama UM comando, `release-block.mjs <id>`: o que o bloco faz mora lá, e o
+# mesmo bloco roda igual no PC. Os ids, o tempo previsto e o teto de cada bloco moram em release-blocks.mjs.
+# As regras deste arquivo moram em release-prepare-workflow.test.mjs.
+name: Prepare release
+
+on:
+  # Só pull_request (nunca pull_request_target nem manual): o arquivo vale a partir do próprio PR.
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+
+# Um push novo no candidato cancela a execução antiga.
+concurrency:
+  group: release-prepare-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # Executável solto fora da release (mesma regra do release-v4.yml).
+  PUBLISH_PORTABLE: "false"
+
+jobs:
+  meta:
+    # Só no repositório aberto, só para o PR do candidato e só de dentro do mesmo repositório (fork não roda).
+    if: github.event.repository.private == false && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'release/candidate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.meta.outputs.run }}
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      app_version: ${{ steps.meta.outputs.app_version }}
+      channel: ${{ steps.meta.outputs.channel }}
+      kind: ${{ steps.meta.outputs.kind }}
+      previous_tag: ${{ steps.meta.outputs.previous_tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+
+      # Rótulos e texto do PR são lidos pela API de agora (não pelo evento, que vira velho num re-run).
+      - name: Decide kind, channel, version and tag
+        id: meta
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        with:
+          script: |
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const { execFileSync } = require("node:child_process");
+            const { pathToFileURL } = require("node:url");
+            const mod = path.join(process.env.GITHUB_WORKSPACE, ".github", "scripts", "release-block.mjs");
+            const { releaseMeta } = await import(pathToFileURL(mod).href);
+
+            const { owner, repo } = context.repo;
+            const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: context.payload.pull_request.number });
+            const labels = pr.labels.map((label) => label.name);
+            if (labels.includes("free-on:pc")) {
+              core.info("Label free-on:pc: the free blocks run on the owner's PC, not here.");
+              core.setOutput("run", "false");
+              return;
+            }
+            const tags = execFileSync("git", ["tag", "--list", "v*"], { encoding: "utf8" }).split("\n").map((t) => t.trim()).filter(Boolean);
+            const packageVersion = JSON.parse(fs.readFileSync("package.json", "utf8")).version;
+            const meta = releaseMeta({ labels, prBody: pr.body ?? "", tags, packageVersion });
+
+            // O Release (release-v4.yml) e o Preparar dividem o rascunho da mesma tag: um não roda com o outro.
+            for (const status of ["in_progress", "queued"]) {
+              const { data: running } = await github.rest.actions.listWorkflowRuns({ owner, repo, workflow_id: "release-v4.yml", status, per_page: 1 });
+              if (running.total_count > 0) throw new Error("A Release run is in progress and shares the draft: wait for it, then push again.");
+            }
+
+            let published = false;
+            try {
+              await github.rest.repos.getReleaseByTag({ owner, repo, tag: meta.tag });
+              published = true;
+            } catch (error) {
+              if (error.status !== 404) throw error;
+            }
+            if (published) throw new Error(`The release ${meta.tag} is already published: prepare again after the number moves on.`);
+
+            core.info(`kind=${meta.kind} bump=${meta.bump} channel=${meta.channel} tag=${meta.tag}`);
+            core.setOutput("run", "true");
+            core.setOutput("tag", meta.tag);
+            core.setOutput("version", meta.tag.slice(1));
+            core.setOutput("app_version", meta.appVersion);
+            core.setOutput("channel", meta.channel);
+            core.setOutput("kind", meta.kind);
+            core.setOutput("previous_tag", meta.previousTag);
+
+  testes-frontend-win:
+    needs: meta
+    if: needs.meta.outputs.run == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 14
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.3.14"
+
+      # A versão do Rust vem do rust-toolchain.toml (a mesma do PC e do runner da PRO).
+      - name: Setup Rust
+        run: |
+          rustup toolchain install
+          node .github/scripts/check-rustc.mjs
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: "src-tauri -> target"
+          shared-key: release-tests
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Block testes-frontend-win
+        run: bun .github/scripts/release-block.mjs testes-frontend-win
+        env:
+          RELEASE_VERSION: ${{ needs.meta.outputs.app_version }}
+          RELEASE_CHANNEL: ${{ needs.meta.outputs.channel }}
+          RELEASE_KIND: ${{ needs.meta.outputs.kind }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+
+  build-padrao:
+    needs: meta
+    if: needs.meta.outputs.run == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 34
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.3.14"
+
+      # A versão do Rust vem do rust-toolchain.toml (a mesma do PC e do runner da PRO).
+      - name: Setup Rust
+        run: |
+          rustup toolchain install
+          node .github/scripts/check-rustc.mjs
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: "src-tauri -> target"
+          shared-key: release-standard
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Block build-padrao
+        run: bun .github/scripts/release-block.mjs build-padrao
+        env:
+          RELEASE_VERSION: ${{ needs.meta.outputs.app_version }}
+          RELEASE_CHANNEL: ${{ needs.meta.outputs.channel }}
+          RELEASE_KIND: ${{ needs.meta.outputs.kind }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_SIGNING_PUBLIC_KEY: ${{ secrets.TAURI_SIGNING_PUBLIC_KEY }}
+
+      - name: Keep the files
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: build-standard
+          path: release-work/standard
+          if-no-files-found: error
+          retention-days: 7
+
+  build-completa:
+    needs: meta
+    if: needs.meta.outputs.run == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 34
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.3.14"
+
+      # A versão do Rust vem do rust-toolchain.toml (a mesma do PC e do runner da PRO).
+      - name: Setup Rust
+        run: |
+          rustup toolchain install
+          node .github/scripts/check-rustc.mjs
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: "src-tauri -> target"
+          shared-key: release-full
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Block build-completa
+        run: bun .github/scripts/release-block.mjs build-completa
+        env:
+          RELEASE_VERSION: ${{ needs.meta.outputs.app_version }}
+          RELEASE_CHANNEL: ${{ needs.meta.outputs.channel }}
+          RELEASE_KIND: ${{ needs.meta.outputs.kind }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAURI_SIGNING_PUBLIC_KEY: ${{ secrets.TAURI_SIGNING_PUBLIC_KEY }}
+
+      - name: Keep the files
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: build-full
+          path: release-work/full
+          if-no-files-found: error
+          retention-days: 7
+
+  abrir-padrao:
+    needs: [meta, build-padrao]
+    if: needs.meta.outputs.run == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 6
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.3.14"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Get the build
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: build-standard
+          path: release-work/standard
+
+      - name: Block abrir-padrao
+        run: bun .github/scripts/release-block.mjs abrir-padrao
+        env:
+          RELEASE_VERSION: ${{ needs.meta.outputs.app_version }}
+          RELEASE_CHANNEL: ${{ needs.meta.outputs.channel }}
+          RELEASE_KIND: ${{ needs.meta.outputs.kind }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+
+  pilha-padrao:
+    needs: [meta, build-padrao]
+    if: needs.meta.outputs.run == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 6
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.3.14"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Get the build
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: build-standard
+          path: release-work/standard
+
+      - name: Block pilha-padrao
+        run: bun .github/scripts/release-block.mjs pilha-padrao
+        env:
+          RELEASE_VERSION: ${{ needs.meta.outputs.app_version }}
+          RELEASE_CHANNEL: ${{ needs.meta.outputs.channel }}
+          RELEASE_KIND: ${{ needs.meta.outputs.kind }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+
+  abrir-completa:
+    needs: [meta, build-completa]
+    if: needs.meta.outputs.run == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 6
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.3.14"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Get the build
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: build-full
+          path: release-work/full
+
+      - name: Block abrir-completa
+        run: bun .github/scripts/release-block.mjs abrir-completa
+        env:
+          RELEASE_VERSION: ${{ needs.meta.outputs.app_version }}
+          RELEASE_CHANNEL: ${{ needs.meta.outputs.channel }}
+          RELEASE_KIND: ${{ needs.meta.outputs.kind }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+
+  pilha-completa:
+    needs: [meta, build-completa]
+    if: needs.meta.outputs.run == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 6
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.3.14"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Get the build
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: build-full
+          path: release-work/full
+
+      - name: Block pilha-completa
+        run: bun .github/scripts/release-block.mjs pilha-completa
+        env:
+          RELEASE_VERSION: ${{ needs.meta.outputs.app_version }}
+          RELEASE_CHANNEL: ${{ needs.meta.outputs.channel }}
+          RELEASE_KIND: ${{ needs.meta.outputs.kind }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+
+  prateleira-gratis:
+    needs: [meta, testes-frontend-win, build-padrao, build-completa, abrir-padrao, pilha-padrao, abrir-completa, pilha-completa]
+    if: needs.meta.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.3.14"
+
+      - name: Get the build
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: build-standard
+          path: release-work/standard
+
+      - name: Get the build
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: build-full
+          path: release-work/full
+
+      - name: Block prateleira-gratis
+        run: bun .github/scripts/release-block.mjs prateleira-gratis
+        env:
+          RELEASE_VERSION: ${{ needs.meta.outputs.app_version }}
+          RELEASE_CHANNEL: ${{ needs.meta.outputs.channel }}
+          RELEASE_KIND: ${{ needs.meta.outputs.kind }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PREVIOUS_TAG: ${{ needs.meta.outputs.previous_tag }}
+
+      - name: Keep the shelf for the PC
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: prateleira
+          path: |
+            release-work/standard
+            release-work/full
+          if-no-files-found: error
+          retention-days: 7
+
+  # A tabela de tempos de cada bloco. Job à parte: roda mesmo quando um bloco falha (é quando mais importa), só lê
+  # a execução e nunca deixa o Preparar vermelho.
+  tempos:
+    needs: [meta, testes-frontend-win, build-padrao, build-completa, abrir-padrao, pilha-padrao, abrir-completa, pilha-completa, prateleira-gratis]
+    if: always() && needs.meta.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    continue-on-error: true
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Time table
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        with:
+          script: |
+            const path = require("node:path");
+            const { pathToFileURL } = require("node:url");
+            const { RELEASE_BLOCKS, timesTable } = await import(pathToFileURL(path.join(process.env.GITHUB_WORKSPACE, ".github", "scripts", "release-blocks.mjs")).href);
+            const { data } = await github.rest.actions.listJobsForWorkflowRun({ ...context.repo, run_id: context.runId, per_page: 100 });
+            const rows = data.jobs
+              .filter((j) => j.completed_at && j.started_at && RELEASE_BLOCKS.some((b) => b.id === j.name))
+              .map((j) => ({ id: j.name, minutes: Math.ceil((Date.parse(j.completed_at) - Date.parse(j.started_at)) / 60000), conclusion: j.conclusion }));
+            let table = "";
+            try { table = timesTable(rows); } catch (error) { table = `(no table: ${error.message})`; }
+            await core.summary.addHeading("Times by block").addCodeBlock(table, "text").write();
