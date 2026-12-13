@@ -1,7 +1,6 @@
-import { readFileSync } from "node:fs";
+import css from "../../../index.css?raw";
 import { describe, expect, it } from "vitest";
 
-const css = readFileSync("src/index.css", "utf8");
 const start = css.indexOf("/* front-a-session:start */");
 const block = start < 0 ? "" : css.slice(start, css.indexOf("/* front-a-session:end */"));
 
@@ -76,5 +75,47 @@ describe("Session stylesheet (front A)", () => {
   it("uses the motion tokens", () => {
     expect(motionBlocks().join("\n")).toMatch(/var\(--motion-ease\)/);
     expect(motionBlocks().join("\n")).toMatch(/var\(--motion-fast\)/);
+  });
+});
+
+/** O corpo de uma regra do index.css (`.seletor { ... }`), dentro de um `@container` ou não. */
+function cssRule(selector: string): string {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\>]/g, "\\$&");
+  const match = css.match(new RegExp(`(?:^|\\n)\\s*${escaped}\\s*\\{([^}]*)\\}`));
+  expect(match, `regra ${selector} no index.css`).not.toBeNull();
+  return match![1];
+}
+
+describe("Layout da Sessão", () => {
+  it("empilha as listas e mede a largura da própria página", () => {
+    expect(cssRule(".session-now")).toMatch(/flex-direction:\s*column/);
+    expect(cssRule(".session-shell")).toMatch(/container:\s*session\s*\/\s*inline-size/);
+  });
+
+  it("preenche a grade de ajustes com cartões de altura independente", () => {
+    const grid = cssRule(".session-settings-grid");
+    expect(grid).toMatch(/column-count:\s*1/);
+    expect(grid).not.toMatch(/stretch/);
+    expect(cssRule(".session-settings-stack")).toMatch(/display:\s*contents/);
+    expect(cssRule(".session-card")).toMatch(/flex-direction:\s*column/);
+  });
+
+  it("alinha as linhas em um gabarito comum", () => {
+    const block = css.slice(css.indexOf(".sx-row {"), css.indexOf("}", css.indexOf(".sx-row {")));
+    const template = block.match(/grid-template-columns:([^;]+);/)?.[1] ?? "";
+    expect(template.trim().split(/\s+(?![^(]*\))/)).toHaveLength(9);
+    expect(template).not.toMatch(/\bauto\b/);
+    expect(css).toMatch(/@container ingame \(max-width: 72rem\)/);
+    expect(css).toMatch(/@container ingame \(max-width: 50rem\)/);
+  });
+
+  it("mantém a altura da linha sem uma linha extra", () => {
+    expect(css).toMatch(/\.sx-row-line \{\s*height: 40px;/);
+    expect(css).not.toMatch(/sx-c-note/);
+  });
+
+  it("mantém a barra de CPU ao lado do valor", () => {
+    expect(css).toMatch(/\.sx-meter \.ud-bar \{\s*flex: 0 0 3\.25rem;/);
+    expect(css).toMatch(/\.sx-meter \.ud-value,[^{]*\{[^}]*text-align: start;/);
   });
 });

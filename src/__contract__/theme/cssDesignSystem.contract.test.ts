@@ -134,3 +134,20 @@ describe("src/index.css design-system contract", () => {
     expect(cssText).toMatch(/@theme\s*\{[^}]*--font-mono\s*:/);
   });
 });
+
+describe("Cabeçalho da Choose Game", () => {
+  /**
+   * O cabeçalho da Choose Game é uma coluna (título, contas, abas). O editor de
+   * degradê da PRO redefinia `.cg-head` (flex em linha) e `.cg-title` sem
+   * escopo, e o cabeçalho virava uma linha só: as contas empurravam as abas
+   * para fora da tela.
+   */
+  it("as regras do cabeçalho não são redefinidas por outra tela (classes cg-*)", () => {
+    for (const cls of ["cg-head", "cg-title", "cg-sub", "cg-tabs", "cg-tab"]) {
+      const unscoped = [...cssText.matchAll(new RegExp(`(^|[},])\\s*\\.${cls}\\s*[{,]`, "g"))];
+      expect(unscoped.length, `.${cls} defined unscoped ${unscoped.length} times`).toBeLessThanOrEqual(
+        cls === "cg-tabs" ? 2 : 1
+      );
+    }
+  });
+});
