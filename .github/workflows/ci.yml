@@ -75,6 +75,10 @@ jobs:
       - run: bun run test:audit
         if: hashFiles('scripts/test-suites.ts') != ''
       # O teste dos avisos de licença lê o fonte de cada crate (scripts/notices.test.ts): com CI=true, falha sem o cache.
+      - name: Rust toolchain (the one in rust-toolchain.toml)
+        run: |
+          rustup toolchain install
+          node .github/scripts/check-rustc.mjs
       - run: cargo fetch --locked
         working-directory: src-tauri
       - run: bun run test
@@ -92,9 +96,10 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          toolchain: stable
+      - name: Rust toolchain (the one in rust-toolchain.toml)
+        run: |
+          rustup toolchain install
+          node .github/scripts/check-rustc.mjs
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: "src-tauri -> target"

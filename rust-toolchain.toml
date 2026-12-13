@@ -1,0 +1,8 @@
+# Uma toolchain so para o PC, o runner e o GitHub (release rapida, B17). Fixa de proposito: o binario que o
+# antivirus ja conhece foi compilado com esta versao (log da release 3.2.0). Trocar e decisao do dono.
+# Atencao: a PRO sai deste PC, onde o `stable` era a 1.96.0. Com este arquivo as duas edicoes PRO trocam de
+# compilador: o scan (Defender e VirusTotal) delas e obrigatorio antes da proxima release PRO.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
