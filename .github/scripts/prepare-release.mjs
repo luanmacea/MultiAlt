@@ -52,7 +52,13 @@ const pkg = readJson(files.pkg);
 const tagListing = execFileSync("git", ["tag", "--list", "v*"], { cwd: root, encoding: "utf8" });
 const tags = tagListing.split("\n").map((t) => t.trim()).filter((t) => t.length > 0);
 
-const { version: appVersion, previousTag } = nextReleaseVersion({ current: pkg.version, tags, bump });
+// Release rápida: com RELEASE_VERSION o número vem de fora (o `meta` calcula uma vez; o checkout dos blocos de build
+// é raso e não tem tag). Sem ela, nada muda.
+const forced = (process.env.RELEASE_VERSION || "").trim();
+if (forced && !/^\d+\.\d+\.\d+$/.test(forced)) throw new Error(`Invalid RELEASE_VERSION: ${forced}`);
+const { version: appVersion, previousTag } = forced
+  ? { version: forced, previousTag: process.env.PREVIOUS_TAG || "" }
+  : nextReleaseVersion({ current: pkg.version, tags, bump });
 const version = channel === "beta" ? `${appVersion}-beta` : appVersion;
 const tag = `v${version}`;
 const releaseTitle = `MultiAlt (Roblox Account Manager) ${tag}`;

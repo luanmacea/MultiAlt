@@ -76,16 +76,35 @@ export default vite.defineConfig(({ command }) => {
     watch: { ignored: ["**/src-tauri/**"] },
   },
   test: {
-    environment: "happy-dom",
     // Esperas de 5 s em vez de 1 s: o check paralelo inteiro deixava testes lentos (src/test-utils/asyncTimeout.setup.ts).
     setupFiles: ["src/test-utils/asyncTimeout.setup.ts"],
     // Teto de 15 s por teste (o padrão é 5): com o PC ocupado (jogo aberto, 549 arquivos em paralelo) os testes
     // do painel e do SHARE_GUARD, ~1 s sozinhos, passavam dos 5 s e caíam por tempo (29/11/2026). Teste travado
     // de verdade continua falhando, só 10 s depois.
     testTimeout: 15_000,
-    // Os scripts de release (.github/scripts) também têm testes: a regra do
-    // número da versão decide o que sai publicado.
-    include: ["src/**/*.test.{ts,tsx}", ".github/scripts/**/*.test.mjs", "scripts/**/*.test.ts", "server/**/*.test.ts"],
+    // Dois projetos (12/12/2026): `scripts/` e `.github/scripts` não usam DOM e rodam em node (montar o
+    // happy-dom custava 23% do tempo e tentava baixar fontes da rede); `src/` e `server/` (páginas HTML) ficam no happy-dom.
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: "dom",
+          environment: "happy-dom",
+          // Sem rede nos testes: o happy-dom não baixa CSS/fontes externos (fonts.googleapis.com), só trata como carregado.
+          environmentOptions: { happyDOM: { settings: { disableCSSFileLoading: true, handleDisabledFileLoadingAsSuccess: true } } },
+          include: ["src/**/*.test.{ts,tsx}", "server/**/*.test.ts"],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: "node",
+          environment: "node",
+          // Os scripts de release (.github/scripts) também têm testes: a regra do número da versão decide o que sai publicado.
+          include: [".github/scripts/**/*.test.mjs", "scripts/**/*.test.ts"],
+        },
+      },
+    ],
     coverage: {
       provider: "v8",
       include: [
