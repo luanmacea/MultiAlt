@@ -38,3 +38,5 @@ bun run check       # typecheck + Rust check — must pass before a pull request
 By contributing you agree that your contribution is licensed under the [GPL-3.0](LICENSE), like the rest of the project.
 
 Before a pull request is merged, you must accept the [Contributor License Agreement](CLA.md): tick the CLA box in the pull request template, or write "I have read and agree to the MultiAlt CLA" in the pull request. Read it first: it lets us use your contribution also outside the GPL.
+
+<!-- rehearsal marker: temporary, removed after the release rehearsal -->
